@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Core batch file rename, parallel image processing/stitching, and ordered print queue module for local-doc-toolkit."
+description = "Core batch file rename, parallel image processing/stitching, and ordered print queue module for Folio."
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }

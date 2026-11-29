@@ -39,6 +39,14 @@ export interface PullUpdateResult {
   launched: boolean;
 }
 
+export interface PluginStatus {
+  id: string;
+  name: string;
+  installed: boolean;
+  path: string;
+  approx_size_mb: number;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -46,7 +54,7 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.3.0",
+      version: "0.4.0",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/local-doc-toolkit",
@@ -55,7 +63,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.3.0",
+      version: "0.4.0",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/local-doc-toolkit",
@@ -126,7 +134,7 @@ export async function subscribeNativeDragDrop(
   }
 }
 
-export async function detectEngines(): Promise<EngineInfo[]> {
+export async function detectEngines(force = false): Promise<EngineInfo[]> {
   if (!isTauriRuntime()) {
     return [
       { engine: "WordCom", available: false, detail: "可选增强通道（未安装时自动使用内置引擎）" },
@@ -134,8 +142,31 @@ export async function detectEngines(): Promise<EngineInfo[]> {
       { engine: "LibreOffice", available: false, detail: "免费开源可选排版引擎（未安装不影响本地核心功能）" },
     ];
   }
-  const res = await invoke<IpcResponse<EngineInfo[]>>("detect_engines");
+  const res = await invoke<IpcResponse<EngineInfo[]>>("detect_engines", { force });
   return res.data ?? [];
+}
+
+export async function getPluginStatus(): Promise<PluginStatus[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        id: "pdfium",
+        name: "Pdfium 高清渲染插件",
+        installed: false,
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\pdfium.dll",
+        approx_size_mb: 4.0,
+      },
+    ];
+  }
+  const res = await invoke<IpcResponse<PluginStatus[]>>("cmd_plugin_status");
+  return res.data ?? [];
+}
+
+export async function installPlugin(id: string): Promise<IpcResponse<PluginStatus>> {
+  if (!isTauriRuntime()) {
+    return { ok: false, data: null, error: "请在桌面客户端中安装插件。" };
+  }
+  return invoke<IpcResponse<PluginStatus>>("cmd_install_plugin", { id });
 }
 
 export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>> {
@@ -143,11 +174,11 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.3.0",
-        latest_version: "0.3.0",
+        current_version: "0.4.0",
+        latest_version: "0.4.0",
         has_update: false,
-        release_name: "v0.3.0 · 拖拽/文件选择与零依赖引擎体验升级",
-        release_notes: "浏览器预览模式：桌面客户端运行时会直接拉取 GitHub Releases 最新版本并自动匹配当前系统安装包。",
+        release_name: "Folio v0.4.0 · 微内核与按需渲染插件",
+        release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
         release_url: "https://github.com/chaoGoogle/local-doc-toolkit/releases",
         published_at: new Date().toISOString(),
         asset_name: null,

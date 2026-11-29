@@ -3,6 +3,7 @@ import {
   checkForUpdates,
   detectEngines,
   getAppInfo,
+  getPluginStatus,
   isTauriRuntime,
   pickFiles,
   pickFolder,
@@ -15,7 +16,7 @@ import {
 const SECTION_META: Record<string, { title: string; desc: string }> = {
   home: {
     title: "工作台概览",
-    desc: "内置纯 Rust 与 Pdfium 引擎，无需安装 WPS / Office，拖入文件即可处理。",
+    desc: "内置纯 Rust 核心，渲染插件按需下载，无需安装 WPS / Office，拖入文件即可处理。",
   },
   pdf: {
     title: "PDF 工具",
@@ -83,6 +84,7 @@ function autoFillOutputForInput(inputId: string, selectedPath: string) {
     "docx-slim-input": () => setVal("docx-slim-output", deriveOutputPath(selectedPath, "_瘦身版", "docx")),
     "docx-repair-input": () => setVal("docx-repair-output", deriveOutputPath(selectedPath, "_已修复", "docx")),
     "conv-p2w-input": () => setVal("conv-p2w-output", deriveOutputPath(selectedPath, "", "docx")),
+    "conv-p2i-input": () => setVal("conv-p2i-outdir", deriveParentDir(selectedPath)),
     "conv-p2m-input": () => setVal("conv-p2m-output", deriveOutputPath(selectedPath, "", "md")),
     "conv-ofd-input": () => setVal("conv-ofd-output", deriveOutputPath(selectedPath, "", "pdf")),
   };
@@ -161,6 +163,7 @@ function applyDroppedPaths(paths: string[]) {
     "docx-slim": { id: "docx-slim-input" },
     "docx-repair": { id: "docx-repair-input" },
     "pdf-to-docx": { id: "conv-p2w-input" },
+    "pdf-to-images": { id: "conv-p2i-input" },
     "pdf-to-md": { id: "conv-p2m-input" },
     "ofd-to-pdf": { id: "conv-ofd-input" },
     "batch-rename": { id: "rename-dir" },
@@ -180,16 +183,41 @@ function applyDroppedPaths(paths: string[]) {
   }
 }
 
-async function refreshEngines() {
-  const external = await detectEngines();
-  const availExternal = external.filter((e) => e.available).map((e) => e.engine);
-  $("status-text").textContent =
-    availExternal.length > 0
-      ? `内置核心引擎就绪 · 增强通道：${availExternal.join(" / ")}`
-      : "内置零依赖引擎就绪（无需 WPS / Office）";
+let cachedExternalEngines: string[] | null = null;
+let cachedPdfiumInstalled: boolean | null = null;
+
+function renderEngineCards(availExternal: string[] | null, pdfiumInstalled: boolean | null) {
+  cachedExternalEngines = availExternal;
+  cachedPdfiumInstalled = pdfiumInstalled;
+
+  if (availExternal !== null) {
+    $("status-text").textContent =
+      availExternal.length > 0
+        ? `内置核心引擎就绪 · 增强通道：${availExternal.join(" / ")}`
+        : "内置纯 Rust 核心就绪（无需 WPS / Office）";
+  }
 
   const list = $("engine-list");
   list.innerHTML = "";
+
+  const pdfiumBadge =
+    pdfiumInstalled === true
+      ? "已安装"
+      : "首次使用时自动下载（约 4 MB）";
+
+  const extBadge =
+    availExternal === null
+      ? "按需检测"
+      : availExternal.length > 0
+        ? `可用：${availExternal.join("/")}`
+        : "按需可选";
+
+  const extDetail =
+    availExternal === null
+      ? "点击「重新探测」检测本机 Office / WPS / LibreOffice（启动时不扫描，确保秒开）。"
+      : availExternal.length > 0
+        ? "复杂 Word/PDF 互转将自动优先调用本机已安装的 Office / WPS / LibreOffice。"
+        : "未检测到 WPS/Office/LibreOffice，不影响内置核心使用。";
 
   const cards = [
     {
@@ -199,19 +227,19 @@ async function refreshEngines() {
       detail: "PDF 合并/拆分/压缩/水印、Word 替换/脱敏/瘦身/修复、OFD 转 PDF 零依赖运行。",
     },
     {
-      name: "内置 Pdfium 渲染引擎",
-      badge: "已内置 · 就绪",
-      active: true,
-      detail: "随安装包内置动态库，离线支持高清 PDF 转图与长图拼接。",
+      name: "Pdfium 渲染插件",
+      badge: pdfiumBadge,
+      active: pdfiumInstalled === true,
+      detail:
+        pdfiumInstalled === true
+          ? "已缓存至 %LOCALAPPDATA%\\Folio\\plugins，离线支持高清 PDF 转图。"
+          : "仅在首次使用「PDF 转图片」时自动下载至本地插件目录，之后永久离线复用。",
     },
     {
       name: "可选外部排版引擎",
-      badge: availExternal.length > 0 ? `可用：${availExternal.join("/")}` : "按需可选",
-      active: availExternal.length > 0,
-      detail:
-        availExternal.length > 0
-          ? "复杂 Word/PDF 互转将自动优先调用本机已安装的 Office / WPS / LibreOffice。"
-          : "未安装 WPS/Office 也不影响使用；若需极致复杂排版互转，可按需安装免费开源 LibreOffice。",
+      badge: extBadge,
+      active: (availExternal?.length ?? 0) > 0,
+      detail: extDetail,
     },
   ];
 
@@ -227,6 +255,13 @@ async function refreshEngines() {
     `;
     list.appendChild(item);
   }
+}
+
+async function refreshEngines(force = true) {
+  const [external, plugins] = await Promise.all([detectEngines(force), getPluginStatus()]);
+  const availExternal = external.filter((e) => e.available).map((e) => e.engine);
+  const pdfiumInstalled = plugins.some((p) => p.id === "pdfium" && p.installed);
+  renderEngineCards(availExternal, pdfiumInstalled);
 }
 
 async function runCheckUpdates(silent = false) {
@@ -395,6 +430,31 @@ async function runTool(action: string) {
     return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data);
   }
 
+  if (action === "pdf-to-images") {
+    const input = val("conv-p2i-input");
+    const output_dir = val("conv-p2i-outdir");
+    const dpi = Number(val("conv-p2i-dpi") || "150");
+    const format = (document.getElementById("conv-p2i-format") as HTMLSelectElement | null)?.value || "png";
+    if (!input || !output_dir) {
+      return showResult("result-convert", false, "请选择源 PDF 文件与输出文件夹。");
+    }
+    const plugins = await getPluginStatus();
+    const pdfiumInstalled = plugins.some((p) => p.id === "pdfium" && p.installed);
+    if (!pdfiumInstalled) {
+      showResult("result-convert", true, "首次使用：正在自动下载 Pdfium 渲染插件（约 4 MB），之后永久离线复用…");
+    }
+    const res = await callIpc<string[]>("cmd_pdf_to_images", { input, output_dir, dpi, format });
+    if (res.ok) {
+      renderEngineCards(cachedExternalEngines, true);
+    }
+    return showResult(
+      "result-convert",
+      res.ok,
+      res.ok ? `已导出 ${res.data?.length ?? 0} 张高清图片` : (res.error ?? "导出失败"),
+      res.data
+    );
+  }
+
   if (action === "pdf-to-md") {
     const input = val("conv-p2m-input");
     const output = val("conv-p2m-output");
@@ -507,7 +567,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   $("btn-check-update-now").addEventListener("click", () => void runCheckUpdates(false));
   $("btn-pull-update-now").addEventListener("click", () => void runPullUpdate());
-  $("btn-refresh-engines").addEventListener("click", () => void refreshEngines());
+  $("btn-refresh-engines").addEventListener("click", () => void refreshEngines(true));
 
   // Native Tauri Drag & Drop
   await subscribeNativeDragDrop(
@@ -517,12 +577,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   );
 
-  // Initialize app info & engines
+  // Initialize UI immediately (no blocking subprocess/network on startup)
+  renderEngineCards(null, null);
   const info = await getAppInfo();
   $("sidebar-version").textContent = `v${info.version}`;
   $("upd-current").textContent = `v${info.version}`;
-  await refreshEngines();
   if (isTauriRuntime()) {
-    void runCheckUpdates(true);
+    void getPluginStatus().then((plugins) => {
+      const pdfiumInstalled = plugins.some((p) => p.id === "pdfium" && p.installed);
+      renderEngineCards(cachedExternalEngines, pdfiumInstalled);
+    });
+    setTimeout(() => void runCheckUpdates(true), 2500);
   }
 });

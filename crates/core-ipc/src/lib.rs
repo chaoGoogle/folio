@@ -363,6 +363,8 @@ pub struct PdfToImagesReq {
     pub output_dir: String,
     pub dpi: u32,
     pub format: String,
+    #[serde(default)]
+    pub pdfium_lib_path: Option<String>,
 }
 
 pub fn ipc_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
@@ -374,6 +376,7 @@ pub fn ipc_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
     let opts = core_pdf::PdfRenderOptions {
         dpi: req.dpi.clamp(72, 600),
         format: fmt,
+        pdfium_lib_path: req.pdfium_lib_path.map(PathBuf::from),
         ..Default::default()
     };
     match core_pdf::pdf_to_images(PathBuf::from(req.input), PathBuf::from(req.output_dir), &opts) {
@@ -388,12 +391,15 @@ pub struct PdfLongImageReq {
     pub output: String,
     pub dpi: u32,
     pub page_gap_px: u32,
+    #[serde(default)]
+    pub pdfium_lib_path: Option<String>,
 }
 
 pub fn ipc_pdf_to_long_image(req: PdfLongImageReq) -> IpcResponse<core_pdf::LongImageReport> {
     let opts = core_pdf::LongImageOptions {
         dpi: req.dpi.clamp(72, 600),
         page_gap_px: req.page_gap_px,
+        pdfium_lib_path: req.pdfium_lib_path.map(PathBuf::from),
         ..Default::default()
     };
     match core_pdf::pdf_to_long_image(PathBuf::from(req.input), PathBuf::from(req.output), &opts) {

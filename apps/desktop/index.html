@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>极简文档工具箱 · 本地离线 Word / PDF 工具</title>
+  <title>Folio 轻笺 · 本地离线 Word / PDF 工具</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -20,7 +20,7 @@
           </svg>
         </div>
         <div class="brand-meta">
-          <div class="brand-title">极简文档工具箱</div>
+          <div class="brand-title">轻笺 Folio</div>
           <div class="brand-sub">零依赖 · 本地离线</div>
         </div>
       </div>
@@ -49,7 +49,7 @@
       <div class="sidebar-footer">
         <div class="update-card">
           <div class="update-card-top">
-            <span class="version-pill" id="sidebar-version">v0.3.0</span>
+            <span class="version-pill" id="sidebar-version">v0.4.0</span>
             <span class="update-badge" id="sidebar-update-badge">已是最新</span>
           </div>
           <div class="sidebar-actions">
@@ -66,12 +66,12 @@
         <header class="topbar">
           <div>
             <h1 class="page-title" id="page-title">工作台概览</h1>
-            <p class="page-desc" id="page-desc">内置纯 Rust 与 Pdfium 引擎，无需安装 WPS / Office，拖入文件即可处理。</p>
+            <p class="page-desc" id="page-desc">内置纯 Rust 核心，渲染插件按需下载，无需安装 WPS / Office，拖入文件即可处理。</p>
           </div>
           <div class="topbar-right">
             <div class="status-chip">
               <span class="status-dot"></span>
-              <span id="status-text">内置零依赖引擎就绪</span>
+              <span id="status-text">内置纯 Rust 核心就绪</span>
             </div>
           </div>
         </header>
@@ -477,6 +477,7 @@
         <section id="section-convert" class="form-stack hidden">
           <div class="tabs" data-tab-group="convert">
             <button class="tab-btn active" data-tool="pdf-to-docx" type="button">PDF 转 Word</button>
+            <button class="tab-btn" data-tool="pdf-to-images" type="button">PDF 转图片</button>
             <button class="tab-btn" data-tool="pdf-to-md" type="button">PDF 转 Markdown</button>
             <button class="tab-btn" data-tool="ofd-to-pdf" type="button">OFD 转 PDF</button>
             <button class="tab-btn" data-tool="batch-rename" type="button">批量重命名</button>
@@ -624,6 +625,55 @@
               </div>
             </div>
 
+            <div id="panel-pdf-to-images" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-p2i-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">逐页导出高清 PNG / JPG / WebP，首次使用自动拉取 Pdfium 插件（约 4 MB）</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-p2i-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2i-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2i-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-p2i-outdir">输出文件夹</label>
+                  <div class="input-group">
+                    <input id="conv-p2i-outdir" class="input" placeholder="自动填充或选择文件夹" />
+                    <button class="btn btn-sm" data-folder="conv-p2i-outdir" type="button">选文件夹</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-p2i-dpi">渲染分辨率 (DPI)</label>
+                  <input id="conv-p2i-dpi" class="input" type="number" min="72" max="600" value="150" />
+                </div>
+                <div class="field">
+                  <label for="conv-p2i-format">输出图片格式</label>
+                  <select id="conv-p2i-format" class="input">
+                    <option value="png" selected>PNG（无损高清）</option>
+                    <option value="jpg">JPG（体积更小）</option>
+                    <option value="webp">WebP（现代高压缩）</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">渲染插件首次自动下载至 %LOCALAPPDATA%\Folio\plugins，之后永久离线复用</span>
+                <button class="btn btn-primary" data-run="pdf-to-images" type="button">导出高清图片</button>
+              </div>
+            </div>
+
             <div class="result-box" id="result-convert"></div>
           </div>
         </section>
@@ -642,7 +692,7 @@
       <div class="update-meta-grid">
         <div class="meta-tile">
           <div class="meta-tile-label">当前已安装版本</div>
-          <div class="meta-tile-val" id="upd-current">v0.3.0</div>
+          <div class="meta-tile-val" id="upd-current">v0.4.0</div>
         </div>
         <div class="meta-tile">
           <div class="meta-tile-label">GitHub 最新版本</div>

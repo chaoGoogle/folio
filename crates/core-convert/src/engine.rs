@@ -133,20 +133,11 @@ fn detect_wps_com() -> EngineInfo {
 
 fn detect_libreoffice() -> EngineInfo {
     if let Some(path) = find_libreoffice_binary() {
-        let version_hint = Command::new(&path)
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "LibreOffice soffice 可用".to_string());
-
         EngineInfo {
             engine: ConvertEngine::LibreOffice,
             available: true,
+            detail: format!("检测到 LibreOffice: {}", path.display()),
             executable_path: Some(path),
-            detail: version_hint,
         }
     } else {
         EngineInfo {
@@ -160,12 +151,11 @@ fn detect_libreoffice() -> EngineInfo {
 
 #[cfg(windows)]
 fn is_windows_com_progid_available(prog_id: &str) -> bool {
-    let key = format!(r"HKCR\{prog_id}");
-    Command::new("reg")
-        .args(["query", &key])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    use winreg::enums::HKEY_CLASSES_ROOT;
+    use winreg::RegKey;
+    RegKey::predef(HKEY_CLASSES_ROOT)
+        .open_subkey(prog_id)
+        .is_ok()
 }
 
 fn find_executable_in_path(candidates: &[&str]) -> Option<PathBuf> {
@@ -388,7 +378,7 @@ fn run_libreoffice_convert(
     expected_pdf: &Path,
 ) -> Result<(), ConvertError> {
     let profile_dir = tempfile::Builder::new()
-        .prefix("local_doc_toolkit_lo_")
+        .prefix("folio_lo_")
         .tempdir()?;
     let profile_url = format!("file://{}", profile_dir.path().to_string_lossy());
 

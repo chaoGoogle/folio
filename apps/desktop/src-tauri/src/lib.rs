@@ -1,11 +1,25 @@
+mod plugins;
+
 use core_ipc::*;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::copy;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_REPO: &str = "chaoGoogle/local-doc-toolkit";
+
+static ENGINE_CACHE: Mutex<Option<Vec<core_convert::EngineInfo>>> = Mutex::new(None);
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> IpcResponse<T> + Send + 'static,
+) -> IpcResponse<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| IpcResponse::fail(format!("后台任务异常: {}", e)))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppInfo {
@@ -43,6 +57,31 @@ pub struct UpdateCheckResult {
     pub asset_size_bytes: Option<u64>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct LatestManifestAsset {
+    name: String,
+    url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LatestManifest {
+    version: String,
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    published_at: String,
+    #[serde(default)]
+    release_url: String,
+    #[serde(default)]
+    assets: Vec<LatestManifestAsset>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PullUpdateReq {
     pub download_url: String,
@@ -68,7 +107,7 @@ fn parse_semver(v: &str) -> (u64, u64, u64) {
     )
 }
 
-fn pick_platform_asset<'a>(assets: &'a [serde_json::Value]) -> Option<(&'a str, &'a str, u64)> {
+fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u64)> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
 
@@ -90,16 +129,10 @@ fn pick_platform_asset<'a>(assets: &'a [serde_json::Value]) -> Option<(&'a str, 
 
     for ext in preferred_exts {
         for asset in assets {
-            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let url = asset
-                .get("browser_download_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-            if name.ends_with(ext) && !url.is_empty() {
-                let lower = name.to_lowercase();
+            if asset.name.ends_with(ext) && !asset.url.is_empty() {
+                let lower = asset.name.to_lowercase();
                 if arch_hints.is_empty() || arch_hints.iter().any(|h| lower.contains(h)) {
-                    return Some((name, url, size));
+                    return Some((&asset.name, &asset.url, asset.size));
                 }
             }
         }
@@ -107,14 +140,8 @@ fn pick_platform_asset<'a>(assets: &'a [serde_json::Value]) -> Option<(&'a str, 
 
     for ext in preferred_exts {
         for asset in assets {
-            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let url = asset
-                .get("browser_download_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-            if name.ends_with(ext) && !url.is_empty() {
-                return Some((name, url, size));
+            if asset.name.ends_with(ext) && !asset.url.is_empty() {
+                return Some((&asset.name, &asset.url, asset.size));
             }
         }
     }
@@ -125,7 +152,7 @@ fn sanitize_filename(name: &str) -> String {
     let base = std::path::Path::new(name)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("LocalDocToolkit-update.bin");
+        .unwrap_or("Folio-update.bin");
     base.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -216,213 +243,276 @@ async fn cmd_save_file(req: SaveFileReq) -> IpcResponse<Option<String>> {
 }
 
 #[tauri::command]
-fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
-    let api_url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
-    let resp = ureq::get(&api_url)
-        .set("User-Agent", &format!("LocalDocToolkit/{}", APP_VERSION))
-        .set("Accept", "application/vnd.github+json")
-        .call();
+async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
+    blocking(|| {
+        let manifest_url = format!(
+            "https://github.com/{}/releases/latest/download/latest.json",
+            GITHUB_REPO
+        );
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(8))
+            .build();
+        let resp = agent
+            .get(&manifest_url)
+            .set("User-Agent", &format!("Folio/{}", APP_VERSION))
+            .call();
 
-    let json: serde_json::Value = match resp {
-        Ok(r) => match r.into_json() {
-            Ok(v) => v,
-            Err(e) => return IpcResponse::fail(format!("解析 GitHub Release 响应失败: {}", e)),
-        },
-        Err(ureq::Error::Status(404, _)) => {
-            return IpcResponse::success(UpdateCheckResult {
-                current_version: APP_VERSION.to_string(),
-                latest_version: APP_VERSION.to_string(),
-                has_update: false,
-                release_name: format!("v{}（当前已是最新）", APP_VERSION),
-                release_notes: "远端尚未发布更高版本的 GitHub Release。".to_string(),
-                release_url: format!("https://github.com/{}/releases", GITHUB_REPO),
-                published_at: String::new(),
-                asset_name: None,
-                asset_download_url: None,
-                asset_size_bytes: None,
-            });
-        }
-        Err(e) => {
-            return IpcResponse::fail(format!(
-                "无法连接 GitHub 检查更新（离线模式下不影响本地文档功能）: {}",
-                e
-            ));
-        }
-    };
+        let manifest: LatestManifest = match resp {
+            Ok(r) => match r.into_json() {
+                Ok(v) => v,
+                Err(e) => return IpcResponse::fail(format!("解析更新清单失败: {}", e)),
+            },
+            Err(ureq::Error::Status(404, _)) => {
+                return IpcResponse::success(UpdateCheckResult {
+                    current_version: APP_VERSION.to_string(),
+                    latest_version: APP_VERSION.to_string(),
+                    has_update: false,
+                    release_name: format!("v{}（当前已是最新）", APP_VERSION),
+                    release_notes: "远端尚未发布更高版本的更新清单。".to_string(),
+                    release_url: format!("https://github.com/{}/releases", GITHUB_REPO),
+                    published_at: String::new(),
+                    asset_name: None,
+                    asset_download_url: None,
+                    asset_size_bytes: None,
+                });
+            }
+            Err(e) => {
+                return IpcResponse::fail(format!(
+                    "无法获取更新清单（离线不影响本地功能）: {}",
+                    e
+                ));
+            }
+        };
 
-    let tag = json
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(APP_VERSION);
-    let latest_clean = tag.trim_start_matches('v').trim_start_matches('V');
-    let has_update = parse_semver(latest_clean) > parse_semver(APP_VERSION);
-    let release_name = json
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(tag)
-        .to_string();
-    let release_notes = json
-        .get("body")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let release_url = json
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let published_at = json
-        .get("published_at")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        let latest_clean = manifest
+            .version
+            .trim()
+            .trim_start_matches('v')
+            .trim_start_matches('V')
+            .to_string();
+        let has_update = parse_semver(&latest_clean) > parse_semver(APP_VERSION);
+        let release_name = if manifest.name.is_empty() {
+            if manifest.tag.is_empty() {
+                format!("Folio v{}", latest_clean)
+            } else {
+                manifest.tag.clone()
+            }
+        } else {
+            manifest.name.clone()
+        };
+        let release_url = if manifest.release_url.is_empty() {
+            format!("https://github.com/{}/releases", GITHUB_REPO)
+        } else {
+            manifest.release_url.clone()
+        };
 
-    let assets = json
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .map(|a| a.as_slice())
-        .unwrap_or(&[]);
-    let picked = pick_platform_asset(assets);
+        let picked = pick_platform_asset(&manifest.assets);
 
-    IpcResponse::success(UpdateCheckResult {
-        current_version: APP_VERSION.to_string(),
-        latest_version: latest_clean.to_string(),
-        has_update,
-        release_name,
-        release_notes,
-        release_url,
-        published_at,
-        asset_name: picked.map(|(n, _, _)| n.to_string()),
-        asset_download_url: picked.map(|(_, u, _)| u.to_string()),
-        asset_size_bytes: picked.map(|(_, _, s)| s),
+        IpcResponse::success(UpdateCheckResult {
+            current_version: APP_VERSION.to_string(),
+            latest_version: latest_clean,
+            has_update,
+            release_name,
+            release_notes: manifest.notes,
+            release_url,
+            published_at: manifest.published_at,
+            asset_name: picked.map(|(n, _, _)| n.to_string()),
+            asset_download_url: picked.map(|(_, u, _)| u.to_string()),
+            asset_size_bytes: picked.map(|(_, _, s)| s),
+        })
     })
+    .await
 }
 
 #[tauri::command]
-fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
-    if !req.download_url.starts_with("https://github.com/")
-        && !req.download_url.starts_with("https://objects.githubusercontent.com/")
-    {
-        return IpcResponse::fail("仅允许从 GitHub 官方 Release 域名拉取安装包更新");
-    }
+async fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
+    blocking(move || {
+        if !req.download_url.starts_with("https://github.com/")
+            && !req.download_url.starts_with("https://objects.githubusercontent.com/")
+        {
+            return IpcResponse::fail("仅允许从 GitHub 官方 Release 域名拉取安装包更新");
+        }
 
-    let resp = match ureq::get(&req.download_url)
-        .set("User-Agent", &format!("LocalDocToolkit/{}", APP_VERSION))
-        .call()
-    {
-        Ok(r) => r,
-        Err(e) => return IpcResponse::fail(format!("拉取更新包失败: {}", e)),
-    };
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(120))
+            .build();
+        let resp = match agent
+            .get(&req.download_url)
+            .set("User-Agent", &format!("Folio/{}", APP_VERSION))
+            .call()
+        {
+            Ok(r) => r,
+            Err(e) => return IpcResponse::fail(format!("拉取更新包失败: {}", e)),
+        };
 
-    let update_dir = std::env::temp_dir().join("local-doc-toolkit-updates");
-    if let Err(e) = std::fs::create_dir_all(&update_dir) {
-        return IpcResponse::fail(format!("创建更新缓存目录失败: {}", e));
-    }
+        let update_dir = std::env::temp_dir().join("folio-updates");
+        if let Err(e) = std::fs::create_dir_all(&update_dir) {
+            return IpcResponse::fail(format!("创建更新缓存目录失败: {}", e));
+        }
 
-    let safe_name = sanitize_filename(&req.file_name);
-    let target_path = update_dir.join(safe_name);
-    let mut out = match File::create(&target_path) {
-        Ok(f) => f,
-        Err(e) => return IpcResponse::fail(format!("写入更新包失败: {}", e)),
-    };
+        let safe_name = sanitize_filename(&req.file_name);
+        let target_path = update_dir.join(safe_name);
+        let mut out = match File::create(&target_path) {
+            Ok(f) => f,
+            Err(e) => return IpcResponse::fail(format!("写入更新包失败: {}", e)),
+        };
 
-    let mut reader = resp.into_reader();
-    let bytes_written = match copy(&mut reader, &mut out) {
-        Ok(n) => n,
-        Err(e) => return IpcResponse::fail(format!("下载更新包中断: {}", e)),
-    };
+        let mut reader = resp.into_reader();
+        let bytes_written = match copy(&mut reader, &mut out) {
+            Ok(n) => n,
+            Err(e) => return IpcResponse::fail(format!("下载更新包中断: {}", e)),
+        };
 
-    let launched = if req.launch_after_download {
-        open_file_with_os(&target_path)
-    } else {
-        false
-    };
+        let launched = if req.launch_after_download {
+            open_file_with_os(&target_path)
+        } else {
+            false
+        };
 
-    IpcResponse::success(PullUpdateResult {
-        saved_path: target_path.to_string_lossy().to_string(),
-        bytes_written,
-        launched,
+        IpcResponse::success(PullUpdateResult {
+            saved_path: target_path.to_string_lossy().to_string(),
+            bytes_written,
+            launched,
+        })
     })
+    .await
 }
 
 #[tauri::command]
-fn detect_engines() -> IpcResponse<Vec<core_convert::EngineInfo>> {
-    ipc_detect_engines()
+async fn detect_engines(force: Option<bool>) -> IpcResponse<Vec<core_convert::EngineInfo>> {
+    blocking(move || {
+        let do_force = force.unwrap_or(false);
+        if !do_force {
+            if let Ok(guard) = ENGINE_CACHE.lock() {
+                if let Some(cached) = guard.as_ref() {
+                    return IpcResponse::success(cached.clone());
+                }
+            }
+        }
+        let res = ipc_detect_engines();
+        if res.ok {
+            if let Some(data) = &res.data {
+                if let Ok(mut guard) = ENGINE_CACHE.lock() {
+                    *guard = Some(data.clone());
+                }
+            }
+        }
+        res
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_merge_pdfs(req: PdfMergeReq) -> IpcResponse<usize> {
-    ipc_merge_pdfs(req)
+async fn cmd_plugin_status() -> IpcResponse<Vec<plugins::PluginStatus>> {
+    blocking(|| IpcResponse::success(plugins::plugin_statuses())).await
 }
 
 #[tauri::command]
-fn cmd_split_pdf_ranges(req: PdfSplitRangesReq) -> IpcResponse<Vec<String>> {
-    ipc_split_pdf_ranges(req)
+async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
+    blocking(move || {
+        if id != "pdfium" {
+            return IpcResponse::fail(format!("未知插件 ID: {}", id));
+        }
+        match plugins::install_pdfium() {
+            Ok(p) => IpcResponse::success(plugins::PluginStatus {
+                id: "pdfium".to_string(),
+                name: "Pdfium 高清渲染插件".to_string(),
+                installed: true,
+                path: p.to_string_lossy().to_string(),
+                approx_size_mb: 4.0,
+            }),
+            Err(e) => IpcResponse::fail(e),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_edit_pdf_pages(req: PdfEditReq) -> IpcResponse<usize> {
-    ipc_edit_pdf_pages(req)
+async fn cmd_pdf_to_images(mut req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
+    blocking(move || {
+        let pdfium_lib = match plugins::ensure_pdfium() {
+            Ok(p) => p,
+            Err(e) => return IpcResponse::fail(e),
+        };
+        req.pdfium_lib_path = Some(pdfium_lib.to_string_lossy().to_string());
+        ipc_pdf_to_images(req)
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
-    ipc_add_watermark(req)
+async fn cmd_merge_pdfs(req: PdfMergeReq) -> IpcResponse<usize> {
+    blocking(move || ipc_merge_pdfs(req)).await
 }
 
 #[tauri::command]
-fn cmd_remove_watermark(req: PathPairReq) -> IpcResponse<usize> {
-    ipc_remove_watermark(req)
+async fn cmd_split_pdf_ranges(req: PdfSplitRangesReq) -> IpcResponse<Vec<String>> {
+    blocking(move || ipc_split_pdf_ranges(req)).await
 }
 
 #[tauri::command]
-fn cmd_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
-    ipc_compress_pdf(req)
+async fn cmd_edit_pdf_pages(req: PdfEditReq) -> IpcResponse<usize> {
+    blocking(move || ipc_edit_pdf_pages(req)).await
 }
 
 #[tauri::command]
-fn cmd_replace_docx(req: DocxReplaceReq) -> IpcResponse<core_docx::ReplaceReport> {
-    ipc_replace_docx(req)
+async fn cmd_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
+    blocking(move || ipc_add_watermark(req)).await
 }
 
 #[tauri::command]
-fn cmd_clean_docx(req: PathPairReq) -> IpcResponse<core_docx::CleanMetadataReport> {
-    ipc_clean_docx(req)
+async fn cmd_remove_watermark(req: PathPairReq) -> IpcResponse<usize> {
+    blocking(move || ipc_remove_watermark(req)).await
 }
 
 #[tauri::command]
-fn cmd_slim_docx(req: PathPairReq) -> IpcResponse<core_docx::SlimReport> {
-    ipc_slim_docx(req)
+async fn cmd_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
+    blocking(move || ipc_compress_pdf(req)).await
 }
 
 #[tauri::command]
-fn cmd_diff_docx(req: DocxDiffReq) -> IpcResponse<core_docx::DocxDiffReport> {
-    ipc_diff_docx(req)
+async fn cmd_replace_docx(req: DocxReplaceReq) -> IpcResponse<core_docx::ReplaceReport> {
+    blocking(move || ipc_replace_docx(req)).await
 }
 
 #[tauri::command]
-fn cmd_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairReport> {
-    ipc_repair_docx(req)
+async fn cmd_clean_docx(req: PathPairReq) -> IpcResponse<core_docx::CleanMetadataReport> {
+    blocking(move || ipc_clean_docx(req)).await
 }
 
 #[tauri::command]
-fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
-    ipc_pdf_to_markdown(req)
+async fn cmd_slim_docx(req: PathPairReq) -> IpcResponse<core_docx::SlimReport> {
+    blocking(move || ipc_slim_docx(req)).await
 }
 
 #[tauri::command]
-fn cmd_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxResult> {
-    ipc_pdf_to_docx(req)
+async fn cmd_diff_docx(req: DocxDiffReq) -> IpcResponse<core_docx::DocxDiffReport> {
+    blocking(move || ipc_diff_docx(req)).await
 }
 
 #[tauri::command]
-fn cmd_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfResult> {
-    ipc_ofd_to_pdf(req)
+async fn cmd_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairReport> {
+    blocking(move || ipc_repair_docx(req)).await
 }
 
 #[tauri::command]
-fn cmd_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
-    ipc_preview_batch_rename(req)
+async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
+    blocking(move || ipc_pdf_to_markdown(req)).await
+}
+
+#[tauri::command]
+async fn cmd_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxResult> {
+    blocking(move || ipc_pdf_to_docx(req)).await
+}
+
+#[tauri::command]
+async fn cmd_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfResult> {
+    blocking(move || ipc_ofd_to_pdf(req)).await
+}
+
+#[tauri::command]
+async fn cmd_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
+    blocking(move || ipc_preview_batch_rename(req)).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -436,6 +526,9 @@ pub fn run() {
             cmd_check_for_updates,
             cmd_pull_update,
             detect_engines,
+            cmd_plugin_status,
+            cmd_install_plugin,
+            cmd_pdf_to_images,
             cmd_merge_pdfs,
             cmd_split_pdf_ranges,
             cmd_edit_pdf_pages,

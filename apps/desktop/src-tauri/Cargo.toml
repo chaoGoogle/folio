@@ -1,12 +1,12 @@
 [workspace]
 
 [package]
-name = "local-doc-toolkit-desktop"
-version = "0.3.0"
+name = "folio-desktop"
+version = "0.4.0"
 edition = "2021"
 
 [lib]
-name = "local_doc_toolkit_desktop_lib"
+name = "folio_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -17,8 +17,17 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2.12", features = ["json"] }
+flate2 = "1"
+tar = "0.4"
 rfd = "0.15"
 core-ipc = { path = "../../../crates/core-ipc" }
 core-convert = { path = "../../../crates/core-convert" }
 core-docx = { path = "../../../crates/core-docx" }
 core-batch = { path = "../../../crates/core-batch" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

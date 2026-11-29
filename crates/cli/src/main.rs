@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "doc-cli", version, about = "极简文档工具箱 · 本地离线 Word/PDF 命令行引擎")]
+#[command(name = "folio-cli", version, about = "Folio 轻笺 · 本地离线 Word/PDF 命令行引擎")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

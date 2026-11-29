@@ -145,7 +145,7 @@ mod tests {
                 vec![
                     "Chapter 1 Overview",
                     "1.1 Architecture",
-                    "Local Doc Toolkit runs fully offline.",
+                    "Folio runs fully offline.",
                     "- Fast Rust backend",
                 ],
                 vec!["Chapter 2 Usage", "Run cargo test to verify all crates."],

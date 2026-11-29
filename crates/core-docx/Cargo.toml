@@ -2,7 +2,7 @@
 name = "core-docx"
 version = "0.1.0"
 edition = "2021"
-description = "Pure-Rust DOCX processing core for local-doc-toolkit"
+description = "Pure-Rust DOCX processing core for Folio"
 
 [dependencies]
 csv = "1"

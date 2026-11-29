@@ -1,4 +1,4 @@
-//! `core-docx` — Pure-Rust DOCX processing engine for `local-doc-toolkit`.
+//! `core-docx` — Pure-Rust DOCX processing engine for `Folio`.
 //!
 //! Provides lossless XML-level find-and-replace, metadata & comment scrubbing,
 //! image extraction/removal, image-based document slimming, multi-document merging,

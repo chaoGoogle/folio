@@ -1,4 +1,4 @@
-//! Pure-Rust PDF processing core (`crates/core-pdf`) for `local-doc-toolkit`.
+//! Pure-Rust PDF processing core (`crates/core-pdf`) for `Folio`.
 //!
 //! Zero external DLL / C runtime dependencies; compiles and passes tests out of the box
 //! on Linux and Windows with stable Rust.
