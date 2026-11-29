@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export interface IpcResponse<T> {
+  ok: boolean;
+  data: T | null;
+  error: string | null;
+}
+
 export interface EngineInfo {
   engine: string;
   available: boolean;
@@ -18,22 +24,10 @@ export async function detectEngines(): Promise<EngineInfo[]> {
       { engine: "LibreOffice", available: true, detail: "浏览器预览模式（无 Office 时自动回退）" },
     ];
   }
-  return invoke<EngineInfo[]>("detect_engines");
+  const res = await invoke<IpcResponse<EngineInfo[]>>("detect_engines");
+  return res.data ?? [];
 }
 
-export async function runPdfMerge(inputs: string[], output: string): Promise<number> {
-  return invoke<number>("cmd_merge_pdfs", { inputs, output });
-}
-
-export async function runPdfCompress(input: string, output: string): Promise<string> {
-  return invoke<string>("cmd_compress_pdf", { input, output });
-}
-
-export async function runDocxReplace(
-  input: string,
-  output: string,
-  find: string,
-  replace: string
-): Promise<number> {
-  return invoke<number>("cmd_replace_docx", { input, output, find, replace });
+export async function callIpc<T>(cmd: string, req: Record<string, unknown>): Promise<IpcResponse<T>> {
+  return invoke<IpcResponse<T>>(cmd, { req });
 }

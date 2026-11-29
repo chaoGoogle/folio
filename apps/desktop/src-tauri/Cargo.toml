@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-core-pdf = { path = "../../../crates/core-pdf" }
-core-docx = { path = "../../../crates/core-docx" }
+core-ipc = { path = "../../../crates/core-ipc" }
 core-convert = { path = "../../../crates/core-convert" }
+core-docx = { path = "../../../crates/core-docx" }
 core-batch = { path = "../../../crates/core-batch" }
