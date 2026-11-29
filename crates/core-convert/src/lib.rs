@@ -1,3 +1,17 @@
-pub fn status() -> &'static str {
-    "initialized"
-}
+pub mod engine;
+pub mod error;
+pub mod ofd_to_pdf;
+pub mod pdf_text;
+pub mod pdf_to_docx;
+pub mod pdf_to_md;
+
+pub use engine::{
+    build_windows_com_powershell_script, detect_available_engines, word_to_pdf, ConvertEngine,
+    EngineInfo, WordToPdfOptions, WordToPdfResult,
+};
+pub use error::ConvertError;
+pub use ofd_to_pdf::{ofd_to_pdf, OfdToPdfOptions, OfdToPdfResult};
+pub use pdf_to_docx::{pdf_to_docx, PdfToDocxOptions, PdfToDocxResult};
+pub use pdf_to_md::{
+    pdf_to_markdown, pdf_to_markdown_file, PdfToMarkdownOptions, PdfToMarkdownResult,
+};
