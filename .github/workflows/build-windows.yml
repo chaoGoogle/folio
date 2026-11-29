@@ -1,4 +1,4 @@
-name: Build Windows Desktop App (Tauri 2.0 + Bun + Rust)
+name: Build Windows Desktop App (Tauri 2.0 + Bun + Rust + Pdfium)
 
 on:
   push:
@@ -12,9 +12,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run Rust Workspace Tests
+      - name: Download Official Pdfium Windows x64 DLL
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path apps/desktop/src-tauri/resources | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz" -OutFile pdfium.tgz
+          tar -xzf pdfium.tgz -C apps/desktop/src-tauri/resources bin/pdfium.dll
+          Move-Item -Force apps/desktop/src-tauri/resources/bin/pdfium.dll apps/desktop/src-tauri/resources/pdfium.dll
+          Remove-Item -Recurse -Force apps/desktop/src-tauri/resources/bin, pdfium.tgz
+      - name: Run Rust Workspace Tests (42 QA & Unit Tests)
+        env:
+          PDFIUM_LIB_PATH: ${{ github.workspace }}\apps\desktop\src-tauri\resources\pdfium.dll
         run: cargo test --workspace
-      - name: Install Frontend Dependencies & Build with Bun
+      - name: Build Frontend with Bun
         working-directory: apps/desktop
         run: bun install && bun run build
       - name: Build Windows Installer (MSI / NSIS)

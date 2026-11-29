@@ -356,3 +356,55 @@ mod tests {
         assert!(ren_res.ok && ren_res.data.unwrap().items.len() == 2);
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfToImagesReq {
+    pub input: String,
+    pub output_dir: String,
+    pub dpi: u32,
+    pub format: String,
+}
+
+pub fn ipc_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
+    let fmt = match req.format.to_lowercase().as_str() {
+        "jpg" | "jpeg" => core_pdf::RenderImageFormat::Jpeg,
+        "webp" => core_pdf::RenderImageFormat::Webp,
+        _ => core_pdf::RenderImageFormat::Png,
+    };
+    let opts = core_pdf::PdfRenderOptions {
+        dpi: req.dpi.clamp(72, 600),
+        format: fmt,
+        ..Default::default()
+    };
+    match core_pdf::pdf_to_images(PathBuf::from(req.input), PathBuf::from(req.output_dir), &opts) {
+        Ok(paths) => IpcResponse::success(paths.into_iter().map(|p| p.display().to_string()).collect()),
+        Err(e) => IpcResponse::fail(e),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfLongImageReq {
+    pub input: String,
+    pub output: String,
+    pub dpi: u32,
+    pub page_gap_px: u32,
+}
+
+pub fn ipc_pdf_to_long_image(req: PdfLongImageReq) -> IpcResponse<core_pdf::LongImageReport> {
+    let opts = core_pdf::LongImageOptions {
+        dpi: req.dpi.clamp(72, 600),
+        page_gap_px: req.page_gap_px,
+        ..Default::default()
+    };
+    match core_pdf::pdf_to_long_image(PathBuf::from(req.input), PathBuf::from(req.output), &opts) {
+        Ok(rep) => IpcResponse::success(rep),
+        Err(e) => IpcResponse::fail(e),
+    }
+}
+
+pub fn ipc_pdf_to_docx_high_fidelity(req: PathPairReq) -> IpcResponse<core_convert::HighFidelityDocxResult> {
+    match core_convert::pdf_to_docx_high_fidelity(&PathBuf::from(req.input), &PathBuf::from(req.output)) {
+        Ok(rep) => IpcResponse::success(rep),
+        Err(e) => IpcResponse::fail(e),
+    }
+}
