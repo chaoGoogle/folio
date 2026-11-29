@@ -61,10 +61,7 @@ fn has_tounicode_fonts(doc: &Document, page_id: lopdf::ObjectId) -> bool {
 }
 
 fn extract_page_content_text(doc: &Document, page_id: lopdf::ObjectId) -> String {
-    let content_bytes = match doc.get_page_content(page_id) {
-        Ok(bytes) => bytes,
-        Err(_) => return String::new(),
-    };
+    let content_bytes = doc.get_page_content(page_id);
     let content = match lopdf::content::Content::decode(&content_bytes) {
         Ok(c) => c,
         Err(_) => return String::new(),
