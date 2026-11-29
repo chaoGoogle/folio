@@ -5,6 +5,7 @@ members = [
     "crates/core-docx",
     "crates/core-convert",
     "crates/core-batch",
+    "crates/core-ipc",
     "crates/cli",
 ]
 
