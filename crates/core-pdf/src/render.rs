@@ -137,7 +137,9 @@ fn render_page_to_dynamic_image(page: &PdfPage, dpi: u32) -> Result<DynamicImage
     let bitmap = page
         .render_with_config(&config)
         .map_err(|e| PdfError::Structure(format!("Pdfium render failed: {e}")))?;
-    Ok(bitmap.as_image())
+    bitmap
+        .as_image()
+        .map_err(|e| PdfError::Structure(format!("Pdfium image error: {e}")))
 }
 
 /// Render PDF pages to high-fidelity PNG / JPG / WebP images via Pdfium.
@@ -177,7 +179,7 @@ pub fn pdf_to_images<P: AsRef<Path>, Q: AsRef<Path>>(
     for page_num in selected {
         let page = doc
             .pages()
-            .get((page_num - 1) as u16)
+            .get((page_num - 1) as PdfPageIndex)
             .map_err(|e| PdfError::Structure(format!("Pdfium page access error: {e}")))?;
         let img = render_page_to_dynamic_image(&page, options.dpi)?;
         let out_file = output_dir.as_ref().join(format!(
@@ -220,7 +222,7 @@ pub fn pdf_to_long_image<P: AsRef<Path>, Q: AsRef<Path>>(
     for idx in 0..total {
         let page = doc
             .pages()
-            .get(idx as u16)
+            .get(idx as PdfPageIndex)
             .map_err(|e| PdfError::Structure(format!("Pdfium page error: {e}")))?;
         let rgba = render_page_to_dynamic_image(&page, options.dpi)?.to_rgba8();
         max_w = max_w.max(rgba.width());
