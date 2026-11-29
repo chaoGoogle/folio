@@ -2,5 +2,16 @@
 name = "core-batch"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Core batch file rename, parallel image processing/stitching, and ordered print queue module for local-doc-toolkit."
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+rayon = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
