@@ -85,10 +85,8 @@ jobs:
       - name: Flatten Release Assets & Generate latest.json
         run: |
           mkdir -p release-files
-          for dir in release-artifacts/folio-*; do
-            find "$dir" -type f | while read -r f; do
-              cp "$f" "release-files/$(basename "$f")"
-            done
+          find release-artifacts -type f | while read -r f; do
+            cp "$f" "release-files/$(basename "$f")"
           done
           python3 - << 'PY'
           import datetime, hashlib, json, os
