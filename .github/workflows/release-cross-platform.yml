@@ -38,10 +38,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/pdfium"
+          cd "$RUNNER_TEMP/pdfium"
           curl -sSLf "${{ matrix.pdfium_url }}" -o pdfium.tgz
-          tar -xzf pdfium.tgz -C "$RUNNER_TEMP/pdfium" "${{ matrix.pdfium_src }}"
-          mv "$RUNNER_TEMP/pdfium/${{ matrix.pdfium_src }}" "$RUNNER_TEMP/pdfium/${{ matrix.pdfium_dst }}"
-          rm -rf "$RUNNER_TEMP/pdfium/bin" "$RUNNER_TEMP/pdfium/lib" pdfium.tgz
+          tar -xzf pdfium.tgz "${{ matrix.pdfium_src }}"
+          mv "${{ matrix.pdfium_src }}" "${{ matrix.pdfium_dst }}"
+          rm -rf bin lib pdfium.tgz
 
       - name: Run Rust Workspace Tests
         if: matrix.run_tests
