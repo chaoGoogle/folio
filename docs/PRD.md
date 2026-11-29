@@ -121,6 +121,11 @@
   - `.github/workflows/ci-check.yml`：非 `main` 分支推送或手动触发时执行 `cargo test --workspace`、前端构建与 `cargo check --release`。
   - `.github/workflows/release-cross-platform.yml`：`main` 分支推送时运行全套测试、构建 Windows x64 NSIS 安装包、生成 `latest.json` 并发布 GitHub Release。
 - **体积优化 Profile**（`apps/desktop/src-tauri/Cargo.toml`）：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。
+- **开发与交付规范**：
+  - 每次 UI 变更在推送 GitHub 前，必须先导出最新单文件离线静态 `.html` 原型并**直接以 `.html` 原始文件上传至 Google Drive**（禁止打包为 `.zip`），待确认后再推送构建。
+  - 云盘中被替换的旧版文件与旧截图统一移入 `旧版归档_可删除` 文件夹。
+  - 桌面端所有布尔开关统一使用现代胶囊式**开合拨动开关**样式，不使用浏览器原生勾选框。
+  - 内部开发文档使用 Markdown（`.md`），对外交付文档导出为 Word（`.docx`）；每项改动通过测试后再提交中文 `git commit`。
 - **锁文件策略**：根目录 `Cargo.lock` 已从 Git 追踪移除并加入 `.gitignore`，使每次 CI 构建自动解析最新兼容依赖版本（取舍：牺牲绝对可复现构建以保持依赖始终最新；桌面端 `src-tauri` 同样不追踪 lock 文件）。
 
 ---
