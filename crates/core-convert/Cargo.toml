@@ -7,7 +7,7 @@ license.workspace = true
 description = "Core document format conversion module for local-doc-toolkit (Word/PDF/Markdown/DOCX/OFD)."
 
 [dependencies]
-lopdf = "0.34"
+lopdf = "0.42"
 quick-xml = "0.37"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
