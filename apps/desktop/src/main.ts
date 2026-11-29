@@ -23,6 +23,7 @@ import {
   verifyPlugin,
   type AppInfo,
   type AppSettings,
+  type IpcResponse,
   type UpdateCheckResult,
 } from "./tauriBridge";
 
@@ -125,26 +126,150 @@ function autoFillOutputForInput(inputId: string, selectedPath: string) {
   map[inputId]?.();
 }
 
-function showResult(boxId: string, ok: boolean, message: string, payload?: unknown) {
+function showTaskProgress(boxId: string, label: string, pct: number, state: "running" | "done" | "fail" = "running") {
+  const box = $(boxId);
+  box.className = `result-box show ${state === "done" ? "ok" : state === "fail" ? "err" : ""}`;
+  box.innerHTML = `
+    <div class="task-progress" style="margin-bottom:0;background:transparent;border:none;padding:0;">
+      <div class="task-progress-head">
+        <span>${label}</span>
+        <span class="task-progress-pct">${Math.round(pct)}%</span>
+      </div>
+      <div class="task-progress-track">
+        <div class="task-progress-fill ${state === "done" ? "done" : state === "fail" ? "fail" : ""}" style="width:${Math.min(100, Math.max(0, pct))}%"></div>
+      </div>
+    </div>
+  `;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(2)} MB`;
+}
+
+function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: string } {
+  const chips: string[] = [];
+  let outputPath: string | undefined;
+  if (payload === null || payload === undefined) return { chips };
+  if (typeof payload === "string") {
+    if (payload.includes("\\") || payload.includes("/")) {
+      outputPath = payload;
+    } else if (payload.trim()) {
+      chips.push(payload.trim());
+    }
+    return { chips, outputPath };
+  }
+  if (typeof payload === "number") {
+    chips.push(`处理数量：${payload}`);
+    return { chips };
+  }
+  if (Array.isArray(payload)) {
+    chips.push(`生成文件数：${payload.length} 个`);
+    if (typeof payload[0] === "string") outputPath = payload[0];
+    return { chips, outputPath };
+  }
+  if (typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (obj.preview === true) {
+      chips.push("浏览器预览模式（桌面客户端将执行真实本地内核）");
+      const req = (obj.request ?? {}) as Record<string, unknown>;
+      if (typeof req.output === "string") outputPath = req.output;
+      else if (typeof req.output_dir === "string") outputPath = req.output_dir;
+      return { chips, outputPath };
+    }
+    if (typeof obj.original_bytes === "number" && typeof obj.compressed_bytes === "number") {
+      const saved = obj.original_bytes > 0
+        ? (((obj.original_bytes - obj.compressed_bytes) / obj.original_bytes) * 100).toFixed(1)
+        : "0.0";
+      chips.push(`原体积：${formatBytes(obj.original_bytes)}`);
+      chips.push(`压缩后：${formatBytes(obj.compressed_bytes)}`);
+      chips.push(`节省：${saved}%`);
+    }
+    if (typeof obj.replacements === "number") chips.push(`替换处数：${obj.replacements} 处`);
+    if (typeof obj.pages_processed === "number") chips.push(`处理页数：${obj.pages_processed} 页`);
+    if (typeof obj.paragraphs === "number") chips.push(`提取段落：${obj.paragraphs} 段`);
+    if (typeof obj.images_compressed === "number") chips.push(`优化图片：${obj.images_compressed} 张`);
+    if (typeof obj.removed_comments === "number") chips.push(`清除批注：${obj.removed_comments} 条`);
+    if (Array.isArray(obj.items)) chips.push(`匹配文件：${obj.items.length} 个`);
+    if (Array.isArray(obj.conflicts)) {
+      chips.push(obj.conflicts.length > 0 ? `发现冲突：${obj.conflicts.length} 处` : "无重名冲突");
+    }
+    if (typeof obj.output_path === "string") outputPath = obj.output_path;
+    else if (typeof obj.output === "string") outputPath = obj.output;
+  }
+  return { chips, outputPath };
+}
+
+function showResult(boxId: string, ok: boolean, message: string, payload?: unknown, fallbackOutputPath?: string) {
   const box = $(boxId);
   box.className = `result-box show ${ok ? "ok" : "err"}`;
   box.innerHTML = "";
-  const title = document.createElement("div");
-  title.style.fontWeight = "600";
-  title.textContent = message;
-  box.appendChild(title);
-  if (payload !== undefined && payload !== null) {
-    const pre = document.createElement("pre");
-    pre.className = "result-pre";
-    pre.textContent = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
-    box.appendChild(pre);
+
+  // Completed 100% progress bar strip
+  const barWrap = document.createElement("div");
+  barWrap.className = "task-progress";
+  barWrap.style.marginBottom = "10px";
+  barWrap.style.background = "transparent";
+  barWrap.style.border = "none";
+  barWrap.style.padding = "0";
+  barWrap.innerHTML = `
+    <div class="task-progress-head">
+      <span>${message}</span>
+      <span class="task-progress-pct" style="color:${ok ? "var(--success)" : "var(--danger)"}">${ok ? "100%" : "中断"}</span>
+    </div>
+    <div class="task-progress-track">
+      <div class="task-progress-fill ${ok ? "done" : "fail"}" style="width:100%"></div>
+    </div>
+  `;
+  box.appendChild(barWrap);
+
+  const { chips, outputPath } = buildHumanChips(payload);
+  const finalOut = outputPath || fallbackOutputPath;
+
+  if (chips.length > 0) {
+    const chipRow = document.createElement("div");
+    chipRow.className = "result-meta-chips";
+    for (const text of chips) {
+      const span = document.createElement("span");
+      span.className = "result-chip";
+      span.textContent = text;
+      chipRow.appendChild(span);
+    }
+    box.appendChild(chipRow);
+  }
+
+  if (ok && finalOut) {
+    const pathRow = document.createElement("div");
+    pathRow.className = "result-path-row";
+    const pText = document.createElement("span");
+    pText.className = "result-path-text";
+    pText.title = finalOut;
+    pText.textContent = `输出位置：${finalOut}`;
+    const openBtn = document.createElement("button");
+    openBtn.className = "btn btn-soft btn-sm";
+    openBtn.type = "button";
+    openBtn.textContent = "打开位置";
+    openBtn.addEventListener("click", () => void openPath(finalOut));
+    pathRow.appendChild(pText);
+    pathRow.appendChild(openBtn);
+    box.appendChild(pathRow);
   }
 }
 
-function applyTheme(theme: "light" | "dark") {
-  document.documentElement.setAttribute("data-theme", theme);
-  $("btn-toggle-theme").textContent = theme === "dark" ? "浅色" : "深色";
-  setVal("set-theme", theme);
+function resolveEffectiveTheme(mode: "system" | "light" | "dark"): "light" | "dark" {
+  if (mode === "system") {
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return mode;
+}
+
+function applyTheme(mode: "system" | "light" | "dark") {
+  const effective = resolveEffectiveTheme(mode);
+  document.documentElement.setAttribute("data-theme", effective);
+  $("btn-toggle-theme").textContent = effective === "dark" ? "浅色" : "深色";
+  setVal("set-theme", mode);
 }
 
 function switchSection(section: string, tool?: string) {
@@ -239,10 +364,9 @@ function renderEngineCards(availExternal: string[] | null, pdfiumValid: boolean 
   cachedPdfiumValid = pdfiumValid;
 
   if (availExternal !== null) {
-    $("status-text").textContent =
-      availExternal.length > 0
+    { const _st = document.getElementById("status-text"); if (_st) _st.textContent = availExternal.length > 0
         ? `内置核心就绪 · 增强：${availExternal.join(" / ")}`
-        : "内置纯 Rust 核心就绪";
+        : "内置纯 Rust 核心就绪"; }
   }
 
   const list = $("engine-list");
@@ -303,11 +427,75 @@ function renderEngineCards(availExternal: string[] | null, pdfiumValid: boolean 
   }
 }
 
+let isDetectingEngines = false;
+let lastDetectAt = 0;
+
 async function refreshEngines(force = true) {
-  const [external, plugins] = await Promise.all([detectEngines(force), getPluginStatus()]);
-  const availExternal = external.filter((e) => e.available).map((e) => e.engine);
-  const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
-  renderEngineCards(availExternal, pdfiumValid);
+  const now = Date.now();
+  const btn = document.getElementById("btn-refresh-engines") as HTMLButtonElement | null;
+  if (isDetectingEngines || (force && now - lastDetectAt < 3000)) {
+    return;
+  }
+  isDetectingEngines = true;
+  lastDetectAt = now;
+
+  const prog = document.getElementById("engine-scan-progress");
+  const fill = document.getElementById("engine-scan-fill");
+  const pctEl = document.getElementById("engine-scan-pct");
+  const lblEl = document.getElementById("engine-scan-label");
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "检测中…";
+  }
+  if (prog && fill && pctEl && lblEl) {
+    prog.classList.remove("hidden");
+    fill.classList.remove("done", "fail");
+    lblEl.textContent = "正在检测本机可用排版引擎与按需插件…";
+    fill.style.width = "35%";
+    pctEl.textContent = "35%";
+  }
+
+  let timer: number | null = window.setTimeout(() => {
+    if (fill && pctEl) {
+      fill.style.width = "78%";
+      pctEl.textContent = "78%";
+    }
+  }, 180);
+
+  try {
+    const [external, plugins] = await Promise.all([detectEngines(force), getPluginStatus()]);
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+    const availExternal = external.filter((e) => e.available).map((e) => e.engine);
+    const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
+    renderEngineCards(availExternal, pdfiumValid);
+    if (fill && pctEl && lblEl) {
+      fill.classList.add("done");
+      fill.style.width = "100%";
+      pctEl.textContent = "100%";
+      lblEl.textContent = "环境检测完成";
+      window.setTimeout(() => prog?.classList.add("hidden"), 900);
+    }
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    isDetectingEngines = false;
+    // 3-second cooldown throttle to prevent rapid repeated clicking
+    if (btn) {
+      let remain = 3;
+      btn.textContent = `已检测 (${remain}s)`;
+      const cd = window.setInterval(() => {
+        remain -= 1;
+        if (remain <= 0) {
+          window.clearInterval(cd);
+          btn.disabled = false;
+          btn.textContent = "重新探测";
+        } else {
+          btn.textContent = `已检测 (${remain}s)`;
+        }
+      }, 1000);
+    }
+  }
 }
 
 function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
@@ -544,6 +732,9 @@ async function loadSettingsUI() {
   setVal("set-theme", currentSettings.theme);
   setVal("set-close-action", currentSettings.close_action);
   setVal("set-gitee-repo", currentSettings.gitee_repo);
+  setVal("set-plugin-dir", currentSettings.plugin_dir || currentAppInfo?.default_plugin_dir || "");
+  const splashEl = document.getElementById("set-enable-splash") as HTMLInputElement | null;
+  if (splashEl) splashEl.checked = currentSettings.enable_splash !== false;
   ($("set-cn-mirror") as HTMLInputElement).checked = currentSettings.use_cn_mirror;
   { const _el = document.getElementById("set-auto-update") as HTMLInputElement | null; if (_el) _el.checked = currentSettings.auto_check_updates; }
   if (currentAppInfo?.logs_dir) {
@@ -553,6 +744,24 @@ async function loadSettingsUI() {
   $("log-viewer").textContent = await getRecentLogs(120);
 }
 
+async function runWithProgress<T>(
+  boxId: string,
+  runningLabel: string,
+  fn: () => Promise<IpcResponse<T>>
+): Promise<IpcResponse<T>> {
+  showTaskProgress(boxId, runningLabel, 25, "running");
+  let pct = 25;
+  const iv = window.setInterval(() => {
+    pct = Math.min(88, pct + 14);
+    showTaskProgress(boxId, runningLabel, pct, "running");
+  }, 180);
+  try {
+    return await fn();
+  } finally {
+    window.clearInterval(iv);
+  }
+}
+
 async function runTool(action: string) {
   if (action === "pdf-merge") {
     const inputs = val("pdf-merge-inputs").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -560,8 +769,8 @@ async function runTool(action: string) {
     if (inputs.length < 2 || !output) {
       return showResult("result-pdf", false, "请选择至少 2 个 PDF 文件并确认输出路径。");
     }
-    const res = await callIpc<number>("cmd_merge_pdfs", { inputs, output });
-    return showResult("result-pdf", res.ok, res.ok ? `合并完成，共 ${res.data ?? 0} 页` : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-pdf", "正在合并 PDF 文档…", () => callIpc<number>("cmd_merge_pdfs", { inputs, output }));
+    return showResult("result-pdf", res.ok, res.ok ? (typeof res.data === "number" ? `合并完成 · 共 ${res.data} 页` : "PDF 合并完成") : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "pdf-split") {
@@ -580,8 +789,8 @@ async function runTool(action: string) {
     const input = val("pdf-compress-input");
     const output = val("pdf-compress-output");
     if (!input || !output) return showResult("result-pdf", false, "请选择源 PDF 文件。");
-    const res = await callIpc("cmd_compress_pdf", { input, output });
-    return showResult("result-pdf", res.ok, res.ok ? "压缩完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-pdf", "正在重压缩 PDF 内容流…", () => callIpc("cmd_compress_pdf", { input, output }));
+    return showResult("result-pdf", res.ok, res.ok ? "PDF 压缩完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "pdf-watermark") {
@@ -590,8 +799,8 @@ async function runTool(action: string) {
     const text = val("pdf-wm-text");
     const opacity = Number(val("pdf-wm-opacity") || "0.25");
     if (!input || !output || !text) return showResult("result-pdf", false, "请选择源 PDF 并填写水印文字。");
-    const res = await callIpc("cmd_add_watermark", { input, output, text, opacity });
-    return showResult("result-pdf", res.ok, res.ok ? "水印添加完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-pdf", "正在写入防篡改水印…", () => callIpc("cmd_add_watermark", { input, output, text, opacity }));
+    return showResult("result-pdf", res.ok, res.ok ? "水印添加完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "docx-replace") {
@@ -600,40 +809,40 @@ async function runTool(action: string) {
     const find = val("docx-rep-find");
     const replace = val("docx-rep-replace");
     if (!input || !output || !find) return showResult("result-word", false, "请选择源 Word 文档并填写查找文本。");
-    const res = await callIpc("cmd_replace_docx", { input, output, find, replace, use_regex: false });
-    return showResult("result-word", res.ok, res.ok ? "无损替换完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-word", "正在执行 Word 无损替换…", () => callIpc("cmd_replace_docx", { input, output, rules: [[find, replace]], use_regex: false }));
+    return showResult("result-word", res.ok, res.ok ? "Word 无损替换完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "docx-clean") {
     const input = val("docx-clean-input");
     const output = val("docx-clean-output");
     if (!input || !output) return showResult("result-word", false, "请选择源 Word 文档。");
-    const res = await callIpc("cmd_clean_docx", { input, output });
-    return showResult("result-word", res.ok, res.ok ? "脱敏清理完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-word", "正在清理敏感元数据与批注…", () => callIpc("cmd_clean_docx", { input, output }));
+    return showResult("result-word", res.ok, res.ok ? "Word 脱敏清理完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "docx-slim") {
     const input = val("docx-slim-input");
     const output = val("docx-slim-output");
     if (!input || !output) return showResult("result-word", false, "请选择源 Word 文档。");
-    const res = await callIpc("cmd_slim_docx", { input, output });
-    return showResult("result-word", res.ok, res.ok ? "文档瘦身完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-word", "正在压缩 Word 内嵌图片…", () => callIpc("cmd_slim_docx", { input, output }));
+    return showResult("result-word", res.ok, res.ok ? "Word 文档瘦身完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "docx-repair") {
     const input = val("docx-repair-input");
     const output = val("docx-repair-output");
     if (!input || !output) return showResult("result-word", false, "请选择损坏的 Word 文档。");
-    const res = await callIpc("cmd_repair_docx", { input, output });
-    return showResult("result-word", res.ok, res.ok ? "文档修复完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-word", "正在重建修复 Word 归档…", () => callIpc("cmd_repair_docx", { input, output }));
+    return showResult("result-word", res.ok, res.ok ? "Word 损坏修复完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "pdf-to-docx") {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
     if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
-    const res = await callIpc("cmd_pdf_to_docx", { input, output });
-    return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-convert", "正在将 PDF 转换为 Word…", () => callIpc("cmd_pdf_to_docx", { input, output }));
+    return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "pdf-to-images") {
@@ -664,16 +873,16 @@ async function runTool(action: string) {
     const input = val("conv-p2m-input");
     const output = val("conv-p2m-output");
     if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
-    const res = await callIpc("cmd_pdf_to_markdown", { input, output });
-    return showResult("result-convert", res.ok, res.ok ? "Markdown 导出完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-convert", "正在提取 Markdown 结构文本…", () => callIpc("cmd_pdf_to_markdown", { input, output }));
+    return showResult("result-convert", res.ok, res.ok ? "Markdown 导出完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "ofd-to-pdf") {
     const input = val("conv-ofd-input");
     const output = val("conv-ofd-output");
     if (!input || !output) return showResult("result-convert", false, "请选择源 OFD 文件。");
-    const res = await callIpc("cmd_ofd_to_pdf", { input, output });
-    return showResult("result-convert", res.ok, res.ok ? "OFD 转 PDF 完成" : (res.error ?? "执行失败"), res.data);
+    const res = await runWithProgress("result-convert", "正在解析国标 OFD 并生成 PDF…", () => callIpc("cmd_ofd_to_pdf", { input, output }));
+    return showResult("result-convert", res.ok, res.ok ? "OFD 转 PDF 完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "batch-rename") {
@@ -769,9 +978,32 @@ document.addEventListener("DOMContentLoaded", async () => {
     btn.addEventListener("click", () => void runTool(btn.dataset.run || ""));
   });
 
+
+  // Reset plugin directory to default
+  const resetPluginBtn = document.getElementById("btn-reset-plugin-dir");
+  if (resetPluginBtn) {
+    resetPluginBtn.addEventListener("click", async () => {
+      const defDir = currentAppInfo?.default_plugin_dir || "%LOCALAPPDATA%\\Folio\\plugins";
+      setVal("set-plugin-dir", defDir);
+      currentSettings = { ...currentSettings, plugin_dir: "" };
+      await saveSettings(currentSettings);
+      await renderPluginManager();
+      showResult("result-plugins", true, `已恢复默认插件目录：${defDir}`);
+    });
+  }
+
+  // Live system theme listener when set to "system"
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      if (currentSettings.theme === "system") {
+        applyTheme("system");
+      }
+    });
+  }
+
   // Theme toggle (persists to settings)
   $("btn-toggle-theme").addEventListener("click", async () => {
-    const nextTheme = currentSettings.theme === "dark" ? "light" : "dark";
+    const curEffective = resolveEffectiveTheme(currentSettings.theme); const nextTheme = curEffective === "dark" ? "light" : "dark";
     currentSettings = { ...currentSettings, theme: nextTheme };
     applyTheme(nextTheme);
     await saveSettings(currentSettings);
@@ -938,7 +1170,7 @@ function initCustomSelects() {
         sel.value = opt.value;
         sel.dispatchEvent(new Event("change", { bubbles: true }));
         if (sel.id === "set-theme") {
-          applyTheme(opt.value === "dark" ? "dark" : "light");
+          const nextMode = opt.value === "dark" ? "dark" : opt.value === "light" ? "light" : "system"; currentSettings = { ...currentSettings, theme: nextMode }; applyTheme(nextMode);
         }
         syncUI();
         wrapper.classList.remove("open");
@@ -969,6 +1201,32 @@ function initCustomSelects() {
   document.addEventListener("click", () => closeAll(null));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeAll(null);
+  });
+
+
+  // Initialize custom draggable sliders (live track fill + formatted value pill)
+  document.querySelectorAll<HTMLInputElement>(".folio-slider").forEach((slider) => {
+    const syncSlider = () => {
+      const min = Number(slider.min || "0");
+      const max = Number(slider.max || "100");
+      const cur = Number(slider.value || "0");
+      const pct = max > min ? ((cur - min) / (max - min)) * 100 : 0;
+      slider.style.setProperty("--slider-pct", `${pct.toFixed(1)}%`);
+      const targetId = slider.dataset.display;
+      const fmt = slider.dataset.format;
+      if (targetId) {
+        const pill = document.getElementById(targetId);
+        if (pill) {
+          if (fmt === "percent") pill.textContent = `${Math.round(cur * 100)}%`;
+          else if (fmt === "dpi") pill.textContent = `${Math.round(cur)} DPI`;
+          else if (fmt === "pad3") pill.textContent = String(Math.round(cur)).padStart(3, "0");
+          else pill.textContent = String(cur);
+        }
+      }
+    };
+    slider.addEventListener("input", syncSlider);
+    slider.addEventListener("change", syncSlider);
+    syncSlider();
   });
 
   const replayBtn = document.getElementById("btn-replay-splash");

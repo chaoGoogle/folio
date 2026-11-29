@@ -267,3 +267,51 @@ pub(crate) fn resolve_inherited_attr(
     }
     None
 }
+
+/// Encode a Unicode string as a PDF UTF-16BE hex string (`<4EC54F9B...>`) for `/UniGB-UTF16-H` CMap.
+pub(crate) fn encode_pdf_utf16be_hex(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 4 + 2);
+    out.push('<');
+    for unit in text.encode_utf16() {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:04X}", unit);
+    }
+    out.push('>');
+    out
+}
+
+/// Add a standard PDF Type0 CIDFont (`STSong-Light` with `/UniGB-UTF16-H` CMap)
+/// so Simplified Chinese & Unicode watermarks render cleanly across Windows/macOS/Linux PDF viewers
+/// without bundling multi-megabyte TTF files.
+pub(crate) fn add_cjk_song_font(doc: &mut Document) -> ObjectId {
+    let font_desc_id = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => "STSong-Light",
+        "Flags" => 4,
+        "FontBBox" => vec![(-250).into(), (-250).into(), 1000.into(), 900.into()],
+        "ItalicAngle" => 0,
+        "Ascent" => 880,
+        "Descent" => -120,
+        "CapHeight" => 700,
+        "StemV" => 80,
+    });
+    let cid_font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "CIDFontType0",
+        "BaseFont" => "STSong-Light",
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("GB1"),
+            "Supplement" => 2,
+        },
+        "FontDescriptor" => font_desc_id,
+        "DW" => 1000,
+    });
+    doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => "STSong-Light",
+        "Encoding" => "UniGB-UTF16-H",
+        "DescendantFonts" => vec![cid_font_id.into()],
+    })
+}

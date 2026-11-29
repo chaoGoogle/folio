@@ -21,15 +21,18 @@ export interface AppInfo {
   repo: string;
   data_dir: string;
   logs_dir: string;
+  default_plugin_dir: string;
 }
 
 export interface AppSettings {
-  theme: "light" | "dark";
+  theme: "system" | "light" | "dark";
   close_action: "ask" | "tray" | "exit";
   gitee_repo: string;
   use_cn_mirror: boolean;
   first_launch_done: boolean;
   auto_check_updates: boolean;
+  enable_splash: boolean;
+  plugin_dir: string;
 }
 
 export interface ConversionRecord {
@@ -79,10 +82,12 @@ export interface PluginStatus {
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "light",
   close_action: "ask",
-  gitee_repo: "nizhongchao/folio",
+  gitee_repo: "",
   use_cn_mirror: true,
   first_launch_done: false,
   auto_check_updates: true,
+  enable_splash: true,
+  plugin_dir: "",
 };
 
 export function isTauriRuntime(): boolean {
@@ -92,23 +97,25 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.5.0",
+      version: "0.5.2",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/folio",
       data_dir: "%LOCALAPPDATA%\\Folio",
       logs_dir: "%LOCALAPPDATA%\\Folio\\logs",
+      default_plugin_dir: "%LOCALAPPDATA%\\Folio\\plugins",
     };
   }
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.5.0",
+      version: "0.5.2",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/folio",
       data_dir: "",
       logs_dir: "",
+      default_plugin_dir: "%LOCALAPPDATA%\\Folio\\plugins",
     }
   );
 }
@@ -306,8 +313,8 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.5.0",
-        latest_version: "0.5.0",
+        current_version: "0.5.2",
+        latest_version: "0.5.2",
         has_update: false,
         release_name: "Folio v0.5.0",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",

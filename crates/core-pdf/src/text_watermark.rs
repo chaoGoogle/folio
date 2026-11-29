@@ -5,7 +5,8 @@ use lopdf::{Document, Object, ObjectId};
 
 use crate::error::{PdfError, Result};
 use crate::utils::{
-    add_helvetica_font, add_opacity_gstate, append_content_stream, escape_pdf_string,
+    add_cjk_song_font, add_helvetica_font, add_opacity_gstate, append_content_stream,
+    encode_pdf_utf16be_hex, escape_pdf_string,
     get_page_size, register_page_resource, zlib_compress,
 };
 
@@ -93,15 +94,30 @@ pub fn add_text_watermark<P: AsRef<Path>, Q: AsRef<Path>>(
         return Err(PdfError::Structure("source PDF has zero pages".into()));
     }
 
-    let font_id = add_helvetica_font(&mut doc);
+    let is_ascii = options.text.is_ascii();
+    let font_id = if is_ascii {
+        add_helvetica_font(&mut doc)
+    } else {
+        add_cjk_song_font(&mut doc)
+    };
     let gstate_id = add_opacity_gstate(&mut doc, options.opacity);
-    let escaped = escape_pdf_string(&options.text);
+    let text_operand = if is_ascii {
+        format!("({})", escape_pdf_string(&options.text))
+    } else {
+        encode_pdf_utf16be_hex(&options.text)
+    };
 
     let rad = options.angle_deg.to_radians();
     let cos_a = rad.cos();
     let sin_a = rad.sin();
     let (r, g, b) = options.color_rgb;
-    let approx_half_w = (escaped.len() as f32 * options.font_size * 0.52) / 2.0;
+    let approx_w: f32 = options
+        .text
+        .chars()
+        .map(|c| if c.is_ascii() { 0.52 } else { 1.0 })
+        .sum::<f32>()
+        * options.font_size;
+    let approx_half_w = approx_w / 2.0;
 
     for &page_id in &pages {
         let (pw, ph) = get_page_size(&doc, page_id);
@@ -119,7 +135,7 @@ pub fn add_text_watermark<P: AsRef<Path>, Q: AsRef<Path>>(
              BT\n\
              /F_WM {fs:.2} Tf\n\
              {cos:.5} {sin:.5} {nsin:.5} {cos:.5} {cx:.2} {cy:.2} Tm\n\
-             ({text}) Tj\n\
+             {text} Tj\n\
              ET\n\
              Q\n\
              EMC\n",
@@ -132,7 +148,7 @@ pub fn add_text_watermark<P: AsRef<Path>, Q: AsRef<Path>>(
             nsin = -sin_a,
             cx = cx,
             cy = cy,
-            text = escaped,
+            text = text_operand,
         );
 
         append_content_stream(&mut doc, page_id, ops.into_bytes())?;

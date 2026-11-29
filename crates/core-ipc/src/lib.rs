@@ -255,7 +255,23 @@ pub struct BatchRenameReq {
 }
 
 pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
-    let paths: Vec<PathBuf> = req.files.into_iter().map(PathBuf::from).collect();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for raw in req.files {
+        let p = PathBuf::from(raw);
+        if p.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&p) {
+                let mut dir_files: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|child| child.is_file())
+                    .collect();
+                dir_files.sort();
+                paths.extend(dir_files);
+            }
+        } else {
+            paths.push(p);
+        }
+    }
     let rule = core_batch::BatchRenameRule {
         prefix: req.prefix,
         start_index: req.start_index,

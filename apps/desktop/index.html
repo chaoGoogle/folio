@@ -52,7 +52,7 @@
       <div class="sidebar-footer">
         <div class="update-card">
           <div class="update-card-top">
-            <span class="version-pill" id="sidebar-version">v0.5.1</span>
+            <span class="version-pill" id="sidebar-version">v0.5.2</span>
             <span class="update-badge hidden" id="sidebar-update-badge">有新版本</span>
           </div>
           <div class="sidebar-actions">
@@ -139,6 +139,7 @@
               </div>
               <button class="btn btn-sm" id="btn-refresh-engines" type="button">重新探测</button>
             </div>
+            <div class="task-progress hidden" id="engine-scan-progress"><div class="task-progress-head"><span class="task-progress-label" id="engine-scan-label">正在检测本机可用引擎与插件…</span><span class="task-progress-pct" id="engine-scan-pct">0%</span></div><div class="task-progress-track"><div class="task-progress-fill" id="engine-scan-fill"></div></div></div>
             <div class="engine-list" id="engine-list"></div>
           </div>
         </section>
@@ -298,8 +299,15 @@
                   <input id="pdf-wm-text" class="input" value="仅供内部审阅" />
                 </div>
                 <div class="field">
-                  <label for="pdf-wm-opacity">透明度 (0.05 - 0.9)</label>
-                  <input id="pdf-wm-opacity" class="input" type="number" step="0.05" min="0.05" max="0.9" value="0.25" />
+                  <div class="slider-label-row">
+                    <label for="pdf-wm-opacity">水印透明度</label>
+                    <span class="slider-value-pill" id="val-pdf-wm-opacity">25%</span>
+                  </div>
+                  <div class="folio-slider-wrap">
+                    <span class="slider-bound">5%</span>
+                    <input id="pdf-wm-opacity" class="folio-slider" type="range" step="0.05" min="0.05" max="0.9" value="0.25" data-display="val-pdf-wm-opacity" data-format="percent" />
+                    <span class="slider-bound">90%</span>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -618,8 +626,15 @@
                   <input id="rename-prefix" class="input" value="doc_" />
                 </div>
                 <div class="field">
-                  <label for="rename-start">起始编号</label>
-                  <input id="rename-start" class="input" type="number" value="1" min="0" />
+                  <div class="slider-label-row">
+                    <label for="rename-start">起始编号</label>
+                    <span class="slider-value-pill" id="val-rename-start">001</span>
+                  </div>
+                  <div class="folio-slider-wrap">
+                    <span class="slider-bound">0</span>
+                    <input id="rename-start" class="folio-slider" type="range" step="1" min="0" max="100" value="1" data-display="val-rename-start" data-format="pad3" />
+                    <span class="slider-bound">100</span>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -659,8 +674,15 @@
               </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="conv-p2i-dpi">渲染分辨率 (DPI)</label>
-                  <input id="conv-p2i-dpi" class="input" type="number" min="72" max="600" value="150" />
+                  <div class="slider-label-row">
+                    <label for="conv-p2i-dpi">渲染分辨率 (DPI)</label>
+                    <span class="slider-value-pill" id="val-conv-p2i-dpi">150 DPI</span>
+                  </div>
+                  <div class="folio-slider-wrap">
+                    <span class="slider-bound">72</span>
+                    <input id="conv-p2i-dpi" class="folio-slider" type="range" step="6" min="72" max="600" value="150" data-display="val-conv-p2i-dpi" data-format="dpi" />
+                    <span class="slider-bound">600</span>
+                  </div>
                 </div>
                 <div class="field">
                   <label for="conv-p2i-format">输出图片格式</label>
@@ -708,6 +730,7 @@
                 <div class="setting-desc">切换浅色或深色外观，自动本地持久化</div>
               </div>
               <select id="set-theme" class="input" style="width:180px;">
+                <option value="system">跟随系统</option>
                 <option value="light">浅色模式</option>
                 <option value="dark">深色模式</option>
               </select>
@@ -725,10 +748,13 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-label">首次启动欢迎动画</div>
-                <div class="setting-desc">安装后首次开启自动播放，可随时点击右侧重播预览动画效果</div>
+                <div class="setting-label">开启启动动画</div>
+                <div class="setting-desc">每次打开 Folio 时播放品牌入场过渡动画，关闭后直接秒进工作台</div>
               </div>
-              <button class="btn btn-soft btn-sm" id="btn-replay-splash" type="button">重播动画</button>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <button class="btn btn-soft btn-sm" id="btn-replay-splash" type="button">预览</button>
+                <label class="toggle-switch" aria-label="开启启动动画"><input id="set-enable-splash" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
+              </div>
             </div>
           </div>
 
@@ -744,9 +770,9 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-label">Gitee 镜像仓库</div>
-                <div class="setting-desc">默认使用 nizhongchao/folio，可自定义为其他 Gitee 仓库路径</div>
+                <div class="setting-desc">可选填入自定义 Gitee 镜像仓库路径（留空则自动使用内置镜像源）</div>
               </div>
-              <input id="set-gitee-repo" class="input" style="width:240px;" placeholder="nizhongchao/folio" />
+              <input id="set-gitee-repo" class="input" style="width:240px;" placeholder="例如 username/folio（留空使用内置镜像）" />
             </div>
             <div style="display:flex;justify-content:flex-end;margin-top:12px;">
               <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">保存设置</button>
@@ -806,7 +832,7 @@
       <div class="update-meta-grid">
         <div class="meta-tile">
           <div class="meta-tile-label">当前已安装版本</div>
-          <div class="meta-tile-val" id="upd-current">v0.5.1</div>
+          <div class="meta-tile-val" id="upd-current">v0.5.2</div>
         </div>
         <div class="meta-tile">
           <div class="meta-tile-label">远端最新版本</div>

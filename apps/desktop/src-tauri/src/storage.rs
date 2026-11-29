@@ -18,17 +18,21 @@ pub struct AppSettings {
     pub use_cn_mirror: bool,
     pub first_launch_done: bool,
     pub auto_check_updates: bool,
+    pub enable_splash: bool,
+    pub plugin_dir: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme: "light".to_string(),
+            theme: "system".to_string(),
             close_action: "ask".to_string(),
-            gitee_repo: "nizhongchao/folio".to_string(),
+            gitee_repo: String::new(),
             use_cn_mirror: true,
             first_launch_done: false,
             auto_check_updates: true,
+            enable_splash: true,
+            plugin_dir: String::new(),
         }
     }
 }
@@ -61,6 +65,10 @@ pub fn data_dir() -> PathBuf {
 
 pub fn logs_dir() -> PathBuf {
     app_data_dir().join("logs")
+}
+
+pub fn default_plugin_dir() -> PathBuf {
+    app_data_dir().join("plugins")
 }
 
 fn settings_path() -> PathBuf {

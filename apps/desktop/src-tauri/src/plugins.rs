@@ -19,7 +19,12 @@ pub struct PluginStatus {
 }
 
 pub fn plugins_dir() -> PathBuf {
-    storage::app_data_dir().join("plugins")
+    let custom = storage::load_settings().plugin_dir;
+    let trimmed = custom.trim();
+    if !trimmed.is_empty() {
+        return PathBuf::from(trimmed);
+    }
+    storage::default_plugin_dir()
 }
 
 pub fn pdfium_lib_filename() -> &'static str {
