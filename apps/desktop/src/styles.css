@@ -221,13 +221,17 @@ body {
 }
 
 .btn-danger {
-  background: var(--danger);
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
   color: #ffffff;
-  border-color: var(--danger);
+  border-color: transparent;
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.28);
 }
 
-.btn-danger:hover {
-  filter: brightness(0.92);
+.btn-danger:hover:not(:disabled) {
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(220, 38, 38, 0.36);
+  transform: translateY(-1px);
 }
 
 .btn-danger-outline {
@@ -310,24 +314,30 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 10px 18px;
-  border-radius: 11px;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
   font-family: inherit;
   white-space: nowrap;
   flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .btn:hover:not(:disabled) {
   background: var(--surface-hover);
   border-color: var(--border-strong);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.07);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .btn:disabled {
@@ -336,21 +346,48 @@ body {
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+  border-color: transparent;
   color: #ffffff;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: linear-gradient(135deg, #1d4ed8 0%, #4338ca 100%);
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.34);
+  transform: translateY(-1px);
+}
+
+.btn-soft {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.btn-soft:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .btn-sm {
   padding: 7px 12px;
   font-size: 12.5px;
   border-radius: 9px;
+}
+
+.sidebar-bottom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-item-compact {
+  padding: 8px 12px;
+  font-size: 13px;
+  border-radius: 10px;
+  flex: 1;
 }
 
 .btn-grow {
@@ -750,22 +787,23 @@ body {
   display: none !important;
 }
 
-/* Single-screen Home Layout (no vertical scrollbar on home) */
+/* Single-screen Home Layout (full balanced fill, no empty gap, no vertical scroll) */
 .main.home-fit {
   overflow-y: hidden;
-  padding: 20px 36px 20px;
+  padding: 24px 36px 24px;
   display: flex;
   flex-direction: column;
 }
 
 .main.home-fit .main-inner {
-  gap: 16px;
+  gap: 18px;
   height: 100%;
-  justify-content: space-between;
+  width: 100%;
+  max-width: 960px;
 }
 
 .main.home-fit .topbar {
-  gap: 10px;
+  gap: 6px;
 }
 
 .main.home-fit .page-title {
@@ -778,48 +816,51 @@ body {
 }
 
 .main.home-fit #section-home {
-  gap: 14px;
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 16px;
 }
 
 .main.home-fit .grid-2 {
-  gap: 12px;
+  gap: 14px;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  height: 100%;
 }
 
 .main.home-fit .feature-card {
-  padding: 16px 18px;
-  gap: 8px;
+  padding: 20px 22px;
+  gap: 10px;
+  height: 100%;
+  justify-content: center;
 }
 
 .main.home-fit .feature-icon {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
 }
 
 .main.home-fit .feature-title {
-  font-size: 15px;
+  font-size: 15.5px;
 }
 
 .main.home-fit .feature-desc {
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .main.home-fit .card {
-  padding: 14px 18px;
+  padding: 16px 20px;
 }
 
 .main.home-fit .engine-item {
-  padding: 10px 12px;
+  padding: 11px 14px;
 }
 
 .main.home-fit .engine-detail {
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 /* History & Settings */
@@ -1044,7 +1085,7 @@ body {
   }
 }
 
-/* Modern Pill Toggle Switch */
+/* Modern Pill Toggle Switch (开合拨动开关) */
 .toggle-switch {
   position: relative;
   display: inline-flex;
@@ -1053,7 +1094,6 @@ body {
   flex-shrink: 0;
   user-select: none;
 }
-
 .toggle-switch input[type="checkbox"] {
   position: absolute;
   opacity: 0;
@@ -1061,7 +1101,6 @@ body {
   height: 0;
   margin: 0;
 }
-
 .toggle-track {
   width: 46px;
   height: 26px;
@@ -1072,7 +1111,6 @@ body {
   transition: background-color 0.22s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s ease;
   display: inline-block;
 }
-
 .toggle-thumb {
   position: absolute;
   top: 2px;
@@ -1084,23 +1122,18 @@ body {
   box-shadow: 0 2px 5px rgba(15, 23, 42, 0.22);
   transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
-
 .toggle-switch:hover .toggle-track {
-  filter: brightness(0.96);
+  filter: brightness(0.95);
 }
-
 .toggle-switch input[type="checkbox"]:checked + .toggle-track {
   background: var(--accent);
 }
-
 .toggle-switch input[type="checkbox"]:checked + .toggle-track .toggle-thumb {
   transform: translateX(20px);
 }
-
 .toggle-switch input[type="checkbox"]:focus-visible + .toggle-track {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
-
 .switch-row {
   display: flex;
   align-items: center;
@@ -1113,4 +1146,261 @@ body {
   font-size: 13px;
   color: var(--text-secondary);
   cursor: pointer;
+}
+
+
+/* Enhanced First-Launch Welcome Splash Animation */
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background:
+    radial-gradient(circle at 28% 24%, rgba(37, 99, 235, 0.22), transparent 48%),
+    radial-gradient(circle at 74% 76%, rgba(79, 70, 229, 0.18), transparent 52%),
+    var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+  backdrop-filter: blur(12px);
+  transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), filter 0.55s ease;
+}
+.splash-overlay.fade-out {
+  opacity: 0;
+  transform: scale(1.04);
+  filter: blur(8px);
+  pointer-events: none;
+}
+.splash-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+  animation: folioCardFloatIn 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-logo {
+  position: relative;
+  width: 80px;
+  height: 80px;
+  border-radius: 24px;
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 55%, #7c3aed 100%);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 22px 48px rgba(37, 99, 235, 0.38), inset 0 1px 1px rgba(255, 255, 255, 0.35);
+  animation: folioLogoPop 0.8s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.splash-logo::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 30px;
+  border: 2px solid rgba(59, 130, 246, 0.38);
+  animation: folioPulseRing 1.7s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+.splash-title {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  animation: folioTextRise 0.65s 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-sub {
+  font-size: 14.5px;
+  color: var(--text-secondary);
+  animation: folioTextRise 0.65s 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-bar {
+  width: 210px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-top: 8px;
+  animation: folioTextRise 0.55s 0.36s ease both;
+}
+.splash-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2563eb, #6366f1, #38bdf8);
+  background-size: 200% 100%;
+  border-radius: 999px;
+  animation: folioSplashBar 1.85s cubic-bezier(0.4, 0, 0.2, 1) forwards, folioShimmer 1.2s linear infinite;
+}
+@keyframes folioCardFloatIn {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes folioLogoPop {
+  0% { opacity: 0; transform: scale(0.6) rotate(-10deg); }
+  65% { opacity: 1; transform: scale(1.06) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes folioPulseRing {
+  0% { opacity: 0.75; transform: scale(0.94); }
+  100% { opacity: 0; transform: scale(1.26); }
+}
+@keyframes folioTextRise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes folioShimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+
+/* === ZERO-NATIVE-UI DESIGN SYSTEM: Custom Scrollbars & Custom Dropdowns === */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.38) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.62);
+}
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+:root[data-theme="dark"] *::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+}
+:root[data-theme="dark"] *::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+/* Hide ugly native number input spin buttons */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+/* Custom Bespoke Select Dropdown */
+.folio-select {
+  position: relative;
+  display: inline-block;
+  min-width: 170px;
+}
+.folio-select select {
+  display: none !important;
+}
+.folio-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  text-align: left;
+}
+.folio-select-trigger:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-border);
+}
+.folio-select.open .folio-select-trigger {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.folio-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folio-select-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease;
+}
+.folio-select.open .folio-select-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.folio-select-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  min-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 5px;
+  box-shadow: var(--shadow-lg);
+  z-index: 90;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.folio-select.open .folio-select-menu {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+.folio-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.folio-select-option:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.folio-select-option.selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.folio-select-check {
+  width: 15px;
+  height: 15px;
+  opacity: 0;
+  flex-shrink: 0;
+}
+.folio-select-option.selected .folio-select-check {
+  opacity: 1;
 }

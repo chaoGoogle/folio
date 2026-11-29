@@ -318,7 +318,7 @@ function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
     badge.textContent = `新版 v${info.latest_version}`;
     badge.classList.remove("hidden");
     badge.classList.add("has-new");
-    openBtn.textContent = `立即安装 v${info.latest_version}`;
+    openBtn.textContent = `立即更新 v${info.latest_version}`;
     openBtn.classList.remove("btn-primary");
     openBtn.classList.add("btn-danger");
   } else {
@@ -371,7 +371,7 @@ async function runCheckUpdates(silent = false) {
         : "";
       pullBtn.classList.remove("hidden");
       if (info.asset_download_url && info.asset_name) {
-        pullBtn.textContent = `一键下载并覆盖安装 ${info.asset_name}${sizeText}`;
+        pullBtn.textContent = `一键静默更新 v${info.latest_version}${sizeText}`;
       } else {
         pullBtn.textContent = `前往发布页下载 v${info.latest_version}`;
       }
@@ -545,7 +545,7 @@ async function loadSettingsUI() {
   setVal("set-close-action", currentSettings.close_action);
   setVal("set-gitee-repo", currentSettings.gitee_repo);
   ($("set-cn-mirror") as HTMLInputElement).checked = currentSettings.use_cn_mirror;
-  ($("set-auto-update") as HTMLInputElement).checked = currentSettings.auto_check_updates;
+  { const _el = document.getElementById("set-auto-update") as HTMLInputElement | null; if (_el) _el.checked = currentSettings.auto_check_updates; }
   if (currentAppInfo?.logs_dir) {
     $("set-logs-dir").textContent = `日志目录：${currentAppInfo.logs_dir}`;
   }
@@ -703,6 +703,7 @@ function showFirstLaunchSplashOnce() {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  initCustomSelects();
   // Navigation
   document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchSection(btn.dataset.section || "home"));
@@ -805,7 +806,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const close_action = (val("set-close-action") || "ask") as "ask" | "tray" | "exit";
     const gitee_repo = val("set-gitee-repo");
     const use_cn_mirror = ($("set-cn-mirror") as HTMLInputElement).checked;
-    const auto_check_updates = ($("set-auto-update") as HTMLInputElement).checked;
+    const auto_check_updates = ((document.getElementById("set-auto-update") as HTMLInputElement | null)?.checked ?? true);
 
     currentSettings = {
       ...currentSettings,
@@ -888,3 +889,105 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 });
+
+
+function initCustomSelects() {
+  const allWrappers: HTMLElement[] = [];
+  const closeAll = (except: HTMLElement | null) => {
+    for (const w of allWrappers) {
+      if (w !== except) w.classList.remove("open");
+    }
+  };
+
+  document.querySelectorAll<HTMLSelectElement>("select").forEach((sel) => {
+    if (sel.closest(".folio-select")) return;
+    const wrapper = document.createElement("div");
+    wrapper.className = "folio-select";
+    wrapper.style.width = sel.style.width || "100%";
+    sel.parentNode?.insertBefore(wrapper, sel);
+    wrapper.appendChild(sel);
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "folio-select-trigger";
+    trigger.innerHTML = `<span class="folio-select-label"></span><svg class="folio-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+    wrapper.appendChild(trigger);
+
+    const menu = document.createElement("div");
+    menu.className = "folio-select-menu";
+    menu.setAttribute("role", "listbox");
+    wrapper.appendChild(menu);
+
+    const labelEl = trigger.querySelector<HTMLElement>(".folio-select-label")!;
+    const syncUI = () => {
+      const selectedOpt = sel.options[sel.selectedIndex] || sel.options[0];
+      labelEl.textContent = selectedOpt ? selectedOpt.textContent || "" : "";
+      menu.querySelectorAll<HTMLButtonElement>(".folio-select-option").forEach((btn) => {
+        btn.classList.toggle("selected", btn.dataset.value === sel.value);
+      });
+    };
+
+    Array.from(sel.options).forEach((opt) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "folio-select-option";
+      item.dataset.value = opt.value;
+      item.innerHTML = `<span>${opt.textContent}</span><svg class="folio-select-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+      item.addEventListener("click", (e) => {
+        e.stopPropagation();
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        if (sel.id === "set-theme") {
+          applyTheme(opt.value === "dark" ? "dark" : "light");
+        }
+        syncUI();
+        wrapper.classList.remove("open");
+      });
+      menu.appendChild(item);
+    });
+
+    const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+    if (desc?.get && desc?.set) {
+      Object.defineProperty(sel, "value", {
+        get() { return desc.get!.call(this); },
+        set(v: string) { desc.set!.call(this, v); syncUI(); },
+      });
+    }
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !wrapper.classList.contains("open");
+      closeAll(wrapper);
+      wrapper.classList.toggle("open", willOpen);
+    });
+
+    sel.addEventListener("change", syncUI);
+    syncUI();
+    allWrappers.push(wrapper);
+  });
+
+  document.addEventListener("click", () => closeAll(null));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeAll(null);
+  });
+
+  const replayBtn = document.getElementById("btn-replay-splash");
+  if (replayBtn) {
+    replayBtn.addEventListener("click", () => {
+      const el = document.getElementById("first-launch-splash");
+      if (!el) return;
+      el.classList.remove("hidden", "fade-out");
+      const card = el.querySelector(".splash-card");
+      if (card && card.parentNode) {
+        const clone = card.cloneNode(true);
+        card.parentNode.replaceChild(clone, card);
+      }
+      const dismiss = () => {
+        el.classList.add("fade-out");
+        window.setTimeout(() => el.classList.add("hidden"), 560);
+      };
+      el.addEventListener("click", dismiss, { once: true });
+      window.setTimeout(dismiss, 2100);
+    });
+  }
+}

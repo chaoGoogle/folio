@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Folio 轻笺 · 本地离线 Word / PDF 工具</title>
+  <title>轻笺 Folio · 本地离线 Word / PDF 工具</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -21,7 +21,6 @@
         </div>
         <div class="brand-meta">
           <div class="brand-title">轻笺 Folio</div>
-          <div class="brand-sub">零依赖 · 本地离线</div>
         </div>
       </div>
 
@@ -47,23 +46,25 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
           <span>转换记录</span>
         </button>
-        <button class="nav-item" data-section="settings" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>设置</span>
-        </button>
       </nav>
 
-      <!-- Single Deduplicated Update Entry -->
+      <!-- Bottom-left Settings + Update -->
       <div class="sidebar-footer">
         <div class="update-card">
           <div class="update-card-top">
-            <span class="version-pill" id="sidebar-version">v0.5.0</span>
-            <span class="update-badge hidden" id="sidebar-update-badge"></span>
+            <span class="version-pill" id="sidebar-version">v0.5.1</span>
+            <span class="update-badge hidden" id="sidebar-update-badge">有新版本</span>
           </div>
           <div class="sidebar-actions">
             <button class="btn btn-primary btn-sm btn-grow" id="btn-open-update" type="button">检查更新</button>
-            <button class="btn btn-sm" id="btn-toggle-theme" type="button" title="切换深浅色主题">深色</button>
           </div>
+        </div>
+        <div class="sidebar-bottom-row">
+          <button class="nav-item nav-item-compact" data-section="settings" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>设置</span>
+          </button>
+          <button class="btn btn-soft btn-sm" id="btn-toggle-theme" type="button" title="切换深浅色主题">深色</button>
         </div>
       </div>
     </aside>
@@ -75,12 +76,6 @@
           <div>
             <h1 class="page-title" id="page-title">工作台概览</h1>
             <p class="page-desc" id="page-desc">内置纯 Rust 核心，渲染插件按需下载，无需安装 WPS / Office，拖入文件即可处理。</p>
-          </div>
-          <div class="topbar-right">
-            <div class="status-chip">
-              <span class="status-dot"></span>
-              <span id="status-text">内置纯 Rust 核心就绪</span>
-            </div>
           </div>
         </header>
 
@@ -728,17 +723,17 @@
                 <option value="exit">直接关闭并退出</option>
               </select>
             </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">首次启动欢迎动画</div>
+                <div class="setting-desc">安装后首次开启自动播放，可随时点击右侧重播预览动画效果</div>
+              </div>
+              <button class="btn btn-soft btn-sm" id="btn-replay-splash" type="button">重播动画</button>
+            </div>
           </div>
 
           <div class="card">
             <div style="font-weight:700;font-size:15px;margin-bottom:8px;">更新源与网络加速</div>
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-label">启动时后台异步检查更新</div>
-                <div class="setting-desc">网络异常时按低 CPU 间隔自动重试（最多 3 次），发现新版显示红色提示</div>
-              </div>
-              <label class="toggle-switch" aria-label="启动时后台异步检查更新"><input id="set-auto-update" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-            </div>
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-label">启用国内镜像加速（推荐）</div>
@@ -748,10 +743,10 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-label">Gitee 镜像仓库（可选）</div>
-                <div class="setting-desc">填入你的 Gitee 仓库路径（如 username/folio），更新时优先从 Gitee Release 拉取</div>
+                <div class="setting-label">Gitee 镜像仓库</div>
+                <div class="setting-desc">默认使用 nizhongchao/folio，可自定义为其他 Gitee 仓库路径</div>
               </div>
-              <input id="set-gitee-repo" class="input" style="width:240px;" placeholder="例如 username/folio（留空跳过）" />
+              <input id="set-gitee-repo" class="input" style="width:240px;" placeholder="nizhongchao/folio" />
             </div>
             <div style="display:flex;justify-content:flex-end;margin-top:12px;">
               <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">保存设置</button>
@@ -766,6 +761,17 @@
                 <div class="field-hint">首次转换前会自动校验完整性；你也可以在此手动下载、修复或删除插件以释放空间</div>
               </div>
               <button class="btn btn-sm" id="btn-refresh-plugins" type="button">校验完整性</button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">插件下载目录</div>
+                <div class="setting-desc">默认位于软件安装路径下的 plugins 目录，支持自定义存放位置</div>
+              </div>
+              <div class="input-group" style="width:360px;">
+                <input id="set-plugin-dir" class="input" placeholder="默认：<安装目录>\plugins" />
+                <button class="btn btn-soft btn-sm" data-folder="set-plugin-dir" type="button">选择</button>
+                <button class="btn btn-soft btn-sm" id="btn-reset-plugin-dir" type="button">默认</button>
+              </div>
             </div>
             <div id="plugin-manager-list" class="form-stack"></div>
             <div class="result-box" id="result-plugins"></div>
@@ -800,7 +806,7 @@
       <div class="update-meta-grid">
         <div class="meta-tile">
           <div class="meta-tile-label">当前已安装版本</div>
-          <div class="meta-tile-val" id="upd-current">v0.5.0</div>
+          <div class="meta-tile-val" id="upd-current">v0.5.1</div>
         </div>
         <div class="meta-tile">
           <div class="meta-tile-label">远端最新版本</div>
@@ -857,6 +863,6 @@
     </div>
   </div>
 
-  <script type="module" src="./main.js"></script>
+    <script type="module" src="./main.js"></script>
 </body>
 </html>
