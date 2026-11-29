@@ -48,17 +48,12 @@
         </button>
       </nav>
 
-      <!-- Bottom-left Settings + Update -->
+      <!-- Bottom-left Settings + Version -->
       <div class="sidebar-footer">
-        <div class="update-card">
-          <div class="update-card-top">
-            <span class="version-pill" id="sidebar-version">v0.5.2</span>
-            <span class="update-badge hidden" id="sidebar-update-badge">有新版本</span>
-          </div>
-          <div class="sidebar-actions">
-            <button class="btn btn-primary btn-sm btn-grow" id="btn-open-update" type="button">检查更新</button>
-          </div>
-        </div>
+        <button class="sidebar-version-row" id="btn-jump-settings-update" type="button" title="前往设置检查更新">
+          <span class="version-pill" id="sidebar-version">v0.5.2</span>
+          <span class="update-badge hidden" id="sidebar-update-badge">有新版本</span>
+        </button>
         <div class="sidebar-bottom-row">
           <button class="nav-item nav-item-compact" data-section="settings" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -758,8 +753,39 @@
             </div>
           </div>
 
-          <div class="card">
-            <div style="font-weight:700;font-size:15px;margin-bottom:8px;">更新源与网络加速</div>
+          <div class="card" id="settings-update-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">版本更新与网络加速</div>
+                <div class="field-hint">支持国内加速源拉取清单，一键下载并静默覆盖安装到原位置</div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm" id="btn-check-update-now" type="button">检查更新</button>
+                <button class="btn btn-danger btn-sm hidden" id="btn-pull-update-now" type="button">一键下载并覆盖安装</button>
+              </div>
+            </div>
+
+            <div class="update-meta-grid" style="margin-bottom:12px;">
+              <div class="meta-tile">
+                <div class="meta-tile-label">当前已安装版本</div>
+                <div class="meta-tile-val" id="upd-current">v0.5.2</div>
+              </div>
+              <div class="meta-tile">
+                <div class="meta-tile-label">远端最新版本</div>
+                <div class="meta-tile-val" id="upd-latest">尚未检查</div>
+              </div>
+            </div>
+
+            <div class="release-notes" id="upd-notes" style="margin-bottom:12px;">点击右上角「检查更新」获取最新版本信息，支持自动下载并静默覆盖安装到原位置。</div>
+            <div class="result-box" id="upd-status" style="margin-bottom:12px;"></div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">启动时自动静默检查更新</div>
+                <div class="setting-desc">后台低频检测新版本，发现更新时仅在左下角版本徽标处提示</div>
+              </div>
+              <label class="toggle-switch" aria-label="启动时自动检查更新"><input id="set-auto-update" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
+            </div>
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-label">启用国内镜像加速（推荐）</div>
@@ -786,15 +812,18 @@
                 <div style="font-weight:700;font-size:15px;">按需渲染依赖管理</div>
                 <div class="field-hint">首次转换前会自动校验完整性；你也可以在此手动下载、修复或删除插件以释放空间</div>
               </div>
-              <button class="btn btn-sm" id="btn-refresh-plugins" type="button">校验完整性</button>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-soft btn-sm" id="btn-open-onboarding" type="button">安装引导</button>
+                <button class="btn btn-sm" id="btn-refresh-plugins" type="button">校验完整性</button>
+              </div>
             </div>
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-label">插件下载目录</div>
-                <div class="setting-desc">默认位于软件安装路径下的 plugins 目录，支持自定义存放位置</div>
+                <div class="setting-desc">默认位于 %LOCALAPPDATA%\Folio\plugins，支持自定义存放位置</div>
               </div>
               <div class="input-group" style="width:360px;">
-                <input id="set-plugin-dir" class="input" placeholder="默认：<安装目录>\plugins" />
+                <input id="set-plugin-dir" class="input" placeholder="默认：%LOCALAPPDATA%\Folio\plugins" />
                 <button class="btn btn-soft btn-sm" data-folder="set-plugin-dir" type="button">选择</button>
                 <button class="btn btn-soft btn-sm" id="btn-reset-plugin-dir" type="button">默认</button>
               </div>
@@ -807,11 +836,22 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">
               <div>
                 <div style="font-weight:700;font-size:15px;">运行日志与异常诊断</div>
-                <div class="field-hint" id="set-logs-dir">日志目录：%LOCALAPPDATA%\Folio\logs</div>
+                <div class="field-hint" id="set-logs-dir">当前日志目录：&lt;安装目录&gt;\logs</div>
               </div>
               <div style="display:flex;gap:8px;">
                 <button class="btn btn-sm" id="btn-refresh-logs" type="button">刷新日志</button>
                 <button class="btn btn-sm" id="btn-open-logs-dir" type="button">打开日志目录</button>
+              </div>
+            </div>
+            <div class="setting-row" style="margin-bottom:12px;">
+              <div class="setting-info">
+                <div class="setting-label">日志存放路径</div>
+                <div class="setting-desc">默认存放在当前程序安装目录的 logs 文件夹，可随时切换自定义路径</div>
+              </div>
+              <div class="input-group" style="width:360px;">
+                <input id="set-log-dir" class="input" placeholder="默认：<安装目录>\logs" />
+                <button class="btn btn-soft btn-sm" data-folder="set-log-dir" type="button">选择</button>
+                <button class="btn btn-soft btn-sm" id="btn-reset-log-dir" type="button">默认</button>
               </div>
             </div>
             <pre class="log-viewer" id="log-viewer">点击「刷新日志」加载最新运行日志…</pre>
@@ -821,32 +861,55 @@
     </main>
   </div>
 
-  <!-- Pull-Update Modal -->
-  <div class="modal-backdrop" id="update-modal" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
-    <div class="modal">
+  <!-- Post-Install Plugin Onboarding Modal -->
+  <div class="modal-backdrop" id="onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+    <div class="modal onboarding-modal-card">
       <div class="modal-head">
-        <div class="modal-title" id="update-modal-title">版本更新中心</div>
-        <button class="btn btn-sm" id="btn-close-update" type="button">关闭</button>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div class="onboarding-badge">首次安装引导</div>
+          <div class="modal-title" id="onboarding-title">欢迎使用 Folio 轻笺</div>
+        </div>
+        <button class="btn btn-sm" id="btn-onboarding-skip" type="button">稍后再说</button>
       </div>
 
-      <div class="update-meta-grid">
-        <div class="meta-tile">
-          <div class="meta-tile-label">当前已安装版本</div>
-          <div class="meta-tile-val" id="upd-current">v0.5.2</div>
+      <div class="onboarding-intro">
+        Folio 采用 <strong>纯 Rust 极简微内核</strong> 设计，安装包仅约 2.8 MB，PDF 合并/拆分/压缩/水印及 Word 处理已开箱即用。建议现在一键下载高清渲染插件，解锁 <strong>PDF 转高清图片</strong> 能力。
+      </div>
+
+      <div class="onboarding-steps">
+        <div class="onboarding-step done">
+          <div class="onboarding-step-num">1</div>
+          <div>
+            <div class="onboarding-step-title">纯本地离线核心已就绪</div>
+            <div class="onboarding-step-desc">文档全程在本地处理，绝不上传云端，无需安装 Office / WPS</div>
+          </div>
         </div>
-        <div class="meta-tile">
-          <div class="meta-tile-label">远端最新版本</div>
-          <div class="meta-tile-val" id="upd-latest">尚未检查</div>
+        <div class="onboarding-step active" id="onboarding-step-plugin">
+          <div class="onboarding-step-num">2</div>
+          <div style="flex:1;">
+            <div class="onboarding-step-title">下载 Pdfium 高清渲染插件（约 4 MB）</div>
+            <div class="onboarding-step-desc" id="onboarding-plugin-desc">用于 PDF 转高清 PNG / JPG / WebP，下载一次永久离线复用</div>
+            <div class="task-progress hidden" id="onboarding-progress" style="margin-top:10px;margin-bottom:0;">
+              <div class="task-progress-head">
+                <span id="onboarding-progress-label">正在拉取并校验 Pdfium 插件…</span>
+                <span class="task-progress-pct" id="onboarding-progress-pct">0%</span>
+              </div>
+              <div class="task-progress-track">
+                <div class="task-progress-fill" id="onboarding-progress-fill"></div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="release-notes" id="upd-notes">点击下方「检查更新」获取最新版本信息，支持自动下载并静默覆盖安装到原位置。</div>
+      <div class="result-box" id="onboarding-result"></div>
 
-      <div class="result-box" id="upd-status"></div>
-
-      <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;">
-        <button class="btn" id="btn-check-update-now" type="button">重新检查更新</button>
-        <button class="btn btn-danger hidden" id="btn-pull-update-now" type="button">一键下载并覆盖安装</button>
+      <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-top:4px;">
+        <span class="field-hint">之后随时可在「设置 → 按需渲染依赖管理」中管理插件</span>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-primary" id="btn-onboarding-download" type="button">立即下载插件</button>
+          <button class="btn btn-primary hidden" id="btn-onboarding-finish" type="button">开始使用 Folio</button>
+        </div>
       </div>
     </div>
   </div>

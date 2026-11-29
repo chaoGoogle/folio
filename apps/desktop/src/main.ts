@@ -61,12 +61,16 @@ let currentTool = "pdf-merge";
 let latestUpdateInfo: UpdateCheckResult | null = null;
 let currentAppInfo: AppInfo | null = null;
 let currentSettings: AppSettings = {
-  theme: "light",
+  theme: "system",
   close_action: "ask",
   gitee_repo: "",
   use_cn_mirror: true,
   first_launch_done: true,
   auto_check_updates: true,
+  enable_splash: true,
+  plugin_dir: "",
+  log_dir: "",
+  onboarding_completed: false,
 };
 let updateRetryCount = 0;
 let updateRetryTimer: number | null = null;
@@ -500,22 +504,14 @@ async function refreshEngines(force = true) {
 
 function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
   const badge = $("sidebar-update-badge");
-  const openBtn = $("btn-open-update");
-
   if (info && info.has_update) {
     badge.textContent = `新版 v${info.latest_version}`;
     badge.classList.remove("hidden");
     badge.classList.add("has-new");
-    openBtn.textContent = `立即更新 v${info.latest_version}`;
-    openBtn.classList.remove("btn-primary");
-    openBtn.classList.add("btn-danger");
   } else {
     badge.textContent = "";
     badge.classList.add("hidden");
     badge.classList.remove("has-new");
-    openBtn.textContent = "检查更新";
-    openBtn.classList.remove("btn-danger");
-    openBtn.classList.add("btn-primary");
   }
 }
 
@@ -733,13 +729,13 @@ async function loadSettingsUI() {
   setVal("set-close-action", currentSettings.close_action);
   setVal("set-gitee-repo", currentSettings.gitee_repo);
   setVal("set-plugin-dir", currentSettings.plugin_dir || currentAppInfo?.default_plugin_dir || "");
+  const activeLogDir = currentSettings.log_dir || currentAppInfo?.default_logs_dir || currentAppInfo?.logs_dir || "<安装目录>\\logs";
+  setVal("set-log-dir", activeLogDir);
   const splashEl = document.getElementById("set-enable-splash") as HTMLInputElement | null;
   if (splashEl) splashEl.checked = currentSettings.enable_splash !== false;
   ($("set-cn-mirror") as HTMLInputElement).checked = currentSettings.use_cn_mirror;
   { const _el = document.getElementById("set-auto-update") as HTMLInputElement | null; if (_el) _el.checked = currentSettings.auto_check_updates; }
-  if (currentAppInfo?.logs_dir) {
-    $("set-logs-dir").textContent = `日志目录：${currentAppInfo.logs_dir}`;
-  }
+  $("set-logs-dir").textContent = `当前日志目录：${activeLogDir}`;
   await renderPluginManager();
   $("log-viewer").textContent = await getRecentLogs(120);
 }
@@ -958,9 +954,34 @@ document.addEventListener("DOMContentLoaded", async () => {
     el.addEventListener("click", async () => {
       const targetId = el.dataset.folder || "";
       const folder = await pickFolder("选择文件夹");
-      if (folder) setVal(targetId, folder);
+      if (!folder) return;
+      setVal(targetId, folder);
+      if (targetId === "set-plugin-dir") {
+        currentSettings = { ...currentSettings, plugin_dir: folder };
+        await saveSettings(currentSettings);
+        await renderPluginManager();
+        showResult("result-plugins", true, `已更新插件下载目录：${folder}`);
+      } else if (targetId === "set-log-dir") {
+        currentSettings = { ...currentSettings, log_dir: folder };
+        await saveSettings(currentSettings);
+        $("set-logs-dir").textContent = `当前日志目录：${folder}`;
+        $("log-viewer").textContent = await getRecentLogs(120);
+      }
     });
   });
+
+  // Reset log directory to default (program install dir)
+  const resetLogBtn = document.getElementById("btn-reset-log-dir");
+  if (resetLogBtn) {
+    resetLogBtn.addEventListener("click", async () => {
+      const defLogDir = currentAppInfo?.default_logs_dir || "<安装目录>\\logs";
+      setVal("set-log-dir", defLogDir);
+      currentSettings = { ...currentSettings, log_dir: "" };
+      await saveSettings(currentSettings);
+      $("set-logs-dir").textContent = `当前日志目录：${defLogDir}`;
+      $("log-viewer").textContent = await getRecentLogs(120);
+    });
+  }
 
   // Native save file dialog bindings
   document.querySelectorAll<HTMLElement>("[data-save]").forEach((el) => {
@@ -1009,21 +1030,96 @@ document.addEventListener("DOMContentLoaded", async () => {
     await saveSettings(currentSettings);
   });
 
-  // Update modal
-  const updateModal = $("update-modal");
-  $("btn-open-update").addEventListener("click", () => {
-    updateModal.classList.add("open");
-    if (!latestUpdateInfo?.has_update) {
-      void runCheckUpdates(false);
-    }
-  });
-  $("btn-close-update").addEventListener("click", () => updateModal.classList.remove("open"));
-  updateModal.addEventListener("click", (e) => {
-    if (e.target === updateModal) updateModal.classList.remove("open");
-  });
+  // Sidebar version pill jumps straight to Settings -> Update Center
+  const jumpUpdBtn = document.getElementById("btn-jump-settings-update");
+  if (jumpUpdBtn) {
+    jumpUpdBtn.addEventListener("click", () => {
+      switchSection("settings");
+      document.getElementById("settings-update-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
   $("btn-check-update-now").addEventListener("click", () => void runCheckUpdates(false));
   $("btn-pull-update-now").addEventListener("click", () => void runPullUpdate());
   $("btn-refresh-engines").addEventListener("click", () => void refreshEngines(true));
+
+  // Post-install Plugin Onboarding Modal
+  const onboardingModal = $("onboarding-modal");
+  const openOnboardingModal = async () => {
+    onboardingModal.classList.add("open");
+    const dlBtn = $("btn-onboarding-download") as HTMLButtonElement;
+    const finBtn = $("btn-onboarding-finish") as HTMLButtonElement;
+    const stepEl = $("onboarding-step-plugin");
+    const descEl = $("onboarding-plugin-desc");
+    const plugins = await getPluginStatus();
+    const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
+    if (pdfiumValid) {
+      stepEl.classList.remove("active");
+      stepEl.classList.add("done");
+      descEl.textContent = "Pdfium 高清渲染插件已安装且校验通过，全部功能均已就绪！";
+      dlBtn.classList.add("hidden");
+      finBtn.classList.remove("hidden");
+    } else {
+      stepEl.classList.add("active");
+      stepEl.classList.remove("done");
+      descEl.textContent = "用于 PDF 转高清 PNG / JPG / WebP，下载一次永久离线复用";
+      dlBtn.classList.remove("hidden");
+      dlBtn.disabled = false;
+      dlBtn.textContent = "立即下载插件";
+      finBtn.classList.add("hidden");
+    }
+  };
+  const closeOnboarding = async () => {
+    onboardingModal.classList.remove("open");
+    if (!currentSettings.onboarding_completed) {
+      currentSettings = { ...currentSettings, onboarding_completed: true };
+      await saveSettings(currentSettings);
+    }
+  };
+  $("btn-onboarding-skip").addEventListener("click", () => void closeOnboarding());
+  $("btn-onboarding-finish").addEventListener("click", () => void closeOnboarding());
+  document.getElementById("btn-open-onboarding")?.addEventListener("click", () => void openOnboardingModal());
+  $("btn-onboarding-download").addEventListener("click", async () => {
+    const dlBtn = $("btn-onboarding-download") as HTMLButtonElement;
+    const finBtn = $("btn-onboarding-finish") as HTMLButtonElement;
+    const prog = $("onboarding-progress");
+    const fill = $("onboarding-progress-fill");
+    const pctEl = $("onboarding-progress-pct");
+    const labelEl = $("onboarding-progress-label");
+    dlBtn.disabled = true;
+    dlBtn.textContent = "正在下载…";
+    prog.classList.remove("hidden");
+    let pct = 18;
+    fill.style.width = `${pct}%`;
+    pctEl.textContent = `${pct}%`;
+    const timer = window.setInterval(() => {
+      pct = Math.min(88, pct + 12);
+      fill.style.width = `${pct}%`;
+      pctEl.textContent = `${pct}%`;
+    }, 240);
+    const res = await installPlugin("pdfium");
+    window.clearInterval(timer);
+    if (res.ok) {
+      fill.style.width = "100%";
+      fill.classList.add("done");
+      pctEl.textContent = "100%";
+      labelEl.textContent = "Pdfium 插件下载并校验完成！";
+      $("onboarding-step-plugin").classList.remove("active");
+      $("onboarding-step-plugin").classList.add("done");
+      $("onboarding-plugin-desc").textContent = "已就绪！PDF 转高清图片功能已永久解锁。";
+      dlBtn.classList.add("hidden");
+      finBtn.classList.remove("hidden");
+      renderEngineCards(cachedExternalEngines, true);
+      await renderPluginManager();
+    } else {
+      fill.style.width = "100%";
+      fill.classList.add("fail");
+      pctEl.textContent = "失败";
+      labelEl.textContent = "下载失败，可稍后在设置中重试";
+      showResult("onboarding-result", false, res.error ?? "下载失败，请检查网络或在设置中开启国内镜像加速");
+      dlBtn.disabled = false;
+      dlBtn.textContent = "重试下载";
+    }
+  });
 
   // History actions
   $("btn-refresh-history").addEventListener("click", () => void loadHistoryUI());
@@ -1034,11 +1130,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Settings actions
   $("btn-save-settings").addEventListener("click", async () => {
-    const theme = (val("set-theme") === "dark" ? "dark" : "light") as "light" | "dark";
+    const rawTheme = val("set-theme");
+    const theme = (rawTheme === "dark" ? "dark" : rawTheme === "light" ? "light" : "system") as "system" | "light" | "dark";
     const close_action = (val("set-close-action") || "ask") as "ask" | "tray" | "exit";
     const gitee_repo = val("set-gitee-repo");
     const use_cn_mirror = ($("set-cn-mirror") as HTMLInputElement).checked;
     const auto_check_updates = ((document.getElementById("set-auto-update") as HTMLInputElement | null)?.checked ?? true);
+    const enable_splash = ((document.getElementById("set-enable-splash") as HTMLInputElement | null)?.checked ?? true);
+    const rawPluginDir = val("set-plugin-dir");
+    const plugin_dir = rawPluginDir === (currentAppInfo?.default_plugin_dir || "") ? "" : rawPluginDir;
+    const rawLogDir = val("set-log-dir");
+    const log_dir = rawLogDir === (currentAppInfo?.default_logs_dir || "") || rawLogDir === "<安装目录>\\logs" ? "" : rawLogDir;
 
     currentSettings = {
       ...currentSettings,
@@ -1047,9 +1149,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       gitee_repo,
       use_cn_mirror,
       auto_check_updates,
+      enable_splash,
+      plugin_dir,
+      log_dir,
     };
     applyTheme(theme);
     const res = await saveSettings(currentSettings);
+    const activeLogDir = log_dir || currentAppInfo?.default_logs_dir || "<安装目录>\\logs";
+    $("set-logs-dir").textContent = `当前日志目录：${activeLogDir}`;
     showResult("result-settings", res.ok, res.ok ? "设置已持久化保存。" : (res.error ?? "保存失败"));
   });
 
@@ -1067,7 +1174,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     $("log-viewer").textContent = await getRecentLogs(120);
   });
   $("btn-open-logs-dir").addEventListener("click", () => {
-    if (currentAppInfo?.logs_dir) void openPath(currentAppInfo.logs_dir);
+    const dir = currentSettings.log_dir || currentAppInfo?.logs_dir || currentAppInfo?.default_logs_dir;
+    if (dir) void openPath(dir);
   });
 
   // Close confirmation modal
@@ -1105,10 +1213,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   currentSettings = await getSettings();
   applyTheme(currentSettings.theme);
 
-  if (!currentSettings.first_launch_done) {
+  if (currentSettings.enable_splash !== false) {
     showFirstLaunchSplashOnce();
-    currentSettings = { ...currentSettings, first_launch_done: true };
-    void saveSettings(currentSettings);
+  }
+  if (!currentSettings.onboarding_completed) {
+    const delayMs = currentSettings.enable_splash !== false ? 2050 : 250;
+    window.setTimeout(() => void openOnboardingModal(), delayMs);
   }
 
   if (isTauriRuntime()) {

@@ -79,6 +79,7 @@ pub struct AppInfo {
     pub repo: String,
     pub data_dir: String,
     pub logs_dir: String,
+    pub default_logs_dir: String,
     pub default_plugin_dir: String,
 }
 
@@ -323,6 +324,7 @@ fn cmd_get_app_info() -> IpcResponse<AppInfo> {
         repo: GITHUB_REPO.to_string(),
         data_dir: storage::app_data_dir().to_string_lossy().to_string(),
         logs_dir: storage::logs_dir().to_string_lossy().to_string(),
+        default_logs_dir: storage::default_logs_dir().to_string_lossy().to_string(),
         default_plugin_dir: storage::default_plugin_dir().to_string_lossy().to_string(),
     })
 }

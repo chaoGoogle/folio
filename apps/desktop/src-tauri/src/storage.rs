@@ -20,6 +20,8 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     pub enable_splash: bool,
     pub plugin_dir: String,
+    pub log_dir: String,
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -33,6 +35,8 @@ impl Default for AppSettings {
             auto_check_updates: true,
             enable_splash: true,
             plugin_dir: String::new(),
+            log_dir: String::new(),
+            onboarding_completed: false,
         }
     }
 }
@@ -63,8 +67,23 @@ pub fn data_dir() -> PathBuf {
     app_data_dir().join("data")
 }
 
-pub fn logs_dir() -> PathBuf {
+pub fn default_logs_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            return parent.join("logs");
+        }
+    }
     app_data_dir().join("logs")
+}
+
+pub fn logs_dir() -> PathBuf {
+    let custom = load_settings().log_dir;
+    let trimmed = custom.trim();
+    if !trimmed.is_empty() {
+        PathBuf::from(trimmed)
+    } else {
+        default_logs_dir()
+    }
 }
 
 pub fn default_plugin_dir() -> PathBuf {
@@ -147,13 +166,24 @@ pub fn new_record_id() -> String {
 
 pub fn log_line(level: &str, module: &str, msg: &str) {
     let _g = LOG_LOCK.lock();
-    let dir = logs_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+    let primary_dir = logs_dir();
     let today = Local::now().format("%Y-%m-%d").to_string();
+    let dir = if fs::create_dir_all(&primary_dir).is_ok() {
+        primary_dir
+    } else {
+        let fallback = app_data_dir().join("logs");
+        if fs::create_dir_all(&fallback).is_err() {
+            return;
+        }
+        fallback
+    };
     let log_file = dir.join(format!("folio-{}.log", today));
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_file) {
+    let opened = OpenOptions::new().create(true).append(true).open(&log_file).or_else(|_| {
+        let fallback = app_data_dir().join("logs");
+        let _ = fs::create_dir_all(&fallback);
+        OpenOptions::new().create(true).append(true).open(fallback.join(format!("folio-{}.log", today)))
+    });
+    if let Ok(mut file) = opened {
         let ts = now_timestamp();
         let clean_msg = msg.replace('\r', " ").replace('\n', " | ");
         let _ = writeln!(file, "[{}] [{}] [{}] {}", ts, level, module, clean_msg);

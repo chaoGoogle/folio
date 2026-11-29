@@ -21,6 +21,7 @@ export interface AppInfo {
   repo: string;
   data_dir: string;
   logs_dir: string;
+  default_logs_dir: string;
   default_plugin_dir: string;
 }
 
@@ -33,6 +34,8 @@ export interface AppSettings {
   auto_check_updates: boolean;
   enable_splash: boolean;
   plugin_dir: string;
+  log_dir: string;
+  onboarding_completed: boolean;
 }
 
 export interface ConversionRecord {
@@ -88,6 +91,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   auto_check_updates: true,
   enable_splash: true,
   plugin_dir: "",
+  log_dir: "",
+  onboarding_completed: false,
 };
 
 export function isTauriRuntime(): boolean {
@@ -102,7 +107,8 @@ export async function getAppInfo(): Promise<AppInfo> {
       arch: "x86_64",
       repo: "chaoGoogle/folio",
       data_dir: "%LOCALAPPDATA%\\Folio",
-      logs_dir: "%LOCALAPPDATA%\\Folio\\logs",
+      logs_dir: "<安装目录>\\logs",
+      default_logs_dir: "<安装目录>\\logs",
       default_plugin_dir: "%LOCALAPPDATA%\\Folio\\plugins",
     };
   }
@@ -115,6 +121,7 @@ export async function getAppInfo(): Promise<AppInfo> {
       repo: "chaoGoogle/folio",
       data_dir: "",
       logs_dir: "",
+      default_logs_dir: "<安装目录>\\logs",
       default_plugin_dir: "%LOCALAPPDATA%\\Folio\\plugins",
     }
   );
@@ -158,7 +165,7 @@ export async function clearHistory(): Promise<IpcResponse<boolean>> {
 }
 
 export async function getRecentLogs(maxLines = 120): Promise<string> {
-  if (!isTauriRuntime()) return "[浏览器预览模式] 运行日志将在桌面客户端记录至 %LOCALAPPDATA%\\Folio\\logs\\";
+  if (!isTauriRuntime()) return "[浏览器预览模式] 运行日志默认保存在当前程序安装目录的 logs 文件夹内，可在上方自定义路径";
   const res = await invoke<IpcResponse<string>>("cmd_get_recent_logs", { maxLines });
   return res.data ?? "暂无日志";
 }

@@ -1573,3 +1573,87 @@ input[type="number"] {
   box-shadow: 0 2px 8px rgba(37, 99, 235, 0.32);
   cursor: grab;
 }
+
+/* Sidebar compact version row (replaces old sidebar update card) */
+.sidebar-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  margin-bottom: 8px;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.sidebar-version-row:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+/* Post-install Onboarding Modal */
+.onboarding-modal-card {
+  max-width: 560px;
+}
+.onboarding-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.onboarding-intro {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+.onboarding-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.onboarding-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.onboarding-step.active {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.onboarding-step.done .onboarding-step-num {
+  background: var(--success);
+  color: #ffffff;
+}
+.onboarding-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.onboarding-step-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.onboarding-step-desc {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
