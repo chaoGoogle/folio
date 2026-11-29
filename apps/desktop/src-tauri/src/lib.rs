@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-const GITHUB_REPO: &str = "chaoGoogle/local-doc-toolkit";
+const GITHUB_REPO: &str = "chaoGoogle/folio";
 
 static ENGINE_CACHE: Mutex<Option<Vec<core_convert::EngineInfo>>> = Mutex::new(None);
 
@@ -249,20 +249,21 @@ async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
             "https://github.com/{}/releases/latest/download/latest.json",
             GITHUB_REPO
         );
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(8))
-            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(8)))
+            .build()
+            .into();
         let resp = agent
             .get(&manifest_url)
-            .set("User-Agent", &format!("Folio/{}", APP_VERSION))
+            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
             .call();
 
         let manifest: LatestManifest = match resp {
-            Ok(r) => match r.into_json() {
+            Ok(mut r) => match r.body_mut().read_json() {
                 Ok(v) => v,
                 Err(e) => return IpcResponse::fail(format!("解析更新清单失败: {}", e)),
             },
-            Err(ureq::Error::Status(404, _)) => {
+            Err(ureq::Error::StatusCode(404)) => {
                 return IpcResponse::success(UpdateCheckResult {
                     current_version: APP_VERSION.to_string(),
                     latest_version: APP_VERSION.to_string(),
@@ -333,12 +334,13 @@ async fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
             return IpcResponse::fail("仅允许从 GitHub 官方 Release 域名拉取安装包更新");
         }
 
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(120))
-            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .into();
         let resp = match agent
             .get(&req.download_url)
-            .set("User-Agent", &format!("Folio/{}", APP_VERSION))
+            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
             .call()
         {
             Ok(r) => r,
@@ -357,7 +359,7 @@ async fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
             Err(e) => return IpcResponse::fail(format!("写入更新包失败: {}", e)),
         };
 
-        let mut reader = resp.into_reader();
+        let mut reader = resp.into_body().into_reader();
         let bytes_written = match copy(&mut reader, &mut out) {
             Ok(n) => n,
             Err(e) => return IpcResponse::fail(format!("下载更新包中断: {}", e)),

@@ -5,11 +5,11 @@
     "": {
       "name": "folio-desktop",
       "dependencies": {
-        "@tauri-apps/api": "^2.1.0",
+        "@tauri-apps/api": "^2.13.0",
       },
     },
   },
   "packages": {
-    "@tauri-apps/api": ["@tauri-apps/api@2.13.0", "", {}, "sha512-O0uLpOZcFxbHMtkSv8sE6WNTuoUu4pOHtKQn0R6GPAFNJaOgaFa+LrR3emw1jRWA9ebVC8PZUS3Q2p881yFNrA=="],
+    "@tauri-apps/api": ["@tauri-apps/api@2.13.0", "https://registry.npmmirror.com/@tauri-apps/api/-/api-2.13.0.tgz", {}, "sha512-O0uLpOZcFxbHMtkSv8sE6WNTuoUu4pOHtKQn0R6GPAFNJaOgaFa+LrR3emw1jRWA9ebVC8PZUS3Q2p881yFNrA=="],
   }
 }

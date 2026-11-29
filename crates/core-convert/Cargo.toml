@@ -7,16 +7,16 @@ license.workspace = true
 description = "Core document format conversion module for Folio (Word/PDF/Markdown/DOCX/OFD)."
 
 [dependencies]
-lopdf = "0.42"
-quick-xml = "0.37"
-regex = "1"
-serde = { version = "1", features = ["derive"] }
-tempfile = "3"
-thiserror = "2"
+lopdf = "0.47"
+quick-xml = "0.42"
+regex = "1.13"
+serde = { version = "1.0", features = ["derive"] }
+tempfile = "3.27"
+thiserror = "2.0"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-winreg = "0.55"
+winreg = "0.56"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27"

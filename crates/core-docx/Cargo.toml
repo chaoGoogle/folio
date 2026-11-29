@@ -5,15 +5,15 @@ edition = "2021"
 description = "Pure-Rust DOCX processing core for Folio"
 
 [dependencies]
-csv = "1"
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+csv = "1.4"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
-quick-xml = "0.37"
-rayon = "1"
-regex = "1"
-serde = { version = "1", features = ["derive"] }
-thiserror = "2"
+quick-xml = "0.42"
+rayon = "1.12"
+regex = "1.13"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27"

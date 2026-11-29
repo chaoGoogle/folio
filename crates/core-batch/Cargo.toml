@@ -8,10 +8,10 @@ description = "Core batch file rename, parallel image processing/stitching, and 
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
-rayon = "1"
-regex = "1"
-serde = { version = "1", features = ["derive"] }
-thiserror = "2"
+rayon = "1.12"
+regex = "1.13"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
 
 [dev-dependencies]
 tempfile = "3"

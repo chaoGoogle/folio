@@ -54,19 +54,19 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.4.0",
+      version: "0.4.1",
       os: "browser-preview",
       arch: "x86_64",
-      repo: "chaoGoogle/local-doc-toolkit",
+      repo: "chaoGoogle/folio",
     };
   }
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.4.0",
+      version: "0.4.1",
       os: "unknown",
       arch: "unknown",
-      repo: "chaoGoogle/local-doc-toolkit",
+      repo: "chaoGoogle/folio",
     }
   );
 }
@@ -174,12 +174,12 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.4.0",
-        latest_version: "0.4.0",
+        current_version: "0.4.1",
+        latest_version: "0.4.1",
         has_update: false,
-        release_name: "Folio v0.4.0 · 微内核与按需渲染插件",
+        release_name: "Folio v0.4.1 · 依赖全面升级与文档重构",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
-        release_url: "https://github.com/chaoGoogle/local-doc-toolkit/releases",
+        release_url: "https://github.com/chaoGoogle/folio/releases",
         published_at: new Date().toISOString(),
         asset_name: null,
         asset_download_url: null,

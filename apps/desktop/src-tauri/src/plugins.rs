@@ -84,17 +84,18 @@ pub fn install_pdfium() -> Result<PathBuf, String> {
         "lib/libpdfium.so",
     );
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(120))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+        .into();
 
     let resp = agent
         .get(download_url)
-        .set("User-Agent", &format!("Folio/{}", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", &format!("Folio/{}", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| format!("下载 Pdfium 插件失败（请检查网络）: {}", e))?;
 
-    let gz = flate2::read::GzDecoder::new(resp.into_reader());
+    let gz = flate2::read::GzDecoder::new(resp.into_body().into_reader());
     let mut archive = tar::Archive::new(gz);
 
     let part_path = dir.join(format!("{}.part", pdfium_lib_filename()));

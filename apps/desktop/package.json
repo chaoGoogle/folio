@@ -1,13 +1,13 @@
 {
   "name": "folio-desktop",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "scripts": {
     "build": "bun ./scripts/build.ts",
     "dev": "bun ./scripts/build.ts"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.1.0"
+    "@tauri-apps/api": "^2.13.0"
   }
 }
