@@ -13,4 +13,5 @@ if (!result.success) {
 }
 
 await Bun.write("./dist/index.html", Bun.file("./index.html"));
+await Bun.write("./dist/styles.css", Bun.file("./src/styles.css"));
 console.log("Built desktop frontend:", result.outputs.map((o) => o.path));

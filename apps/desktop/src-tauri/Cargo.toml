@@ -2,7 +2,7 @@
 
 [package]
 name = "local-doc-toolkit-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [lib]
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ureq = { version = "2.12", features = ["json"] }
 core-ipc = { path = "../../../crates/core-ipc" }
 core-convert = { path = "../../../crates/core-convert" }
 core-docx = { path = "../../../crates/core-docx" }

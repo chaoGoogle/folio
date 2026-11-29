@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: cross-platform-build-${{ github.ref }}
   cancel-in-progress: true
@@ -101,3 +104,40 @@ jobs:
             apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/appimage/*.AppImage
             apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/pacman/*.tar.gz
           if-no-files-found: error
+
+  publish-release:
+    needs: build-matrix
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download All Platform Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Flatten & Deduplicate Release Assets
+        run: |
+          mkdir -p release-files
+          for dir in release-artifacts/local-doc-toolkit-*; do
+            plat=$(basename "$dir" | sed 's/^local-doc-toolkit-//')
+            find "$dir" -type f | while read -r f; do
+              base=$(basename "$f")
+              cp "$f" "release-files/${plat}_${base}"
+            done
+          done
+          ls -lh release-files/
+
+      - name: Read Version & Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(python3 -c "import json; print(json.load(open('apps/desktop/src-tauri/tauri.conf.json'))['version'])")
+          TAG="v${VER}"
+          NOTES="极简文档工具箱 ${TAG} 跨平台原生安装包（Windows 64/32-bit、macOS Apple Silicon/Intel、Linux x64）。支持应用内一键检查并拉取更新。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber
+            gh release edit "$TAG" --title "LocalDocToolkit ${TAG}" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" release-files/* --title "LocalDocToolkit ${TAG}" --notes "$NOTES" --latest
+          fi
