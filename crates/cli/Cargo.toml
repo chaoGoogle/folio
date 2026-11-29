@@ -1,0 +1,9 @@
+[package]
+name = "doc-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+core-pdf = { path = "../core-pdf" }
+core-docx = { path = "../core-docx" }
+core-convert = { path = "../core-convert" }

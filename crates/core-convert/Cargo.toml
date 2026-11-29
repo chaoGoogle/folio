@@ -1,0 +1,6 @@
+[package]
+name = "core-convert"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
