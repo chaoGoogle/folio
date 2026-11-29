@@ -4,29 +4,35 @@ import {
   detectEngines,
   getAppInfo,
   isTauriRuntime,
+  pickFiles,
+  pickFolder,
+  pickSaveFile,
   pullUpdate,
+  subscribeNativeDragDrop,
   type UpdateCheckResult,
 } from "./tauriBridge";
 
 const SECTION_META: Record<string, { title: string; desc: string }> = {
   home: {
     title: "工作台概览",
-    desc: "纯本地高速处理 PDF 与 Word 文档，无页数限制、无文件上传。",
+    desc: "内置纯 Rust 与 Pdfium 引擎，无需安装 WPS / Office，拖入文件即可处理。",
   },
   pdf: {
     title: "PDF 工具",
-    desc: "合并、拆分、压缩与水印处理，全程在本地内存中完成。",
+    desc: "拖入或选择 PDF 文件即可合并、拆分、压缩与加水印，全程本地离线。",
   },
   word: {
     title: "Word 工具",
-    desc: "无损跨 Run 批量替换、对外脱敏清理、图片瘦身与损坏修复。",
+    desc: "无需 Office 即可批量无损替换、对外脱敏清理、图片瘦身与损坏修复。",
   },
   convert: {
     title: "转换与批量",
-    desc: "高保真 PDF/Word/Markdown/OFD 互转与批量文件重命名预检。",
+    desc: "PDF / Word / Markdown / OFD 互转与文件夹批量重命名预检。",
   },
 };
 
+let currentSection = "home";
+let currentTool = "pdf-merge";
 let latestUpdateInfo: UpdateCheckResult | null = null;
 
 function $(id: string): HTMLElement {
@@ -35,8 +41,52 @@ function $(id: string): HTMLElement {
   return el;
 }
 
+function setVal(id: string, value: string) {
+  const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null;
+  if (el) el.value = value;
+}
+
 function val(id: string): string {
   return ((document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? "").trim();
+}
+
+function deriveOutputPath(inputPath: string, suffix: string, newExt?: string): string {
+  const sep = inputPath.includes("\\") ? "\\" : "/";
+  const idx = Math.max(inputPath.lastIndexOf("\\"), inputPath.lastIndexOf("/"));
+  const dir = idx >= 0 ? inputPath.slice(0, idx) : ".";
+  const name = idx >= 0 ? inputPath.slice(idx + 1) : inputPath;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = newExt ?? (dot > 0 ? name.slice(dot + 1) : "out");
+  return `${dir}${sep}${stem}${suffix}.${ext}`;
+}
+
+function deriveParentDir(inputPath: string): string {
+  const idx = Math.max(inputPath.lastIndexOf("\\"), inputPath.lastIndexOf("/"));
+  return idx > 0 ? inputPath.slice(0, idx) : ".";
+}
+
+function autoFillOutputForInput(inputId: string, selectedPath: string) {
+  if (!selectedPath) return;
+  const map: Record<string, () => void> = {
+    "pdf-merge-inputs": () => {
+      if (!val("pdf-merge-output")) {
+        const sep = selectedPath.includes("\\") ? "\\" : "/";
+        setVal("pdf-merge-output", `${deriveParentDir(selectedPath)}${sep}合并输出.pdf`);
+      }
+    },
+    "pdf-split-input": () => setVal("pdf-split-outdir", deriveParentDir(selectedPath)),
+    "pdf-compress-input": () => setVal("pdf-compress-output", deriveOutputPath(selectedPath, "_压缩版", "pdf")),
+    "pdf-wm-input": () => setVal("pdf-wm-output", deriveOutputPath(selectedPath, "_水印", "pdf")),
+    "docx-rep-input": () => setVal("docx-rep-output", deriveOutputPath(selectedPath, "_替换后", "docx")),
+    "docx-clean-input": () => setVal("docx-clean-output", deriveOutputPath(selectedPath, "_已脱敏", "docx")),
+    "docx-slim-input": () => setVal("docx-slim-output", deriveOutputPath(selectedPath, "_瘦身版", "docx")),
+    "docx-repair-input": () => setVal("docx-repair-output", deriveOutputPath(selectedPath, "_已修复", "docx")),
+    "conv-p2w-input": () => setVal("conv-p2w-output", deriveOutputPath(selectedPath, "", "docx")),
+    "conv-p2m-input": () => setVal("conv-p2m-output", deriveOutputPath(selectedPath, "", "md")),
+    "conv-ofd-input": () => setVal("conv-ofd-output", deriveOutputPath(selectedPath, "", "pdf")),
+  };
+  map[inputId]?.();
 }
 
 function showResult(boxId: string, ok: boolean, message: string, payload?: unknown) {
@@ -56,6 +106,7 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
 }
 
 function switchSection(section: string, tool?: string) {
+  currentSection = section;
   document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.section === section);
   });
@@ -68,10 +119,14 @@ function switchSection(section: string, tool?: string) {
 
   if (tool) {
     activateToolTab(section, tool);
+  } else if (section !== "home") {
+    const activeTab = $(`section-${section}`).querySelector<HTMLButtonElement>(".tab-btn.active");
+    if (activeTab?.dataset.tool) currentTool = activeTab.dataset.tool;
   }
 }
 
 function activateToolTab(group: string, tool: string) {
+  currentTool = tool;
   const section = $(`section-${group}`);
   section.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tool === tool);
@@ -81,22 +136,94 @@ function activateToolTab(group: string, tool: string) {
   });
 }
 
+function applyDroppedPaths(paths: string[]) {
+  if (paths.length === 0) return;
+  if (currentSection === "home") {
+    const first = paths[0].toLowerCase();
+    if (first.endsWith(".docx")) {
+      switchSection("word", "docx-replace");
+    } else if (first.endsWith(".ofd")) {
+      switchSection("convert", "ofd-to-pdf");
+    } else if (first.endsWith(".pdf")) {
+      switchSection("pdf", paths.length > 1 ? "pdf-merge" : "pdf-compress");
+    } else {
+      switchSection("convert", "batch-rename");
+    }
+  }
+
+  const toolInputMap: Record<string, { id: string; multi?: boolean }> = {
+    "pdf-merge": { id: "pdf-merge-inputs", multi: true },
+    "pdf-split": { id: "pdf-split-input" },
+    "pdf-compress": { id: "pdf-compress-input" },
+    "pdf-watermark": { id: "pdf-wm-input" },
+    "docx-replace": { id: "docx-rep-input" },
+    "docx-clean": { id: "docx-clean-input" },
+    "docx-slim": { id: "docx-slim-input" },
+    "docx-repair": { id: "docx-repair-input" },
+    "pdf-to-docx": { id: "conv-p2w-input" },
+    "pdf-to-md": { id: "conv-p2m-input" },
+    "ofd-to-pdf": { id: "conv-ofd-input" },
+    "batch-rename": { id: "rename-dir" },
+  };
+
+  const target = toolInputMap[currentTool];
+  if (!target) return;
+
+  if (target.multi) {
+    const existing = val(target.id).split(/\r?\n/).filter(Boolean);
+    const merged = Array.from(new Set([...existing, ...paths]));
+    setVal(target.id, merged.join("\n"));
+    autoFillOutputForInput(target.id, merged[0]);
+  } else {
+    setVal(target.id, paths[0]);
+    autoFillOutputForInput(target.id, paths[0]);
+  }
+}
+
 async function refreshEngines() {
-  const engines = await detectEngines();
-  const avail = engines.filter((e) => e.available).map((e) => e.engine);
-  $("status-text").textContent = `本地离线就绪 · ${avail.length > 0 ? avail.join(" / ") : "纯 Rust 引擎"}`;
+  const external = await detectEngines();
+  const availExternal = external.filter((e) => e.available).map((e) => e.engine);
+  $("status-text").textContent =
+    availExternal.length > 0
+      ? `内置核心引擎就绪 · 增强通道：${availExternal.join(" / ")}`
+      : "内置零依赖引擎就绪（无需 WPS / Office）";
 
   const list = $("engine-list");
   list.innerHTML = "";
-  for (const e of engines) {
+
+  const cards = [
+    {
+      name: "内置 Rust 核心引擎",
+      badge: "已内置 · 就绪",
+      active: true,
+      detail: "PDF 合并/拆分/压缩/水印、Word 替换/脱敏/瘦身/修复、OFD 转 PDF 零依赖运行。",
+    },
+    {
+      name: "内置 Pdfium 渲染引擎",
+      badge: "已内置 · 就绪",
+      active: true,
+      detail: "随安装包内置动态库，离线支持高清 PDF 转图与长图拼接。",
+    },
+    {
+      name: "可选外部排版引擎",
+      badge: availExternal.length > 0 ? `可用：${availExternal.join("/")}` : "按需可选",
+      active: availExternal.length > 0,
+      detail:
+        availExternal.length > 0
+          ? "复杂 Word/PDF 互转将自动优先调用本机已安装的 Office / WPS / LibreOffice。"
+          : "未安装 WPS/Office 也不影响使用；若需极致复杂排版互转，可按需安装免费开源 LibreOffice。",
+    },
+  ];
+
+  for (const c of cards) {
     const item = document.createElement("div");
     item.className = "engine-item";
     item.innerHTML = `
       <div class="engine-item-head">
-        <span>${e.engine}</span>
-        <span class="update-badge" style="${e.available ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${e.available ? "可用" : "未安装"}</span>
+        <span>${c.name}</span>
+        <span class="update-badge" style="${c.active ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${c.badge}</span>
       </div>
-      <div class="engine-detail">${e.detail}</div>
+      <div class="engine-detail">${c.detail}</div>
     `;
     list.appendChild(item);
   }
@@ -129,7 +256,7 @@ async function runCheckUpdates(silent = false) {
     $("upd-notes").textContent = info.release_notes || info.release_name || "无更新说明";
 
     if (info.has_update) {
-      badge.textContent = `发现 v${info.latest_version}`;
+      badge.textContent = `新版 v${info.latest_version}`;
       badge.classList.add("has-new");
       const sizeText = info.asset_size_bytes
         ? `（${(info.asset_size_bytes / 1048576).toFixed(2)} MB）`
@@ -139,7 +266,7 @@ async function runCheckUpdates(silent = false) {
         pullBtn.textContent = `立即拉取 ${info.asset_name}${sizeText}`;
       }
       if (!silent) {
-        showResult("upd-status", true, `检测到新版本 v${info.latest_version}，可直接点击右下角拉取并启动安装。`);
+        showResult("upd-status", true, `检测到新版本 v${info.latest_version}，点击右下角即可拉取并启动安装。`);
       }
     } else {
       badge.textContent = "已是最新";
@@ -190,7 +317,7 @@ async function runTool(action: string) {
     const inputs = val("pdf-merge-inputs").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const output = val("pdf-merge-output");
     if (inputs.length < 2 || !output) {
-      return showResult("result-pdf", false, "请填写至少 2 个源 PDF 路径以及输出路径。");
+      return showResult("result-pdf", false, "请选择至少 2 个 PDF 文件并确认输出路径。");
     }
     const res = await callIpc<number>("cmd_merge_pdfs", { inputs, output });
     return showResult("result-pdf", res.ok, res.ok ? `合并完成，共 ${res.data ?? 0} 页` : (res.error ?? "执行失败"), res.data);
@@ -202,7 +329,7 @@ async function runTool(action: string) {
     const out_dir = val("pdf-split-outdir");
     const prefix = val("pdf-split-prefix") || "part";
     if (!input || !ranges || !out_dir) {
-      return showResult("result-pdf", false, "请填写源 PDF、页码范围与输出目录。");
+      return showResult("result-pdf", false, "请选择源 PDF、页码范围与输出文件夹。");
     }
     const res = await callIpc<string[]>("cmd_split_pdf_ranges", { input, ranges, out_dir, prefix });
     return showResult("result-pdf", res.ok, res.ok ? "拆分完成" : (res.error ?? "执行失败"), res.data);
@@ -211,7 +338,7 @@ async function runTool(action: string) {
   if (action === "pdf-compress") {
     const input = val("pdf-compress-input");
     const output = val("pdf-compress-output");
-    if (!input || !output) return showResult("result-pdf", false, "请填写源 PDF 与输出路径。");
+    if (!input || !output) return showResult("result-pdf", false, "请选择源 PDF 文件。");
     const res = await callIpc("cmd_compress_pdf", { input, output });
     return showResult("result-pdf", res.ok, res.ok ? "压缩完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -221,7 +348,7 @@ async function runTool(action: string) {
     const output = val("pdf-wm-output");
     const text = val("pdf-wm-text");
     const opacity = Number(val("pdf-wm-opacity") || "0.25");
-    if (!input || !output || !text) return showResult("result-pdf", false, "请填写源 PDF、输出路径与水印文字。");
+    if (!input || !output || !text) return showResult("result-pdf", false, "请选择源 PDF 并填写水印文字。");
     const res = await callIpc("cmd_add_watermark", { input, output, text, opacity });
     return showResult("result-pdf", res.ok, res.ok ? "水印添加完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -231,7 +358,7 @@ async function runTool(action: string) {
     const output = val("docx-rep-output");
     const find = val("docx-rep-find");
     const replace = val("docx-rep-replace");
-    if (!input || !output || !find) return showResult("result-word", false, "请填写源文档、输出路径与查找文本。");
+    if (!input || !output || !find) return showResult("result-word", false, "请选择源 Word 文档并填写查找文本。");
     const res = await callIpc("cmd_replace_docx", { input, output, find, replace, use_regex: false });
     return showResult("result-word", res.ok, res.ok ? "无损替换完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -239,7 +366,7 @@ async function runTool(action: string) {
   if (action === "docx-clean") {
     const input = val("docx-clean-input");
     const output = val("docx-clean-output");
-    if (!input || !output) return showResult("result-word", false, "请填写源文档与脱敏输出路径。");
+    if (!input || !output) return showResult("result-word", false, "请选择源 Word 文档。");
     const res = await callIpc("cmd_clean_docx", { input, output });
     return showResult("result-word", res.ok, res.ok ? "脱敏清理完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -247,7 +374,7 @@ async function runTool(action: string) {
   if (action === "docx-slim") {
     const input = val("docx-slim-input");
     const output = val("docx-slim-output");
-    if (!input || !output) return showResult("result-word", false, "请填写源文档与瘦身输出路径。");
+    if (!input || !output) return showResult("result-word", false, "请选择源 Word 文档。");
     const res = await callIpc("cmd_slim_docx", { input, output });
     return showResult("result-word", res.ok, res.ok ? "文档瘦身完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -255,7 +382,7 @@ async function runTool(action: string) {
   if (action === "docx-repair") {
     const input = val("docx-repair-input");
     const output = val("docx-repair-output");
-    if (!input || !output) return showResult("result-word", false, "请填写源文档与修复输出路径。");
+    if (!input || !output) return showResult("result-word", false, "请选择损坏的 Word 文档。");
     const res = await callIpc("cmd_repair_docx", { input, output });
     return showResult("result-word", res.ok, res.ok ? "文档修复完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -263,7 +390,7 @@ async function runTool(action: string) {
   if (action === "pdf-to-docx") {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
-    if (!input || !output) return showResult("result-convert", false, "请填写源 PDF 与输出 Word 路径。");
+    if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
     const res = await callIpc("cmd_pdf_to_docx", { input, output });
     return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -271,7 +398,7 @@ async function runTool(action: string) {
   if (action === "pdf-to-md") {
     const input = val("conv-p2m-input");
     const output = val("conv-p2m-output");
-    if (!input || !output) return showResult("result-convert", false, "请填写源 PDF 与输出 Markdown 路径。");
+    if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
     const res = await callIpc("cmd_pdf_to_markdown", { input, output });
     return showResult("result-convert", res.ok, res.ok ? "Markdown 导出完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -279,7 +406,7 @@ async function runTool(action: string) {
   if (action === "ofd-to-pdf") {
     const input = val("conv-ofd-input");
     const output = val("conv-ofd-output");
-    if (!input || !output) return showResult("result-convert", false, "请填写源 OFD 与输出 PDF 路径。");
+    if (!input || !output) return showResult("result-convert", false, "请选择源 OFD 文件。");
     const res = await callIpc("cmd_ofd_to_pdf", { input, output });
     return showResult("result-convert", res.ok, res.ok ? "OFD 转 PDF 完成" : (res.error ?? "执行失败"), res.data);
   }
@@ -288,7 +415,7 @@ async function runTool(action: string) {
     const dir = val("rename-dir");
     const prefix = val("rename-prefix");
     const start = Number(val("rename-start") || "1");
-    if (!dir) return showResult("result-convert", false, "请填写目标文件夹路径。");
+    if (!dir) return showResult("result-convert", false, "请选择目标文件夹。");
     const res = await callIpc("cmd_preview_batch_rename", { dir, prefix, start, pad: 3 });
     return showResult("result-convert", res.ok, res.ok ? "重命名计划预览已生成" : (res.error ?? "执行失败"), res.data);
   }
@@ -315,9 +442,49 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
+  // Native file picker bindings (buttons + dropzones)
+  document.querySelectorAll<HTMLElement>("[data-pick]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const targetId = el.dataset.pick || "";
+      const ext = el.dataset.ext ? el.dataset.ext.split(",") : [];
+      const multi = el.dataset.multi === "true";
+      const paths = await pickFiles(multi ? "选择多个文档" : "选择文档", ext, multi);
+      if (paths.length === 0) return;
+      if (multi) {
+        const existing = val(targetId).split(/\r?\n/).filter(Boolean);
+        const merged = Array.from(new Set([...existing, ...paths]));
+        setVal(targetId, merged.join("\n"));
+        autoFillOutputForInput(targetId, merged[0]);
+      } else {
+        setVal(targetId, paths[0]);
+        autoFillOutputForInput(targetId, paths[0]);
+      }
+    });
+  });
+
+  // Native folder picker bindings
+  document.querySelectorAll<HTMLElement>("[data-folder]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const targetId = el.dataset.folder || "";
+      const folder = await pickFolder("选择文件夹");
+      if (folder) setVal(targetId, folder);
+    });
+  });
+
+  // Native save file dialog bindings
+  document.querySelectorAll<HTMLElement>("[data-save]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const targetId = el.dataset.save || "";
+      const ext = el.dataset.ext ? el.dataset.ext.split(",") : [];
+      const defName = el.dataset.default || "output.pdf";
+      const saved = await pickSaveFile("选择保存位置", defName, ext);
+      if (saved) setVal(targetId, saved);
+    });
+  });
+
   // Action buttons
   document.querySelectorAll<HTMLButtonElement>("[data-run]").forEach((btn) => {
-    btn.addEventListener("click", () => runTool(btn.dataset.run || ""));
+    btn.addEventListener("click", () => void runTool(btn.dataset.run || ""));
   });
 
   // Theme toggle
@@ -328,14 +495,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     themeBtn.textContent = isDark ? "深色" : "浅色";
   });
 
-  // Update modal open/close
+  // Single update modal trigger
   const modal = $("update-modal");
-  const openModal = () => {
+  $("btn-open-update").addEventListener("click", () => {
     modal.classList.add("open");
     void runCheckUpdates(false);
-  };
-  $("btn-open-update").addEventListener("click", openModal);
-  $("btn-top-update").addEventListener("click", openModal);
+  });
   $("btn-close-update").addEventListener("click", () => modal.classList.remove("open"));
   modal.addEventListener("click", (e) => {
     if (e.target === modal) modal.classList.remove("open");
@@ -343,6 +508,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-check-update-now").addEventListener("click", () => void runCheckUpdates(false));
   $("btn-pull-update-now").addEventListener("click", () => void runPullUpdate());
   $("btn-refresh-engines").addEventListener("click", () => void refreshEngines());
+
+  // Native Tauri Drag & Drop
+  await subscribeNativeDragDrop(
+    (paths) => applyDroppedPaths(paths),
+    (hovering) => {
+      document.querySelectorAll(".dropzone").forEach((z) => z.classList.toggle("drag-over", hovering));
+    }
+  );
 
   // Initialize app info & engines
   const info = await getAppInfo();

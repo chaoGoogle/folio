@@ -16,6 +16,20 @@ pub struct AppInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PickFilesReq {
+    pub title: String,
+    pub extensions: Vec<String>,
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveFileReq {
+    pub title: String,
+    pub default_name: String,
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
     pub current_version: String,
     pub latest_version: String,
@@ -152,6 +166,53 @@ fn cmd_get_app_info() -> IpcResponse<AppInfo> {
         arch: std::env::consts::ARCH.to_string(),
         repo: GITHUB_REPO.to_string(),
     })
+}
+
+#[tauri::command]
+async fn cmd_pick_files(req: PickFilesReq) -> IpcResponse<Vec<String>> {
+    let mut dialog = rfd::FileDialog::new().set_title(&req.title);
+    if !req.extensions.is_empty() {
+        let ext_refs: Vec<&str> = req.extensions.iter().map(|s| s.as_str()).collect();
+        dialog = dialog.add_filter("支持的文档", &ext_refs);
+    }
+    let paths = if req.multiple {
+        dialog
+            .pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect()
+    } else {
+        dialog
+            .pick_file()
+            .map(|p| vec![p.to_string_lossy().to_string()])
+            .unwrap_or_default()
+    };
+    IpcResponse::success(paths)
+}
+
+#[tauri::command]
+async fn cmd_pick_folder(title: String) -> IpcResponse<Option<String>> {
+    let picked = rfd::FileDialog::new()
+        .set_title(&title)
+        .pick_folder()
+        .map(|p| p.to_string_lossy().to_string());
+    IpcResponse::success(picked)
+}
+
+#[tauri::command]
+async fn cmd_save_file(req: SaveFileReq) -> IpcResponse<Option<String>> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(&req.title)
+        .set_file_name(&req.default_name);
+    if !req.extensions.is_empty() {
+        let ext_refs: Vec<&str> = req.extensions.iter().map(|s| s.as_str()).collect();
+        dialog = dialog.add_filter("输出文件", &ext_refs);
+    }
+    let picked = dialog
+        .save_file()
+        .map(|p| p.to_string_lossy().to_string());
+    IpcResponse::success(picked)
 }
 
 #[tauri::command]
@@ -369,6 +430,9 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             cmd_get_app_info,
+            cmd_pick_files,
+            cmd_pick_folder,
+            cmd_save_file,
             cmd_check_for_updates,
             cmd_pull_update,
             detect_engines,

@@ -21,7 +21,7 @@
         </div>
         <div class="brand-meta">
           <div class="brand-title">极简文档工具箱</div>
-          <div class="brand-sub">100% 本地离线引擎</div>
+          <div class="brand-sub">零依赖 · 本地离线</div>
         </div>
       </div>
 
@@ -45,14 +45,15 @@
         </button>
       </nav>
 
+      <!-- Single Deduplicated Update Entry -->
       <div class="sidebar-footer">
         <div class="update-card">
           <div class="update-card-top">
-            <span class="version-pill" id="sidebar-version">v0.2.0</span>
-            <span class="update-badge" id="sidebar-update-badge">就绪</span>
+            <span class="version-pill" id="sidebar-version">v0.3.0</span>
+            <span class="update-badge" id="sidebar-update-badge">已是最新</span>
           </div>
           <div class="sidebar-actions">
-            <button class="btn btn-primary btn-sm btn-block" id="btn-open-update" type="button">拉取更新</button>
+            <button class="btn btn-primary btn-sm btn-grow" id="btn-open-update" type="button">拉取更新</button>
             <button class="btn btn-sm" id="btn-toggle-theme" type="button" title="切换深浅色主题">深色</button>
           </div>
         </div>
@@ -65,14 +66,13 @@
         <header class="topbar">
           <div>
             <h1 class="page-title" id="page-title">工作台概览</h1>
-            <p class="page-desc" id="page-desc">纯本地高速处理 PDF 与 Word 文档，无页数限制、无文件上传。</p>
+            <p class="page-desc" id="page-desc">内置纯 Rust 与 Pdfium 引擎，无需安装 WPS / Office，拖入文件即可处理。</p>
           </div>
           <div class="topbar-right">
             <div class="status-chip">
               <span class="status-dot"></span>
-              <span id="status-text">正在检测本地引擎…</span>
+              <span id="status-text">内置零依赖引擎就绪</span>
             </div>
-            <button class="btn btn-sm" id="btn-top-update" type="button">检查更新</button>
           </div>
         </header>
 
@@ -84,10 +84,10 @@
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
               </div>
               <div class="feature-title">PDF 合并、拆分与压缩</div>
-              <div class="feature-desc">毫秒级无损合并、按页码范围拆分、页面旋转删除、批量加去水印与体积压缩。</div>
+              <div class="feature-desc">拖入文件或点击选择即可无损合并、按页码拆分、压缩体积与批量加水印。</div>
               <div class="feature-tags">
+                <span class="tag">零外部依赖</span>
                 <span class="tag">无页数上限</span>
-                <span class="tag">Pdfium 高清渲染</span>
               </div>
             </button>
 
@@ -96,10 +96,10 @@
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
               </div>
               <div class="feature-title">Word 批量替换、脱敏与瘦身</div>
-              <div class="feature-desc">跨 Run 无损正则替换、清理修订/批注/元数据、图片重压缩瘦身、双文档对比与损坏修复。</div>
+              <div class="feature-desc">不依赖 Office 即可完成跨 Run 无损替换、清除修订/作者元数据、图片瘦身与损坏修复。</div>
               <div class="feature-tags">
                 <span class="tag">格式无损</span>
-                <span class="tag">Rayon 多核并发</span>
+                <span class="tag">无需装 Office</span>
               </div>
             </button>
 
@@ -107,10 +107,10 @@
               <div class="feature-icon">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/></svg>
               </div>
-              <div class="feature-title">高保真格式互转</div>
-              <div class="feature-desc">PDF 转 Word、PDF 转 Markdown、OFD 发票转 PDF，自动调用本机最优转换通道。</div>
+              <div class="feature-title">文档格式互转</div>
+              <div class="feature-desc">PDF 转 Word / Markdown、OFD 电子发票转 PDF，内置引擎开箱即用。</div>
               <div class="feature-tags">
-                <span class="tag">Word / WPS / LibreOffice</span>
+                <span class="tag">内置引擎兜底</span>
                 <span class="tag">OFD 原生解析</span>
               </div>
             </button>
@@ -119,20 +119,20 @@
               <div class="feature-icon">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
               </div>
-              <div class="feature-title">批量重命名与拉取更新</div>
-              <div class="feature-desc">正则重命名冲突预检与一键回滚，内置 GitHub Release 增量拉取更新通道。</div>
+              <div class="feature-title">批量文件夹重命名</div>
+              <div class="feature-desc">选择或拖入文件夹即可预览编号重命名映射，自动检测重名冲突。</div>
               <div class="feature-tags">
+                <span class="tag">一键选文件夹</span>
                 <span class="tag">冲突预检</span>
-                <span class="tag">一键拉取更新</span>
               </div>
             </button>
           </div>
 
           <div class="card">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;gap:12px;">
               <div>
-                <div style="font-size:15px;font-weight:700;">本机可用引擎状态</div>
-                <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">所有处理均在本地完成，不上传任何文档内容</div>
+                <div style="font-size:15px;font-weight:700;">内置核心引擎（开箱即用，无需装 WPS / Office）</div>
+                <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">若本机装有 Word / WPS / LibreOffice，仅在复杂排版互转时作为可选加速通道，不装也可正常使用全部功能</div>
               </div>
               <button class="btn btn-sm" id="btn-refresh-engines" type="button">重新探测</button>
             </div>
@@ -151,13 +151,28 @@
 
           <div class="card">
             <div id="panel-pdf-merge" class="tool-panel form-stack">
-              <div class="field">
-                <label for="pdf-merge-inputs">待合并的 PDF 文件路径（每行一个，按顺序合并）</label>
-                <textarea id="pdf-merge-inputs" class="textarea" placeholder="C:\Docs\01_封面.pdf&#10;C:\Docs\02_正文.pdf"></textarea>
+              <div class="dropzone" data-pick="pdf-merge-inputs" data-ext="pdf" data-multi="true">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽多个 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动按顺序加入列表并生成默认输出路径</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择多个 PDF</button>
               </div>
               <div class="field">
-                <label for="pdf-merge-output">输出 PDF 路径</label>
-                <input id="pdf-merge-output" class="input" placeholder="C:\Docs\合并输出.pdf" />
+                <label for="pdf-merge-inputs">已选待合并 PDF 列表</label>
+                <textarea id="pdf-merge-inputs" class="textarea" placeholder="点击上方「选择多个 PDF」或直接将 PDF 文件拖入窗口…"></textarea>
+              </div>
+              <div class="field">
+                <label for="pdf-merge-output">输出 PDF 位置</label>
+                <div class="input-group">
+                  <input id="pdf-merge-output" class="input" placeholder="选定源文件后自动填充，也可点击右侧另存为" />
+                  <button class="btn btn-sm" data-save="pdf-merge-output" data-ext="pdf" data-default="合并输出.pdf" type="button">另存为…</button>
+                </div>
               </div>
               <div class="form-actions">
                 <span class="field-hint">保留原始矢量文字与书签结构，不修改源文件</span>
@@ -166,10 +181,25 @@
             </div>
 
             <div id="panel-pdf-split" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-split-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽源 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动填充同级输出目录</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="pdf-split-input">源 PDF 路径</label>
-                  <input id="pdf-split-input" class="input" placeholder="C:\Docs\完整报告.pdf" />
+                  <label for="pdf-split-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-split-input" class="input" placeholder="点击选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-split-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
                   <label for="pdf-split-ranges">拆分页码范围</label>
@@ -178,8 +208,11 @@
               </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="pdf-split-outdir">输出目录</label>
-                  <input id="pdf-split-outdir" class="input" placeholder="C:\Docs\拆分结果" />
+                  <label for="pdf-split-outdir">输出文件夹</label>
+                  <div class="input-group">
+                    <input id="pdf-split-outdir" class="input" placeholder="点击右侧选择文件夹" />
+                    <button class="btn btn-sm" data-folder="pdf-split-outdir" type="button">选文件夹</button>
+                  </div>
                 </div>
                 <div class="field">
                   <label for="pdf-split-prefix">输出文件前缀</label>
@@ -193,14 +226,32 @@
             </div>
 
             <div id="panel-pdf-compress" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-compress-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽需要压缩的 PDF 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_压缩版.pdf」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="pdf-compress-input">源 PDF 路径</label>
-                  <input id="pdf-compress-input" class="input" placeholder="C:\Docs\大体积扫描件.pdf" />
+                  <label for="pdf-compress-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-compress-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-compress-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="pdf-compress-output">压缩后输出路径</label>
-                  <input id="pdf-compress-output" class="input" placeholder="C:\Docs\压缩版.pdf" />
+                  <label for="pdf-compress-output">压缩后保存位置</label>
+                  <div class="input-group">
+                    <input id="pdf-compress-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="pdf-compress-output" data-ext="pdf" data-default="压缩版.pdf" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -210,14 +261,32 @@
             </div>
 
             <div id="panel-pdf-watermark" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-wm-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成「_水印.pdf」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="pdf-wm-input">源 PDF 路径</label>
-                  <input id="pdf-wm-input" class="input" placeholder="C:\Docs\合同.pdf" />
+                  <label for="pdf-wm-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-wm-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-wm-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="pdf-wm-output">输出 PDF 路径</label>
-                  <input id="pdf-wm-output" class="input" placeholder="C:\Docs\合同_水印.pdf" />
+                  <label for="pdf-wm-output">输出保存位置</label>
+                  <div class="input-group">
+                    <input id="pdf-wm-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="pdf-wm-output" data-ext="pdf" data-default="水印版.pdf" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-row">
@@ -231,7 +300,7 @@
                 </div>
               </div>
               <div class="form-actions">
-                <span class="field-hint">平铺倾斜防篡改水印，支持一键去除同类水印</span>
+                <span class="field-hint">平铺倾斜防篡改水印，纯本地离线处理</span>
                 <button class="btn btn-primary" data-run="pdf-watermark" type="button">添加水印</button>
               </div>
             </div>
@@ -251,14 +320,32 @@
 
           <div class="card">
             <div id="panel-docx-replace" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="docx-rep-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 Word (.docx) 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动填充替换后的输出路径</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="docx-rep-input">源 Word (.docx) 路径</label>
-                  <input id="docx-rep-input" class="input" placeholder="C:\Docs\模板合同.docx" />
+                  <label for="docx-rep-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-rep-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-rep-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="docx-rep-output">输出路径</label>
-                  <input id="docx-rep-output" class="input" placeholder="C:\Docs\替换后合同.docx" />
+                  <label for="docx-rep-output">输出保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-rep-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-rep-output" data-ext="docx" data-default="替换后.docx" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-row">
@@ -278,14 +365,32 @@
             </div>
 
             <div id="panel-docx-clean" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-clean-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 Word (.docx) 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成「_已脱敏.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="docx-clean-input">源 Word (.docx) 路径</label>
-                  <input id="docx-clean-input" class="input" placeholder="C:\Docs\对外标书.docx" />
+                  <label for="docx-clean-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-clean-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-clean-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="docx-clean-output">脱敏输出路径</label>
-                  <input id="docx-clean-output" class="input" placeholder="C:\Docs\对外标书_已脱敏.docx" />
+                  <label for="docx-clean-output">脱敏保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-clean-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-clean-output" data-ext="docx" data-default="已脱敏.docx" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -295,14 +400,32 @@
             </div>
 
             <div id="panel-docx-slim" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-slim-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽含大图的 Word (.docx) 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_瘦身.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="docx-slim-input">源 Word (.docx) 路径</label>
-                  <input id="docx-slim-input" class="input" placeholder="C:\Docs\含大图方案.docx" />
+                  <label for="docx-slim-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-slim-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-slim-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="docx-slim-output">瘦身输出路径</label>
-                  <input id="docx-slim-output" class="input" placeholder="C:\Docs\含大图方案_瘦身.docx" />
+                  <label for="docx-slim-output">瘦身保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-slim-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-slim-output" data-ext="docx" data-default="瘦身版.docx" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -312,14 +435,32 @@
             </div>
 
             <div id="panel-docx-repair" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-repair-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽损坏的 Word (.docx) 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_已修复.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="docx-repair-input">损坏的 Word (.docx) 路径</label>
-                  <input id="docx-repair-input" class="input" placeholder="C:\Docs\无法打开.docx" />
+                  <label for="docx-repair-input">损坏的 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-repair-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-repair-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="docx-repair-output">修复输出路径</label>
-                  <input id="docx-repair-output" class="input" placeholder="C:\Docs\已修复.docx" />
+                  <label for="docx-repair-output">修复保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-repair-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-repair-output" data-ext="docx" data-default="已修复.docx" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -338,36 +479,72 @@
             <button class="tab-btn active" data-tool="pdf-to-docx" type="button">PDF 转 Word</button>
             <button class="tab-btn" data-tool="pdf-to-md" type="button">PDF 转 Markdown</button>
             <button class="tab-btn" data-tool="ofd-to-pdf" type="button">OFD 转 PDF</button>
-            <button class="tab-btn" data-tool="batch-rename" type="button">批量重命名预检</button>
+            <button class="tab-btn" data-tool="batch-rename" type="button">批量重命名</button>
           </div>
 
           <div class="card">
             <div id="panel-pdf-to-docx" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="conv-p2w-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .docx，无需装 Office 也能转</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="conv-p2w-input">源 PDF 路径</label>
-                  <input id="conv-p2w-input" class="input" placeholder="C:\Docs\材料.pdf" />
+                  <label for="conv-p2w-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2w-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2w-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="conv-p2w-output">输出 Word (.docx) 路径</label>
-                  <input id="conv-p2w-output" class="input" placeholder="C:\Docs\材料.docx" />
+                  <label for="conv-p2w-output">输出 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="conv-p2w-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-p2w-output" data-ext="docx" data-default="转换结果.docx" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
-                <span class="field-hint">优先高保真转换通道，离线无依赖时自动回退内置引擎</span>
+                <span class="field-hint">内置引擎直接可用；本机装有 Office/LibreOffice 时自动增强复杂排版</span>
                 <button class="btn btn-primary" data-run="pdf-to-docx" type="button">转换为 Word</button>
               </div>
             </div>
 
             <div id="panel-pdf-to-md" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-p2m-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .md</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="conv-p2m-input">源 PDF 路径</label>
-                  <input id="conv-p2m-input" class="input" placeholder="C:\Docs\论文.pdf" />
+                  <label for="conv-p2m-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2m-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2m-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="conv-p2m-output">输出 Markdown (.md) 路径</label>
-                  <input id="conv-p2m-output" class="input" placeholder="C:\Docs\论文.md" />
+                  <label for="conv-p2m-output">输出 Markdown (.md)</label>
+                  <div class="input-group">
+                    <input id="conv-p2m-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-p2m-output" data-ext="md" data-default="导出结果.md" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -377,14 +554,32 @@
             </div>
 
             <div id="panel-ofd-to-pdf" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-ofd-input" data-ext="ofd" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 OFD 电子发票到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .pdf</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 OFD</button>
+              </div>
               <div class="form-row">
                 <div class="field">
-                  <label for="conv-ofd-input">源 OFD 文件路径</label>
-                  <input id="conv-ofd-input" class="input" placeholder="C:\Docs\电子发票.ofd" />
+                  <label for="conv-ofd-input">源 OFD 文件</label>
+                  <div class="input-group">
+                    <input id="conv-ofd-input" class="input" placeholder="选择或拖入 .ofd" />
+                    <button class="btn btn-sm" data-pick="conv-ofd-input" data-ext="ofd" type="button">选择文件</button>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="conv-ofd-output">输出 PDF 路径</label>
-                  <input id="conv-ofd-output" class="input" placeholder="C:\Docs\电子发票.pdf" />
+                  <label for="conv-ofd-output">输出 PDF 位置</label>
+                  <div class="input-group">
+                    <input id="conv-ofd-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-ofd-output" data-ext="pdf" data-default="发票.pdf" type="button">另存为…</button>
+                  </div>
                 </div>
               </div>
               <div class="form-actions">
@@ -394,9 +589,24 @@
             </div>
 
             <div id="panel-batch-rename" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-folder="rename-dir">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">点击选择文件夹，或将文件夹拖入窗口</div>
+                    <div class="dropzone-sub">仅预览映射与冲突，不会擅自改名</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择文件夹</button>
+              </div>
               <div class="field">
-                <label for="rename-dir">目标文件夹路径</label>
-                <input id="rename-dir" class="input" placeholder="C:\Docs\待整理目录" />
+                <label for="rename-dir">目标文件夹</label>
+                <div class="input-group">
+                  <input id="rename-dir" class="input" placeholder="点击右侧选择文件夹" />
+                  <button class="btn btn-sm" data-folder="rename-dir" type="button">选文件夹</button>
+                </div>
               </div>
               <div class="form-row">
                 <div class="field">
@@ -432,7 +642,7 @@
       <div class="update-meta-grid">
         <div class="meta-tile">
           <div class="meta-tile-label">当前已安装版本</div>
-          <div class="meta-tile-val" id="upd-current">v0.2.0</div>
+          <div class="meta-tile-val" id="upd-current">v0.3.0</div>
         </div>
         <div class="meta-tile">
           <div class="meta-tile-label">GitHub 最新版本</div>

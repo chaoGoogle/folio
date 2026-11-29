@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 export interface IpcResponse<T> {
   ok: boolean;
@@ -45,7 +46,7 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.2.0",
+      version: "0.3.0",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/local-doc-toolkit",
@@ -54,7 +55,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.2.0",
+      version: "0.3.0",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/local-doc-toolkit",
@@ -62,12 +63,75 @@ export async function getAppInfo(): Promise<AppInfo> {
   );
 }
 
+export async function pickFiles(
+  title: string,
+  extensions: string[],
+  multiple = false
+): Promise<string[]> {
+  if (!isTauriRuntime()) {
+    const ext = extensions[0] || "pdf";
+    return multiple
+      ? [`D:\\文档\\示例_01.${ext}`, `D:\\文档\\示例_02.${ext}`]
+      : [`D:\\文档\\示例文档.${ext}`];
+  }
+  const res = await invoke<IpcResponse<string[]>>("cmd_pick_files", {
+    req: { title, extensions, multiple },
+  });
+  return res.data ?? [];
+}
+
+export async function pickFolder(title: string): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return "D:\\文档\\输出目录";
+  }
+  const res = await invoke<IpcResponse<string | null>>("cmd_pick_folder", { title });
+  return res.data ?? null;
+}
+
+export async function pickSaveFile(
+  title: string,
+  defaultName: string,
+  extensions: string[]
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return `D:\\文档\\${defaultName}`;
+  }
+  const res = await invoke<IpcResponse<string | null>>("cmd_save_file", {
+    req: { title, default_name: defaultName, extensions },
+  });
+  return res.data ?? null;
+}
+
+export async function subscribeNativeDragDrop(
+  onDrop: (paths: string[]) => void,
+  onHoverChange?: (hovering: boolean) => void
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const webview = getCurrentWebview();
+    await webview.onDragDropEvent((event) => {
+      if (event.payload.type === "over" || event.payload.type === "enter") {
+        onHoverChange?.(true);
+      } else if (event.payload.type === "leave") {
+        onHoverChange?.(false);
+      } else if (event.payload.type === "drop") {
+        onHoverChange?.(false);
+        if (event.payload.paths && event.payload.paths.length > 0) {
+          onDrop(event.payload.paths);
+        }
+      }
+    });
+  } catch {
+    // Fallback gracefully if webview drag-drop listener is unavailable
+  }
+}
+
 export async function detectEngines(): Promise<EngineInfo[]> {
   if (!isTauriRuntime()) {
     return [
-      { engine: "PureRust", available: true, detail: "内置 Rust 引擎（PDF / DOCX 无损高速处理）" },
-      { engine: "Pdfium", available: true, detail: "内置 Pdfium 渲染引擎（高清转图 / 长图）" },
-      { engine: "LibreOffice", available: false, detail: "可选本机 Office / WPS / LibreOffice 排版引擎" },
+      { engine: "WordCom", available: false, detail: "可选增强通道（未安装时自动使用内置引擎）" },
+      { engine: "WpsCom", available: false, detail: "可选增强通道（未安装时自动使用内置引擎）" },
+      { engine: "LibreOffice", available: false, detail: "免费开源可选排版引擎（未安装不影响本地核心功能）" },
     ];
   }
   const res = await invoke<IpcResponse<EngineInfo[]>>("detect_engines");
@@ -79,10 +143,10 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.2.0",
-        latest_version: "0.2.0",
+        current_version: "0.3.0",
+        latest_version: "0.3.0",
         has_update: false,
-        release_name: "v0.2.0 · 现代极简桌面端与拉取更新",
+        release_name: "v0.3.0 · 拖拽/文件选择与零依赖引擎体验升级",
         release_notes: "浏览器预览模式：桌面客户端运行时会直接拉取 GitHub Releases 最新版本并自动匹配当前系统安装包。",
         release_url: "https://github.com/chaoGoogle/local-doc-toolkit/releases",
         published_at: new Date().toISOString(),

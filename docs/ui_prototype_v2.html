@@ -1,0 +1,1430 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>极简文档工具箱 · 本地离线 Word / PDF 工具</title>
+  <style>
+:root {
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-hover: #f1f5f9;
+  --border: #e5eaf2;
+  --border-strong: #d4dce8;
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-border: #bfdbfe;
+  --success: #059669;
+  --success-soft: #ecfdf5;
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 20px 48px rgba(15, 23, 42, 0.14);
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --font-sans: "PingFang SC", "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0b101b;
+  --surface: #121929;
+  --surface-subtle: #172033;
+  --surface-hover: #1d283f;
+  --border: #233049;
+  --border-strong: #324262;
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.35);
+  --success: #34d399;
+  --success-soft: rgba(16, 185, 129, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.55);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 256px 1fr;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* Sidebar */
+.sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 24px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow-y: auto;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px;
+}
+
+.brand-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+  flex-shrink: 0;
+}
+
+.brand-meta {
+  min-width: 0;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.brand-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 0 12px 6px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  text-align: left;
+  width: 100%;
+}
+
+.nav-item:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+
+.nav-item svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.version-pill {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  white-space: nowrap;
+}
+
+.update-badge.has-new {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.sidebar-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Main Workspace */
+.main {
+  overflow-y: auto;
+  padding: 32px 44px 48px;
+}
+
+.main-inner {
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.page-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.page-desc {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  font-family: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-sm {
+  padding: 7px 12px;
+  font-size: 12.5px;
+  border-radius: 9px;
+}
+
+.btn-grow {
+  flex: 1;
+}
+
+/* Cards & Grids */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  box-shadow: var(--shadow-sm);
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.feature-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  text-align: left;
+  box-shadow: var(--shadow-sm);
+}
+
+.feature-card:hover {
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
+}
+
+.feature-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.feature-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.feature-desc {
+  font-size: 13.5px;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.feature-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.tag {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+/* Dropzone */
+.dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  padding: 22px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.dropzone:hover,
+.dropzone.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dropzone-info {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.dropzone-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dropzone-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dropzone-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* Input with browse button */
+.input-group {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.input-group .input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Segmented Tabs */
+.tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+.tab-btn {
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+}
+
+.tab-btn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.tab-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+/* Forms */
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.field-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.input,
+.textarea,
+.select {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 13.5px;
+  font-family: inherit;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input:focus,
+.textarea:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.textarea {
+  min-height: 86px;
+  resize: vertical;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Output Banner */
+.result-box {
+  margin-top: 20px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 13.5px;
+  display: none;
+}
+
+.result-box.show {
+  display: block;
+}
+
+.result-box.ok {
+  background: var(--success-soft);
+  border-color: rgba(5, 150, 105, 0.3);
+  color: var(--text);
+}
+
+.result-box.err {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.3);
+  color: var(--danger);
+}
+
+.result-pre {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Engine List */
+.engine-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.engine-item {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.engine-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13.5px;
+  gap: 8px;
+}
+
+.engine-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Update Panel */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 100;
+}
+
+.modal-backdrop.open {
+  display: flex;
+}
+
+.modal {
+  width: 100%;
+  max-width: 540px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modal-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.update-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.meta-tile {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.meta-tile-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.meta-tile-val {
+  font-size: 16px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.release-notes {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.hidden {
+  display: none !important;
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+  .sidebar {
+    display: none;
+  }
+  .main {
+    padding: 24px 20px;
+  }
+  .grid-2,
+  .form-row,
+  .engine-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+</style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/>
+            <line x1="8" y1="17" x2="13" y2="17"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title">极简文档工具箱</div>
+          <div class="brand-sub">零依赖 · 本地离线</div>
+        </div>
+      </div>
+
+      <nav class="nav-group" aria-label="主导航">
+        <div class="nav-label">工作空间</div>
+        <button class="nav-item active" data-section="home" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>工作台概览</span>
+        </button>
+        <button class="nav-item" data-section="pdf" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>PDF 工具</span>
+        </button>
+        <button class="nav-item" data-section="word" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>Word 工具</span>
+        </button>
+        <button class="nav-item" data-section="convert" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+          <span>转换与批量</span>
+        </button>
+      </nav>
+
+      <!-- Single Deduplicated Update Entry -->
+      <div class="sidebar-footer">
+        <div class="update-card">
+          <div class="update-card-top">
+            <span class="version-pill" id="sidebar-version">v0.3.0</span>
+            <span class="update-badge" id="sidebar-update-badge">已是最新</span>
+          </div>
+          <div class="sidebar-actions">
+            <button class="btn btn-primary btn-sm btn-grow" id="btn-open-update" type="button">拉取更新</button>
+            <button class="btn btn-sm" id="btn-toggle-theme" type="button" title="切换深浅色主题">深色</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Spacious Canvas -->
+    <main class="main">
+      <div class="main-inner">
+        <header class="topbar">
+          <div>
+            <h1 class="page-title" id="page-title">工作台概览</h1>
+            <p class="page-desc" id="page-desc">内置纯 Rust 与 Pdfium 引擎，无需安装 WPS / Office，拖入文件即可处理。</p>
+          </div>
+          <div class="topbar-right">
+            <div class="status-chip">
+              <span class="status-dot"></span>
+              <span id="status-text">内置零依赖引擎就绪</span>
+            </div>
+          </div>
+        </header>
+
+        <!-- SECTION: HOME -->
+        <section id="section-home" class="form-stack">
+          <div class="grid-2">
+            <button class="feature-card" data-jump="pdf" data-tool="pdf-merge" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </div>
+              <div class="feature-title">PDF 合并、拆分与压缩</div>
+              <div class="feature-desc">拖入文件或点击选择即可无损合并、按页码拆分、压缩体积与批量加水印。</div>
+              <div class="feature-tags">
+                <span class="tag">零外部依赖</span>
+                <span class="tag">无页数上限</span>
+              </div>
+            </button>
+
+            <button class="feature-card" data-jump="word" data-tool="docx-replace" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              </div>
+              <div class="feature-title">Word 批量替换、脱敏与瘦身</div>
+              <div class="feature-desc">不依赖 Office 即可完成跨 Run 无损替换、清除修订/作者元数据、图片瘦身与损坏修复。</div>
+              <div class="feature-tags">
+                <span class="tag">格式无损</span>
+                <span class="tag">无需装 Office</span>
+              </div>
+            </button>
+
+            <button class="feature-card" data-jump="convert" data-tool="pdf-to-docx" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/></svg>
+              </div>
+              <div class="feature-title">文档格式互转</div>
+              <div class="feature-desc">PDF 转 Word / Markdown、OFD 电子发票转 PDF，内置引擎开箱即用。</div>
+              <div class="feature-tags">
+                <span class="tag">内置引擎兜底</span>
+                <span class="tag">OFD 原生解析</span>
+              </div>
+            </button>
+
+            <button class="feature-card" data-jump="convert" data-tool="batch-rename" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+              </div>
+              <div class="feature-title">批量文件夹重命名</div>
+              <div class="feature-desc">选择或拖入文件夹即可预览编号重命名映射，自动检测重名冲突。</div>
+              <div class="feature-tags">
+                <span class="tag">一键选文件夹</span>
+                <span class="tag">冲突预检</span>
+              </div>
+            </button>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;gap:12px;">
+              <div>
+                <div style="font-size:15px;font-weight:700;">内置核心引擎（开箱即用，无需装 WPS / Office）</div>
+                <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">若本机装有 Word / WPS / LibreOffice，仅在复杂排版互转时作为可选加速通道，不装也可正常使用全部功能</div>
+              </div>
+              <button class="btn btn-sm" id="btn-refresh-engines" type="button">重新探测</button>
+            </div>
+            <div class="engine-list" id="engine-list"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: PDF TOOLS -->
+        <section id="section-pdf" class="form-stack hidden">
+          <div class="tabs" data-tab-group="pdf">
+            <button class="tab-btn active" data-tool="pdf-merge" type="button">合并 PDF</button>
+            <button class="tab-btn" data-tool="pdf-split" type="button">拆分 PDF</button>
+            <button class="tab-btn" data-tool="pdf-compress" type="button">压缩体积</button>
+            <button class="tab-btn" data-tool="pdf-watermark" type="button">添加水印</button>
+          </div>
+
+          <div class="card">
+            <div id="panel-pdf-merge" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="pdf-merge-inputs" data-ext="pdf" data-multi="true">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽多个 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动按顺序加入列表并生成默认输出路径</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择多个 PDF</button>
+              </div>
+              <div class="field">
+                <label for="pdf-merge-inputs">已选待合并 PDF 列表</label>
+                <textarea id="pdf-merge-inputs" class="textarea" placeholder="点击上方「选择多个 PDF」或直接将 PDF 文件拖入窗口…"></textarea>
+              </div>
+              <div class="field">
+                <label for="pdf-merge-output">输出 PDF 位置</label>
+                <div class="input-group">
+                  <input id="pdf-merge-output" class="input" placeholder="选定源文件后自动填充，也可点击右侧另存为" />
+                  <button class="btn btn-sm" data-save="pdf-merge-output" data-ext="pdf" data-default="合并输出.pdf" type="button">另存为…</button>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">保留原始矢量文字与书签结构，不修改源文件</span>
+                <button class="btn btn-primary" data-run="pdf-merge" type="button">开始合并</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-split" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-split-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽源 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动填充同级输出目录</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-split-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-split-input" class="input" placeholder="点击选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-split-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-split-ranges">拆分页码范围</label>
+                  <input id="pdf-split-ranges" class="input" value="1-3, 4-6" placeholder="例如 1-3, 5, 8-10" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-split-outdir">输出文件夹</label>
+                  <div class="input-group">
+                    <input id="pdf-split-outdir" class="input" placeholder="点击右侧选择文件夹" />
+                    <button class="btn btn-sm" data-folder="pdf-split-outdir" type="button">选文件夹</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-split-prefix">输出文件前缀</label>
+                  <input id="pdf-split-prefix" class="input" value="part" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">支持任意不连续页码段一次导出</span>
+                <button class="btn btn-primary" data-run="pdf-split" type="button">开始拆分</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-compress" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-compress-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽需要压缩的 PDF 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_压缩版.pdf」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-compress-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-compress-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-compress-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-compress-output">压缩后保存位置</label>
+                  <div class="input-group">
+                    <input id="pdf-compress-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="pdf-compress-output" data-ext="pdf" data-default="压缩版.pdf" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">流重压缩与冗余对象清理，自动返回压缩前后体积对比</span>
+                <button class="btn btn-primary" data-run="pdf-compress" type="button">执行压缩</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-watermark" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-wm-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成「_水印.pdf」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-wm-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-wm-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-wm-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-wm-output">输出保存位置</label>
+                  <div class="input-group">
+                    <input id="pdf-wm-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="pdf-wm-output" data-ext="pdf" data-default="水印版.pdf" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-wm-text">水印文字</label>
+                  <input id="pdf-wm-text" class="input" value="仅供内部审阅" />
+                </div>
+                <div class="field">
+                  <label for="pdf-wm-opacity">透明度 (0.05 - 0.9)</label>
+                  <input id="pdf-wm-opacity" class="input" type="number" step="0.05" min="0.05" max="0.9" value="0.25" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">平铺倾斜防篡改水印，纯本地离线处理</span>
+                <button class="btn btn-primary" data-run="pdf-watermark" type="button">添加水印</button>
+              </div>
+            </div>
+
+            <div class="result-box" id="result-pdf"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: WORD TOOLS -->
+        <section id="section-word" class="form-stack hidden">
+          <div class="tabs" data-tab-group="word">
+            <button class="tab-btn active" data-tool="docx-replace" type="button">批量无损替换</button>
+            <button class="tab-btn" data-tool="docx-clean" type="button">脱敏清理</button>
+            <button class="tab-btn" data-tool="docx-slim" type="button">文档瘦身</button>
+            <button class="tab-btn" data-tool="docx-repair" type="button">损坏修复</button>
+          </div>
+
+          <div class="card">
+            <div id="panel-docx-replace" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="docx-rep-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 Word (.docx) 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动填充替换后的输出路径</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-rep-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-rep-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-rep-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-rep-output">输出保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-rep-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-rep-output" data-ext="docx" data-default="替换后.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-rep-find">查找文本</label>
+                  <input id="docx-rep-find" class="input" placeholder="例如：甲方名称" />
+                </div>
+                <div class="field">
+                  <label for="docx-rep-replace">替换为</label>
+                  <input id="docx-rep-replace" class="input" placeholder="例如：示例科技有限公司" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">支持跨 XML Run 自动拼接匹配，不破坏原有字体与样式</span>
+                <button class="btn btn-primary" data-run="docx-replace" type="button">执行替换</button>
+              </div>
+            </div>
+
+            <div id="panel-docx-clean" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-clean-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 Word (.docx) 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成「_已脱敏.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-clean-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-clean-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-clean-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-clean-output">脱敏保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-clean-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-clean-output" data-ext="docx" data-default="已脱敏.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">一键清除作者、公司、修改历史与隐藏批注，对外发件防泄密</span>
+                <button class="btn btn-primary" data-run="docx-clean" type="button">立即脱敏</button>
+              </div>
+            </div>
+
+            <div id="panel-docx-slim" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-slim-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽含大图的 Word (.docx) 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_瘦身.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-slim-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-slim-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-slim-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-slim-output">瘦身保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-slim-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-slim-output" data-ext="docx" data-default="瘦身版.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">自动重压缩文档内高分辨率图片，显著减小文件体积</span>
+                <button class="btn btn-primary" data-run="docx-slim" type="button">开始瘦身</button>
+              </div>
+            </div>
+
+            <div id="panel-docx-repair" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-repair-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽损坏的 Word (.docx) 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_已修复.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-repair-input">损坏的 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-repair-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-repair-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-repair-output">修复保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-repair-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-repair-output" data-ext="docx" data-default="已修复.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">重建截断 ZIP 结构与畸形 XML 标签，抢救正文内容</span>
+                <button class="btn btn-primary" data-run="docx-repair" type="button">尝试修复</button>
+              </div>
+            </div>
+
+            <div class="result-box" id="result-word"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: CONVERT & BATCH -->
+        <section id="section-convert" class="form-stack hidden">
+          <div class="tabs" data-tab-group="convert">
+            <button class="tab-btn active" data-tool="pdf-to-docx" type="button">PDF 转 Word</button>
+            <button class="tab-btn" data-tool="pdf-to-md" type="button">PDF 转 Markdown</button>
+            <button class="tab-btn" data-tool="ofd-to-pdf" type="button">OFD 转 PDF</button>
+            <button class="tab-btn" data-tool="batch-rename" type="button">批量重命名</button>
+          </div>
+
+          <div class="card">
+            <div id="panel-pdf-to-docx" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="conv-p2w-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .docx，无需装 Office 也能转</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-p2w-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2w-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2w-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-p2w-output">输出 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="conv-p2w-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-p2w-output" data-ext="docx" data-default="转换结果.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">内置引擎直接可用；本机装有 Office/LibreOffice 时自动增强复杂排版</span>
+                <button class="btn btn-primary" data-run="pdf-to-docx" type="button">转换为 Word</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-to-md" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-p2m-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .md</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-p2m-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2m-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2m-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-p2m-output">输出 Markdown (.md)</label>
+                  <div class="input-group">
+                    <input id="conv-p2m-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-p2m-output" data-ext="md" data-default="导出结果.md" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">按章节与页码结构化提取纯文本 Markdown</span>
+                <button class="btn btn-primary" data-run="pdf-to-md" type="button">导出 Markdown</button>
+              </div>
+            </div>
+
+            <div id="panel-ofd-to-pdf" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-ofd-input" data-ext="ofd" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 OFD 电子发票到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .pdf</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 OFD</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-ofd-input">源 OFD 文件</label>
+                  <div class="input-group">
+                    <input id="conv-ofd-input" class="input" placeholder="选择或拖入 .ofd" />
+                    <button class="btn btn-sm" data-pick="conv-ofd-input" data-ext="ofd" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-ofd-output">输出 PDF 位置</label>
+                  <div class="input-group">
+                    <input id="conv-ofd-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-ofd-output" data-ext="pdf" data-default="发票.pdf" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">纯 Rust 本地解析国标 OFD 归档并转换标准 PDF</span>
+                <button class="btn btn-primary" data-run="ofd-to-pdf" type="button">转换为 PDF</button>
+              </div>
+            </div>
+
+            <div id="panel-batch-rename" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-folder="rename-dir">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">点击选择文件夹，或将文件夹拖入窗口</div>
+                    <div class="dropzone-sub">仅预览映射与冲突，不会擅自改名</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择文件夹</button>
+              </div>
+              <div class="field">
+                <label for="rename-dir">目标文件夹</label>
+                <div class="input-group">
+                  <input id="rename-dir" class="input" placeholder="点击右侧选择文件夹" />
+                  <button class="btn btn-sm" data-folder="rename-dir" type="button">选文件夹</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="rename-prefix">统一前缀</label>
+                  <input id="rename-prefix" class="input" value="doc_" />
+                </div>
+                <div class="field">
+                  <label for="rename-start">起始编号</label>
+                  <input id="rename-start" class="input" type="number" value="1" min="0" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">先预览重命名映射并自动检测重名冲突，确认后再执行</span>
+                <button class="btn btn-primary" data-run="batch-rename" type="button">预览重命名计划</button>
+              </div>
+            </div>
+
+            <div class="result-box" id="result-convert"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Pull-Update Modal -->
+  <div class="modal-backdrop" id="update-modal" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-title" id="update-modal-title">版本更新中心（拉取更新）</div>
+        <button class="btn btn-sm" id="btn-close-update" type="button">关闭</button>
+      </div>
+
+      <div class="update-meta-grid">
+        <div class="meta-tile">
+          <div class="meta-tile-label">当前已安装版本</div>
+          <div class="meta-tile-val" id="upd-current">v0.3.0</div>
+        </div>
+        <div class="meta-tile">
+          <div class="meta-tile-label">GitHub 最新版本</div>
+          <div class="meta-tile-val" id="upd-latest">尚未检查</div>
+        </div>
+      </div>
+
+      <div class="release-notes" id="upd-notes">点击下方「检查最新 Release」从 GitHub 仓库拉取版本清单与本机对应的安装包。</div>
+
+      <div class="result-box" id="upd-status"></div>
+
+      <div style="display:flex;gap:10px;justify-content:flex-end;">
+        <button class="btn" id="btn-check-update-now" type="button">检查最新 Release</button>
+        <button class="btn btn-primary hidden" id="btn-pull-update-now" type="button">立即拉取并启动安装</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+function c(e,t,i,n){if(i==="a"&&!n)throw TypeError("Private accessor was defined without a getter");if(typeof t==="function"?e!==t||!n:!t.has(e))throw TypeError("Cannot read private member from an object whose class did not declare it");return i==="m"?n:i==="a"?n.call(e):n?n.value:t.get(e)}function D(e,t,i,n,a){if(n==="m")throw TypeError("Private method is not writable");if(n==="a"&&!a)throw TypeError("Private accessor was defined without a setter");if(typeof t==="function"?e!==t||!a:!t.has(e))throw TypeError("Cannot write private member to an object whose class did not declare it");return n==="a"?a.call(e,i):a?a.value=i:t.set(e,i),i}var M,L,_,I,z,q,P,f="__TAURI_TO_IPC_KEY__";function V(e,t=!1){return window.__TAURI_INTERNALS__.transformCallback(e,t)}class De{constructor(e){M.add(this),L.set(this,void 0),_.set(this,0),I.set(this,[]),z.set(this,void 0),D(this,L,e||(()=>{}),"f"),this.id=V((t)=>{let i=t.index;if("end"in t){if(i==c(this,_,"f"))this.cleanupCallback();else D(this,z,i,"f");return}let n=t.message;if(i==c(this,_,"f")){c(this,M,"m",q).call(this,n),D(this,_,c(this,_,"f")+1,"f");while(c(this,_,"f")in c(this,I,"f")){let a=c(this,I,"f")[c(this,_,"f")];c(this,M,"m",q).call(this,a),delete c(this,I,"f")[c(this,_,"f")],D(this,_,c(this,_,"f")+1,"f")}if(c(this,_,"f")===c(this,z,"f"))this.cleanupCallback()}else c(this,I,"f")[i]=n})}cleanupCallback(){window.__TAURI_INTERNALS__.unregisterCallback(this.id)}set onmessage(e){D(this,L,e,"f")}get onmessage(){return c(this,L,"f")}[(L=new WeakMap,_=new WeakMap,I=new WeakMap,z=new WeakMap,M=new WeakSet,q=function(t){try{c(this,L,"f").call(this,t)}catch(i){queueMicrotask(()=>{throw i})}},f)](){return`__CHANNEL__:${this.id}`}toJSON(){return this[f]()}}async function s(e,t={},i){return window.__TAURI_INTERNALS__.invoke(e,t,i)}class j{get rid(){return c(this,P,"f")}constructor(e){P.set(this,void 0),D(this,P,e,"f")}async close(){return s("plugin:resources|close",{rid:this.rid})}async[(P=new WeakMap,Symbol.asyncDispose)](){await this.close()}}function E(e){return e<0?-Math.round(-e):Math.round(e)}class C{constructor(...e){if(this.type="Logical",e.length===1)if("Logical"in e[0])this.width=e[0].Logical.width,this.height=e[0].Logical.height;else this.width=e[0].width,this.height=e[0].height;else this.width=e[0],this.height=e[1]}toPhysical(e){return new m(this.width*e,this.height*e)}round(){return new C(E(this.width),E(this.height))}[f](){return{width:this.width,height:this.height}}toJSON(){return this[f]()}}class m{constructor(...e){if(this.type="Physical",e.length===1)if("Physical"in e[0])this.width=e[0].Physical.width,this.height=e[0].Physical.height;else this.width=e[0].width,this.height=e[0].height;else this.width=e[0],this.height=e[1]}toLogical(e){return new C(this.width/e,this.height/e)}round(){return new m(E(this.width),E(this.height))}[f](){return{width:this.width,height:this.height}}toJSON(){return this[f]()}}class y{constructor(e){this.size=e}toLogical(e){return this.size instanceof C?this.size:this.size.toLogical(e)}toPhysical(e){return this.size instanceof m?this.size:this.size.toPhysical(e)}[f](){return{[`${this.size.type}`]:{width:this.size.width,height:this.size.height}}}toJSON(){return this[f]()}}class R{constructor(...e){if(this.type="Logical",e.length===1)if("Logical"in e[0])this.x=e[0].Logical.x,this.y=e[0].Logical.y;else this.x=e[0].x,this.y=e[0].y;else this.x=e[0],this.y=e[1]}toPhysical(e){return new w(this.x*e,this.y*e)}round(){return new R(E(this.x),E(this.y))}[f](){return{x:this.x,y:this.y}}toJSON(){return this[f]()}}class w{constructor(...e){if(this.type="Physical",e.length===1)if("Physical"in e[0])this.x=e[0].Physical.x,this.y=e[0].Physical.y;else this.x=e[0].x,this.y=e[0].y;else this.x=e[0],this.y=e[1]}toLogical(e){return new R(this.x/e,this.y/e)}round(){return new w(E(this.x),E(this.y))}[f](){return{x:this.x,y:this.y}}toJSON(){return this[f]()}}class x{constructor(e){this.position=e}toLogical(e){return this.position instanceof R?this.position:this.position.toLogical(e)}toPhysical(e){return this.position instanceof w?this.position:this.position.toPhysical(e)}[f](){return{[`${this.position.type}`]:{x:this.position.x,y:this.position.y}}}toJSON(){return this[f]()}}var d;(function(e){e.WINDOW_RESIZED="tauri://resize",e.WINDOW_MOVED="tauri://move",e.WINDOW_CLOSE_REQUESTED="tauri://close-requested",e.WINDOW_DESTROYED="tauri://destroyed",e.WINDOW_FOCUS="tauri://focus",e.WINDOW_BLUR="tauri://blur",e.WINDOW_SCALE_FACTOR_CHANGED="tauri://scale-change",e.WINDOW_THEME_CHANGED="tauri://theme-changed",e.WINDOW_CREATED="tauri://window-created",e.WINDOW_SUSPENDED="tauri://suspended",e.WINDOW_RESUMED="tauri://resumed",e.WEBVIEW_CREATED="tauri://webview-created",e.DRAG_ENTER="tauri://drag-enter",e.DRAG_OVER="tauri://drag-over",e.DRAG_DROP="tauri://drag-drop",e.DRAG_LEAVE="tauri://drag-leave"})(d||(d={}));async function se(e,t){window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener(e,t),await s("plugin:event|unlisten",{event:e,eventId:t})}async function A(e,t,i){var n;let a=typeof(i===null||i===void 0?void 0:i.target)==="string"?{kind:"AnyLabel",label:i.target}:(n=i===null||i===void 0?void 0:i.target)!==null&&n!==void 0?n:{kind:"Any"};return s("plugin:event|listen",{event:e,target:a,handler:V(t)}).then((r)=>async()=>se(e,r))}async function F(e,t,i){return A(e,(n)=>{se(e,n.id),t(n)},i)}async function B(e,t){await s("plugin:event|emit",{event:e,payload:t})}async function U(e,t,i){await s("plugin:event|emit_to",{target:typeof e==="string"?{kind:"AnyLabel",label:e}:e,event:t,payload:i})}class W extends j{constructor(e){super(e)}static async new(e,t,i){return s("plugin:image|new",{rgba:e,width:t,height:i}).then((n)=>new W(n))}static async fromBytes(e){return s("plugin:image|from_bytes",{bytes:e}).then((t)=>new W(t))}static async fromPath(e){return s("plugin:image|from_path",{path:e}).then((t)=>new W(t))}async rgba(){return s("plugin:image|rgba",{rid:this.rid}).then((e)=>new Uint8Array(e))}async size(){return s("plugin:image|size",{rid:this.rid})}}function J(e){return e==null?null:typeof e==="string"?e:e instanceof W?e.rid:e}var Y;(function(e){e[e.Critical=1]="Critical",e[e.Informational=2]="Informational"})(Y||(Y={}));class ce{constructor(e){this._preventDefault=!1,this.event=e.event,this.id=e.id}preventDefault(){this._preventDefault=!0}isPreventDefault(){return this._preventDefault}}var re;(function(e){e.None="none",e.Normal="normal",e.Indeterminate="indeterminate",e.Paused="paused",e.Error="error"})(re||(re={}));function K(){return new O(window.__TAURI_INTERNALS__.metadata.currentWindow.label,{skip:!0})}async function Z(){return s("plugin:window|get_all_windows").then((e)=>e.map((t)=>new O(t,{skip:!0})))}var Q=["tauri://created","tauri://error"];class O{constructor(e,t={}){var i;if(this.label=e,this.listeners=Object.create(null),!(t===null||t===void 0?void 0:t.skip))s("plugin:window|create",{options:{...t,parent:typeof t.parent==="string"?t.parent:(i=t.parent)===null||i===void 0?void 0:i.label,label:e}}).then(async()=>this.emit("tauri://created")).catch(async(n)=>this.emit("tauri://error",n))}static async getByLabel(e){var t;return(t=(await Z()).find((i)=>i.label===e))!==null&&t!==void 0?t:null}static getCurrent(){return K()}static async getAll(){return Z()}static async getFocusedWindow(){for(let e of await Z())if(await e.isFocused())return e;return null}async listen(e,t){if(this._handleTauriEvent(e,t))return()=>{let i=this.listeners[e];i.splice(i.indexOf(t),1)};return A(e,t,{target:{kind:"Window",label:this.label}})}async once(e,t){if(this._handleTauriEvent(e,t))return()=>{let i=this.listeners[e];i.splice(i.indexOf(t),1)};return F(e,t,{target:{kind:"Window",label:this.label}})}async emit(e,t){if(Q.includes(e)){for(let i of this.listeners[e]||[])i({event:e,id:-1,payload:t});return}return B(e,t)}async emitTo(e,t,i){if(Q.includes(t)){for(let n of this.listeners[t]||[])n({event:t,id:-1,payload:i});return}return U(e,t,i)}_handleTauriEvent(e,t){if(Q.includes(e)){if(!(e in this.listeners))this.listeners[e]=[t];else this.listeners[e].push(t);return!0}return!1}async scaleFactor(){return s("plugin:window|scale_factor",{label:this.label})}async innerPosition(){return s("plugin:window|inner_position",{label:this.label}).then((e)=>new w(e))}async outerPosition(){return s("plugin:window|outer_position",{label:this.label}).then((e)=>new w(e))}async innerSize(){return s("plugin:window|inner_size",{label:this.label}).then((e)=>new m(e))}async outerSize(){return s("plugin:window|outer_size",{label:this.label}).then((e)=>new m(e))}async isFullscreen(){return s("plugin:window|is_fullscreen",{label:this.label})}async isMinimized(){return s("plugin:window|is_minimized",{label:this.label})}async isMaximized(){return s("plugin:window|is_maximized",{label:this.label})}async isFocused(){return s("plugin:window|is_focused",{label:this.label})}async isDecorated(){return s("plugin:window|is_decorated",{label:this.label})}async isResizable(){return s("plugin:window|is_resizable",{label:this.label})}async isMaximizable(){return s("plugin:window|is_maximizable",{label:this.label})}async isMinimizable(){return s("plugin:window|is_minimizable",{label:this.label})}async isClosable(){return s("plugin:window|is_closable",{label:this.label})}async isVisible(){return s("plugin:window|is_visible",{label:this.label})}async title(){return s("plugin:window|title",{label:this.label})}async theme(){return s("plugin:window|theme",{label:this.label})}async isAlwaysOnTop(){return s("plugin:window|is_always_on_top",{label:this.label})}async activityName(){return s("plugin:window|activity_name",{label:this.label})}async sceneIdentifier(){return s("plugin:window|scene_identifier",{label:this.label})}async center(){return s("plugin:window|center",{label:this.label})}async requestUserAttention(e){let t=null;if(e)if(e===Y.Critical)t={type:"Critical"};else t={type:"Informational"};return s("plugin:window|request_user_attention",{label:this.label,value:t})}async setResizable(e){return s("plugin:window|set_resizable",{label:this.label,value:e})}async setEnabled(e){return s("plugin:window|set_enabled",{label:this.label,value:e})}async isEnabled(){return s("plugin:window|is_enabled",{label:this.label})}async setMaximizable(e){return s("plugin:window|set_maximizable",{label:this.label,value:e})}async setMinimizable(e){return s("plugin:window|set_minimizable",{label:this.label,value:e})}async setClosable(e){return s("plugin:window|set_closable",{label:this.label,value:e})}async setTitle(e){return s("plugin:window|set_title",{label:this.label,value:e})}async maximize(){return s("plugin:window|maximize",{label:this.label})}async unmaximize(){return s("plugin:window|unmaximize",{label:this.label})}async toggleMaximize(){return s("plugin:window|toggle_maximize",{label:this.label})}async minimize(){return s("plugin:window|minimize",{label:this.label})}async unminimize(){return s("plugin:window|unminimize",{label:this.label})}async show(){return s("plugin:window|show",{label:this.label})}async hide(){return s("plugin:window|hide",{label:this.label})}async close(){return s("plugin:window|close",{label:this.label})}async destroy(){return s("plugin:window|destroy",{label:this.label})}async setDecorations(e){return s("plugin:window|set_decorations",{label:this.label,value:e})}async setShadow(e){return s("plugin:window|set_shadow",{label:this.label,value:e})}async setEffects(e){return s("plugin:window|set_effects",{label:this.label,value:e})}async clearEffects(){return s("plugin:window|set_effects",{label:this.label,value:null})}async setAlwaysOnTop(e){return s("plugin:window|set_always_on_top",{label:this.label,value:e})}async setAlwaysOnBottom(e){return s("plugin:window|set_always_on_bottom",{label:this.label,value:e})}async setContentProtected(e){return s("plugin:window|set_content_protected",{label:this.label,value:e})}async setSize(e){return s("plugin:window|set_size",{label:this.label,value:e instanceof y?e:new y(e)})}async setMinSize(e){return s("plugin:window|set_min_size",{label:this.label,value:e instanceof y?e:e?new y(e):null})}async setMaxSize(e){return s("plugin:window|set_max_size",{label:this.label,value:e instanceof y?e:e?new y(e):null})}async setSizeConstraints(e){function t(i){return i?{Logical:i}:null}return s("plugin:window|set_size_constraints",{label:this.label,value:{minWidth:t(e===null||e===void 0?void 0:e.minWidth),minHeight:t(e===null||e===void 0?void 0:e.minHeight),maxWidth:t(e===null||e===void 0?void 0:e.maxWidth),maxHeight:t(e===null||e===void 0?void 0:e.maxHeight)}})}async setPosition(e){return s("plugin:window|set_position",{label:this.label,value:e instanceof x?e:new x(e)})}async setFullscreen(e){return s("plugin:window|set_fullscreen",{label:this.label,value:e})}async setFullscreenOnMonitor(e){return s("plugin:window|set_fullscreen_on_monitor",{label:this.label,value:e})}async setSimpleFullscreen(e){return s("plugin:window|set_simple_fullscreen",{label:this.label,value:e})}async setFocus(){return s("plugin:window|set_focus",{label:this.label})}async setFocusable(e){return s("plugin:window|set_focusable",{label:this.label,value:e})}async setIcon(e){return s("plugin:window|set_icon",{label:this.label,value:J(e)})}async setSkipTaskbar(e){return s("plugin:window|set_skip_taskbar",{label:this.label,value:e})}async setCursorGrab(e){return s("plugin:window|set_cursor_grab",{label:this.label,value:e})}async setCursorVisible(e){return s("plugin:window|set_cursor_visible",{label:this.label,value:e})}async setCursorIcon(e){return s("plugin:window|set_cursor_icon",{label:this.label,value:e})}async setBackgroundColor(e){return s("plugin:window|set_background_color",{label:this.label,value:e})}async setCursorPosition(e){return s("plugin:window|set_cursor_position",{label:this.label,value:e instanceof x?e:new x(e)})}async setIgnoreCursorEvents(e){return s("plugin:window|set_ignore_cursor_events",{label:this.label,value:e})}async startDragging(){return s("plugin:window|start_dragging",{label:this.label})}async startResizeDragging(e){return s("plugin:window|start_resize_dragging",{label:this.label,value:e})}async setBadgeCount(e){return s("plugin:window|set_badge_count",{label:this.label,value:e})}async setBadgeLabel(e){return s("plugin:window|set_badge_label",{label:this.label,value:e})}async setOverlayIcon(e){return s("plugin:window|set_overlay_icon",{label:this.label,value:e?J(e):void 0})}async setProgressBar(e){return s("plugin:window|set_progress_bar",{label:this.label,value:e})}async setVisibleOnAllWorkspaces(e){return s("plugin:window|set_visible_on_all_workspaces",{label:this.label,value:e})}async setTitleBarStyle(e){return s("plugin:window|set_title_bar_style",{label:this.label,value:e})}async setTheme(e){return s("plugin:window|set_theme",{label:this.label,value:e})}async onResized(e){return this.listen(d.WINDOW_RESIZED,(t)=>{t.payload=new m(t.payload),e(t)})}async onMoved(e){return this.listen(d.WINDOW_MOVED,(t)=>{t.payload=new w(t.payload),e(t)})}async onCloseRequested(e){return this.listen(d.WINDOW_CLOSE_REQUESTED,async(t)=>{let i=new ce(t);if(await e(i),!i.isPreventDefault())await this.destroy()})}async onDragDropEvent(e){let t=await this.listen(d.DRAG_ENTER,(r)=>{e({...r,payload:{type:"enter",paths:r.payload.paths,position:new w(r.payload.position)}})}),i=await this.listen(d.DRAG_OVER,(r)=>{e({...r,payload:{type:"over",position:new w(r.payload.position)}})}),n=await this.listen(d.DRAG_DROP,(r)=>{e({...r,payload:{type:"drop",paths:r.payload.paths,position:new w(r.payload.position)}})}),a=await this.listen(d.DRAG_LEAVE,(r)=>{e({...r,payload:{type:"leave"}})});return async()=>{await Promise.all([t(),n(),i(),a()])}}async onFocusChanged(e){let t=await this.listen(d.WINDOW_FOCUS,(n)=>{e({...n,payload:!0})}),i=await this.listen(d.WINDOW_BLUR,(n)=>{e({...n,payload:!1})});return async()=>{await Promise.all([t(),i()])}}async onScaleChanged(e){return this.listen(d.WINDOW_SCALE_FACTOR_CHANGED,(t)=>{t.payload.size=new m(t.payload.size),e(t)})}async onThemeChanged(e){return this.listen(d.WINDOW_THEME_CHANGED,e)}}var ae;(function(e){e.Disabled="disabled",e.Throttle="throttle",e.Suspend="suspend"})(ae||(ae={}));var le;(function(e){e.Default="default",e.FluentOverlay="fluentOverlay"})(le||(le={}));var oe;(function(e){e.AppearanceBased="appearanceBased",e.Light="light",e.Dark="dark",e.MediumLight="mediumLight",e.UltraDark="ultraDark",e.Titlebar="titlebar",e.Selection="selection",e.Menu="menu",e.Popover="popover",e.Sidebar="sidebar",e.HeaderView="headerView",e.Sheet="sheet",e.WindowBackground="windowBackground",e.HudWindow="hudWindow",e.FullScreenUI="fullScreenUI",e.Tooltip="tooltip",e.ContentBackground="contentBackground",e.UnderWindowBackground="underWindowBackground",e.UnderPageBackground="underPageBackground",e.LiquidGlassRegular="liquidGlassRegular",e.LiquidGlassClear="liquidGlassClear",e.Mica="mica",e.Blur="blur",e.Acrylic="acrylic",e.Tabbed="tabbed",e.TabbedDark="tabbedDark",e.TabbedLight="tabbedLight"})(oe||(oe={}));var ue;(function(e){e.FollowsWindowActiveState="followsWindowActiveState",e.Active="active",e.Inactive="inactive"})(ue||(ue={}));function ee(){return new te(K(),window.__TAURI_INTERNALS__.metadata.currentWebview.label,{skip:!0})}async function de(){return s("plugin:webview|get_all_webviews").then((e)=>e.map((t)=>new te(new O(t.windowLabel,{skip:!0}),t.label,{skip:!0})))}var X=["tauri://created","tauri://error"];class te{constructor(e,t,i){if(this.window=e,this.label=t,this.listeners=Object.create(null),!(i===null||i===void 0?void 0:i.skip))s("plugin:webview|create_webview",{windowLabel:e.label,options:{...i,label:t,onNewWindow:typeof(i===null||i===void 0?void 0:i.onNewWindow)==="string"?{action:i.onNewWindow}:i===null||i===void 0?void 0:i.onNewWindow}}).then(async()=>this.emit("tauri://created")).catch(async(n)=>this.emit("tauri://error",n))}static async getByLabel(e){var t;return(t=(await de()).find((i)=>i.label===e))!==null&&t!==void 0?t:null}static getCurrent(){return ee()}static async getAll(){return de()}async listen(e,t){if(this._handleTauriEvent(e,t))return()=>{let i=this.listeners[e];i.splice(i.indexOf(t),1)};return A(e,t,{target:{kind:"Webview",label:this.label}})}async once(e,t){if(this._handleTauriEvent(e,t))return()=>{let i=this.listeners[e];i.splice(i.indexOf(t),1)};return F(e,t,{target:{kind:"Webview",label:this.label}})}async emit(e,t){if(X.includes(e)){for(let i of this.listeners[e]||[])i({event:e,id:-1,payload:t});return}return B(e,t)}async emitTo(e,t,i){if(X.includes(t)){for(let n of this.listeners[t]||[])n({event:t,id:-1,payload:i});return}return U(e,t,i)}_handleTauriEvent(e,t){if(X.includes(e)){if(!(e in this.listeners))this.listeners[e]=[t];else this.listeners[e].push(t);return!0}return!1}async position(){return s("plugin:webview|webview_position",{label:this.label}).then((e)=>new w(e))}async size(){return s("plugin:webview|webview_size",{label:this.label}).then((e)=>new m(e))}async close(){return s("plugin:webview|webview_close",{label:this.label})}async setSize(e){return s("plugin:webview|set_webview_size",{label:this.label,value:e instanceof y?e:new y(e)})}async setPosition(e){return s("plugin:webview|set_webview_position",{label:this.label,value:e instanceof x?e:new x(e)})}async setFocus(){return s("plugin:webview|set_webview_focus",{label:this.label})}async setAutoResize(e){return s("plugin:webview|set_webview_auto_resize",{label:this.label,value:e})}async hide(){return s("plugin:webview|webview_hide",{label:this.label})}async show(){return s("plugin:webview|webview_show",{label:this.label})}async setZoom(e){return s("plugin:webview|set_webview_zoom",{label:this.label,value:e})}async reparent(e){return s("plugin:webview|reparent",{label:this.label,window:typeof e==="string"?e:e.label})}async clearAllBrowsingData(){return s("plugin:webview|clear_all_browsing_data")}async setBackgroundColor(e){return s("plugin:webview|set_webview_background_color",{label:this.label,value:e})}async onDragDropEvent(e){let t=await this.listen(d.DRAG_ENTER,(r)=>{e({...r,payload:{type:"enter",paths:r.payload.paths,position:new w(r.payload.position)}})}),i=await this.listen(d.DRAG_OVER,(r)=>{e({...r,payload:{type:"over",position:new w(r.payload.position)}})}),n=await this.listen(d.DRAG_DROP,(r)=>{e({...r,payload:{type:"drop",paths:r.payload.paths,position:new w(r.payload.position)}})}),a=await this.listen(d.DRAG_LEAVE,(r)=>{e({...r,payload:{type:"leave"}})});return async()=>{await Promise.all([t(),n(),i(),a()])}}}function v(){return typeof window<"u"&&"__TAURI_INTERNALS__"in window}async function pe(){if(!v())return{version:"0.3.0",os:"browser-preview",arch:"x86_64",repo:"chaoGoogle/local-doc-toolkit"};return(await s("cmd_get_app_info")).data??{version:"0.3.0",os:"unknown",arch:"unknown",repo:"chaoGoogle/local-doc-toolkit"}}async function he(e,t,i=!1){if(!v()){let a=t[0]||"pdf";return i?[`D:\\文档\\示例_01.${a}`,`D:\\文档\\示例_02.${a}`]:[`D:\\文档\\示例文档.${a}`]}return(await s("cmd_pick_files",{req:{title:e,extensions:t,multiple:i}})).data??[]}async function we(e){if(!v())return"D:\\文档\\输出目录";return(await s("cmd_pick_folder",{title:e})).data??null}async function fe(e,t,i){if(!v())return`D:\\文档\\${t}`;return(await s("cmd_save_file",{req:{title:e,default_name:t,extensions:i}})).data??null}async function be(e,t){if(!v())return;try{await ee().onDragDropEvent((n)=>{if(n.payload.type==="over"||n.payload.type==="enter")t?.(!0);else if(n.payload.type==="leave")t?.(!1);else if(n.payload.type==="drop"){if(t?.(!1),n.payload.paths&&n.payload.paths.length>0)e(n.payload.paths)}})}catch{}}async function ge(){if(!v())return[{engine:"WordCom",available:!1,detail:"可选增强通道（未安装时自动使用内置引擎）"},{engine:"WpsCom",available:!1,detail:"可选增强通道（未安装时自动使用内置引擎）"},{engine:"LibreOffice",available:!1,detail:"免费开源可选排版引擎（未安装不影响本地核心功能）"}];return(await s("detect_engines")).data??[]}async function _e(){if(!v())return{ok:!0,data:{current_version:"0.3.0",latest_version:"0.3.0",has_update:!1,release_name:"v0.3.0 · 拖拽/文件选择与零依赖引擎体验升级",release_notes:"浏览器预览模式：桌面客户端运行时会直接拉取 GitHub Releases 最新版本并自动匹配当前系统安装包。",release_url:"https://github.com/chaoGoogle/local-doc-toolkit/releases",published_at:new Date().toISOString(),asset_name:null,asset_download_url:null,asset_size_bytes:null},error:null};return s("cmd_check_for_updates")}async function me(e,t,i=!0){if(!v())return{ok:!1,data:null,error:"请在桌面客户端中使用一键拉取并安装更新。"};return s("cmd_pull_update",{req:{download_url:e,file_name:t,launch_after_download:i}})}async function b(e,t){if(!v())return{ok:!0,data:{preview:!0,command:e,request:t},error:null};return s(e,{req:t})}var ye={home:{title:"工作台概览",desc:"内置纯 Rust 与 Pdfium 引擎，无需安装 WPS / Office，拖入文件即可处理。"},pdf:{title:"PDF 工具",desc:"拖入或选择 PDF 文件即可合并、拆分、压缩与加水印，全程本地离线。"},word:{title:"Word 工具",desc:"无需 Office 即可批量无损替换、对外脱敏清理、图片瘦身与损坏修复。"},convert:{title:"转换与批量",desc:"PDF / Word / Markdown / OFD 互转与文件夹批量重命名预检。"}},ke="home",ie="pdf-merge",S=null;function u(e){let t=document.getElementById(e);if(!t)throw Error(`Missing element #${e}`);return t}function p(e,t){let i=document.getElementById(e);if(i)i.value=t}function l(e){return(document.getElementById(e)?.value??"").trim()}function k(e,t,i){let n=e.includes("\\")?"\\":"/",a=Math.max(e.lastIndexOf("\\"),e.lastIndexOf("/")),r=a>=0?e.slice(0,a):".",h=a>=0?e.slice(a+1):e,g=h.lastIndexOf("."),G=g>0?h.slice(0,g):h,N=i??(g>0?h.slice(g+1):"out");return`${r}${n}${G}${t}.${N}`}function ve(e){let t=Math.max(e.lastIndexOf("\\"),e.lastIndexOf("/"));return t>0?e.slice(0,t):"."}function H(e,t){if(!t)return;({"pdf-merge-inputs":()=>{if(!l("pdf-merge-output")){let n=t.includes("\\")?"\\":"/";p("pdf-merge-output",`${ve(t)}${n}合并输出.pdf`)}},"pdf-split-input":()=>p("pdf-split-outdir",ve(t)),"pdf-compress-input":()=>p("pdf-compress-output",k(t,"_压缩版","pdf")),"pdf-wm-input":()=>p("pdf-wm-output",k(t,"_水印","pdf")),"docx-rep-input":()=>p("docx-rep-output",k(t,"_替换后","docx")),"docx-clean-input":()=>p("docx-clean-output",k(t,"_已脱敏","docx")),"docx-slim-input":()=>p("docx-slim-output",k(t,"_瘦身版","docx")),"docx-repair-input":()=>p("docx-repair-output",k(t,"_已修复","docx")),"conv-p2w-input":()=>p("conv-p2w-output",k(t,"","docx")),"conv-p2m-input":()=>p("conv-p2m-output",k(t,"","md")),"conv-ofd-input":()=>p("conv-ofd-output",k(t,"","pdf"))})[e]?.()}function o(e,t,i,n){let a=u(e);a.className=`result-box show ${t?"ok":"err"}`,a.innerHTML="";let r=document.createElement("div");if(r.style.fontWeight="600",r.textContent=i,a.appendChild(r),n!==void 0&&n!==null){let h=document.createElement("pre");h.className="result-pre",h.textContent=typeof n==="string"?n:JSON.stringify(n,null,2),a.appendChild(h)}}function T(e,t){ke=e,document.querySelectorAll(".nav-item").forEach((n)=>{n.classList.toggle("active",n.dataset.section===e)}),["home","pdf","word","convert"].forEach((n)=>{u(`section-${n}`).classList.toggle("hidden",n!==e)});let i=ye[e]??ye.home;if(u("page-title").textContent=i.title,u("page-desc").textContent=i.desc,t)Ee(e,t);else if(e!=="home"){let n=u(`section-${e}`).querySelector(".tab-btn.active");if(n?.dataset.tool)ie=n.dataset.tool}}function Ee(e,t){ie=t;let i=u(`section-${e}`);i.querySelectorAll(".tab-btn").forEach((n)=>{n.classList.toggle("active",n.dataset.tool===t)}),i.querySelectorAll(".tool-panel").forEach((n)=>{n.classList.toggle("hidden",n.id!==`panel-${t}`)})}function Le(e){if(e.length===0)return;if(ke==="home"){let n=e[0].toLowerCase();if(n.endsWith(".docx"))T("word","docx-replace");else if(n.endsWith(".ofd"))T("convert","ofd-to-pdf");else if(n.endsWith(".pdf"))T("pdf",e.length>1?"pdf-merge":"pdf-compress");else T("convert","batch-rename")}let i={"pdf-merge":{id:"pdf-merge-inputs",multi:!0},"pdf-split":{id:"pdf-split-input"},"pdf-compress":{id:"pdf-compress-input"},"pdf-watermark":{id:"pdf-wm-input"},"docx-replace":{id:"docx-rep-input"},"docx-clean":{id:"docx-clean-input"},"docx-slim":{id:"docx-slim-input"},"docx-repair":{id:"docx-repair-input"},"pdf-to-docx":{id:"conv-p2w-input"},"pdf-to-md":{id:"conv-p2m-input"},"ofd-to-pdf":{id:"conv-ofd-input"},"batch-rename":{id:"rename-dir"}}[ie];if(!i)return;if(i.multi){let n=l(i.id).split(/\r?\n/).filter(Boolean),a=Array.from(new Set([...n,...e]));p(i.id,a.join(`
+`)),H(i.id,a[0])}else p(i.id,e[0]),H(i.id,e[0])}async function xe(){let t=(await ge()).filter((a)=>a.available).map((a)=>a.engine);u("status-text").textContent=t.length>0?`内置核心引擎就绪 · 增强通道：${t.join(" / ")}`:"内置零依赖引擎就绪（无需 WPS / Office）";let i=u("engine-list");i.innerHTML="";let n=[{name:"内置 Rust 核心引擎",badge:"已内置 · 就绪",active:!0,detail:"PDF 合并/拆分/压缩/水印、Word 替换/脱敏/瘦身/修复、OFD 转 PDF 零依赖运行。"},{name:"内置 Pdfium 渲染引擎",badge:"已内置 · 就绪",active:!0,detail:"随安装包内置动态库，离线支持高清 PDF 转图与长图拼接。"},{name:"可选外部排版引擎",badge:t.length>0?`可用：${t.join("/")}`:"按需可选",active:t.length>0,detail:t.length>0?"复杂 Word/PDF 互转将自动优先调用本机已安装的 Office / WPS / LibreOffice。":"未安装 WPS/Office 也不影响使用；若需极致复杂排版互转，可按需安装免费开源 LibreOffice。"}];for(let a of n){let r=document.createElement("div");r.className="engine-item",r.innerHTML=`
+      <div class="engine-item-head">
+        <span>${a.name}</span>
+        <span class="update-badge" style="${a.active?"":"background:var(--surface-hover);color:var(--text-muted);"}">${a.badge}</span>
+      </div>
+      <div class="engine-detail">${a.detail}</div>
+    `,i.appendChild(r)}}async function ne(e=!1){let t=u("btn-check-update-now"),i=u("btn-pull-update-now"),n=u("sidebar-update-badge");t.disabled=!0,t.textContent="正在拉取版本清单…",i.classList.add("hidden");try{let a=await _e();if(!a.ok||!a.data){if(!e)o("upd-status",!1,a.error??"检查更新失败");n.textContent="离线",n.classList.remove("has-new");return}let r=a.data;if(S=r,u("upd-current").textContent=`v${r.current_version}`,u("upd-latest").textContent=`v${r.latest_version}`,u("upd-notes").textContent=r.release_notes||r.release_name||"无更新说明",r.has_update){n.textContent=`新版 v${r.latest_version}`,n.classList.add("has-new");let h=r.asset_size_bytes?`（${(r.asset_size_bytes/1048576).toFixed(2)} MB）`:"";if(r.asset_download_url&&r.asset_name)i.classList.remove("hidden"),i.textContent=`立即拉取 ${r.asset_name}${h}`;if(!e)o("upd-status",!0,`检测到新版本 v${r.latest_version}，点击右下角即可拉取并启动安装。`)}else if(n.textContent="已是最新",n.classList.remove("has-new"),!e)o("upd-status",!0,`当前 v${r.current_version} 已是最新正式版本。`)}finally{t.disabled=!1,t.textContent="检查最新 Release"}}async function Ie(){if(!S?.asset_download_url||!S?.asset_name)return;let e=u("btn-pull-update-now");e.disabled=!0,e.textContent="正在从 GitHub 拉取安装包…";try{let t=await me(S.asset_download_url,S.asset_name,!0);if(t.ok&&t.data){let i=(t.data.bytes_written/1048576).toFixed(2);o("upd-status",!0,t.data.launched?`安装包已拉取完成（${i} MB）并已自动启动安装程序：`:`安装包已拉取完成（${i} MB），请打开以下路径安装：`,t.data.saved_path)}else o("upd-status",!1,t.error??"拉取更新失败")}finally{e.disabled=!1,e.textContent="重新拉取并启动安装"}}async function Te(e){if(e==="pdf-merge"){let t=l("pdf-merge-inputs").split(/\r?\n/).map((a)=>a.trim()).filter(Boolean),i=l("pdf-merge-output");if(t.length<2||!i)return o("result-pdf",!1,"请选择至少 2 个 PDF 文件并确认输出路径。");let n=await b("cmd_merge_pdfs",{inputs:t,output:i});return o("result-pdf",n.ok,n.ok?`合并完成，共 ${n.data??0} 页`:n.error??"执行失败",n.data)}if(e==="pdf-split"){let t=l("pdf-split-input"),i=l("pdf-split-ranges"),n=l("pdf-split-outdir"),a=l("pdf-split-prefix")||"part";if(!t||!i||!n)return o("result-pdf",!1,"请选择源 PDF、页码范围与输出文件夹。");let r=await b("cmd_split_pdf_ranges",{input:t,ranges:i,out_dir:n,prefix:a});return o("result-pdf",r.ok,r.ok?"拆分完成":r.error??"执行失败",r.data)}if(e==="pdf-compress"){let t=l("pdf-compress-input"),i=l("pdf-compress-output");if(!t||!i)return o("result-pdf",!1,"请选择源 PDF 文件。");let n=await b("cmd_compress_pdf",{input:t,output:i});return o("result-pdf",n.ok,n.ok?"压缩完成":n.error??"执行失败",n.data)}if(e==="pdf-watermark"){let t=l("pdf-wm-input"),i=l("pdf-wm-output"),n=l("pdf-wm-text"),a=Number(l("pdf-wm-opacity")||"0.25");if(!t||!i||!n)return o("result-pdf",!1,"请选择源 PDF 并填写水印文字。");let r=await b("cmd_add_watermark",{input:t,output:i,text:n,opacity:a});return o("result-pdf",r.ok,r.ok?"水印添加完成":r.error??"执行失败",r.data)}if(e==="docx-replace"){let t=l("docx-rep-input"),i=l("docx-rep-output"),n=l("docx-rep-find"),a=l("docx-rep-replace");if(!t||!i||!n)return o("result-word",!1,"请选择源 Word 文档并填写查找文本。");let r=await b("cmd_replace_docx",{input:t,output:i,find:n,replace:a,use_regex:!1});return o("result-word",r.ok,r.ok?"无损替换完成":r.error??"执行失败",r.data)}if(e==="docx-clean"){let t=l("docx-clean-input"),i=l("docx-clean-output");if(!t||!i)return o("result-word",!1,"请选择源 Word 文档。");let n=await b("cmd_clean_docx",{input:t,output:i});return o("result-word",n.ok,n.ok?"脱敏清理完成":n.error??"执行失败",n.data)}if(e==="docx-slim"){let t=l("docx-slim-input"),i=l("docx-slim-output");if(!t||!i)return o("result-word",!1,"请选择源 Word 文档。");let n=await b("cmd_slim_docx",{input:t,output:i});return o("result-word",n.ok,n.ok?"文档瘦身完成":n.error??"执行失败",n.data)}if(e==="docx-repair"){let t=l("docx-repair-input"),i=l("docx-repair-output");if(!t||!i)return o("result-word",!1,"请选择损坏的 Word 文档。");let n=await b("cmd_repair_docx",{input:t,output:i});return o("result-word",n.ok,n.ok?"文档修复完成":n.error??"执行失败",n.data)}if(e==="pdf-to-docx"){let t=l("conv-p2w-input"),i=l("conv-p2w-output");if(!t||!i)return o("result-convert",!1,"请选择源 PDF 文件。");let n=await b("cmd_pdf_to_docx",{input:t,output:i});return o("result-convert",n.ok,n.ok?"PDF 转 Word 完成":n.error??"执行失败",n.data)}if(e==="pdf-to-md"){let t=l("conv-p2m-input"),i=l("conv-p2m-output");if(!t||!i)return o("result-convert",!1,"请选择源 PDF 文件。");let n=await b("cmd_pdf_to_markdown",{input:t,output:i});return o("result-convert",n.ok,n.ok?"Markdown 导出完成":n.error??"执行失败",n.data)}if(e==="ofd-to-pdf"){let t=l("conv-ofd-input"),i=l("conv-ofd-output");if(!t||!i)return o("result-convert",!1,"请选择源 OFD 文件。");let n=await b("cmd_ofd_to_pdf",{input:t,output:i});return o("result-convert",n.ok,n.ok?"OFD 转 PDF 完成":n.error??"执行失败",n.data)}if(e==="batch-rename"){let t=l("rename-dir"),i=l("rename-prefix"),n=Number(l("rename-start")||"1");if(!t)return o("result-convert",!1,"请选择目标文件夹。");let a=await b("cmd_preview_batch_rename",{dir:t,prefix:i,start:n,pad:3});return o("result-convert",a.ok,a.ok?"重命名计划预览已生成":a.error??"执行失败",a.data)}}document.addEventListener("DOMContentLoaded",async()=>{document.querySelectorAll(".nav-item").forEach((n)=>{n.addEventListener("click",()=>T(n.dataset.section||"home"))}),document.querySelectorAll(".feature-card").forEach((n)=>{n.addEventListener("click",()=>{T(n.dataset.jump||"home",n.dataset.tool)})}),document.querySelectorAll(".tabs").forEach((n)=>{let a=n.dataset.tabGroup||"";n.querySelectorAll(".tab-btn").forEach((r)=>{r.addEventListener("click",()=>Ee(a,r.dataset.tool||""))})}),document.querySelectorAll("[data-pick]").forEach((n)=>{n.addEventListener("click",async()=>{let a=n.dataset.pick||"",r=n.dataset.ext?n.dataset.ext.split(","):[],h=n.dataset.multi==="true",g=await he(h?"选择多个文档":"选择文档",r,h);if(g.length===0)return;if(h){let G=l(a).split(/\r?\n/).filter(Boolean),N=Array.from(new Set([...G,...g]));p(a,N.join(`
+`)),H(a,N[0])}else p(a,g[0]),H(a,g[0])})}),document.querySelectorAll("[data-folder]").forEach((n)=>{n.addEventListener("click",async()=>{let a=n.dataset.folder||"",r=await we("选择文件夹");if(r)p(a,r)})}),document.querySelectorAll("[data-save]").forEach((n)=>{n.addEventListener("click",async()=>{let a=n.dataset.save||"",r=n.dataset.ext?n.dataset.ext.split(","):[],h=n.dataset.default||"output.pdf",g=await fe("选择保存位置",h,r);if(g)p(a,g)})}),document.querySelectorAll("[data-run]").forEach((n)=>{n.addEventListener("click",()=>void Te(n.dataset.run||""))});let e=u("btn-toggle-theme");e.addEventListener("click",()=>{let n=document.documentElement.getAttribute("data-theme")==="dark";document.documentElement.setAttribute("data-theme",n?"light":"dark"),e.textContent=n?"深色":"浅色"});let t=u("update-modal");u("btn-open-update").addEventListener("click",()=>{t.classList.add("open"),ne(!1)}),u("btn-close-update").addEventListener("click",()=>t.classList.remove("open")),t.addEventListener("click",(n)=>{if(n.target===t)t.classList.remove("open")}),u("btn-check-update-now").addEventListener("click",()=>void ne(!1)),u("btn-pull-update-now").addEventListener("click",()=>void Ie()),u("btn-refresh-engines").addEventListener("click",()=>void xe()),await be((n)=>Le(n),(n)=>{document.querySelectorAll(".dropzone").forEach((a)=>a.classList.toggle("drag-over",n))});let i=await pe();if(u("sidebar-version").textContent=`v${i.version}`,u("upd-current").textContent=`v${i.version}`,await xe(),v())ne(!0)});
+
+</script>
+</body>
+</html>
