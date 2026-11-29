@@ -1,0 +1,152 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{DocxError, Result};
+use crate::replace::{replace_in_archive, ReplaceOptions, ReplaceRule, ReplaceScope};
+use crate::xml_utils::DocxArchive;
+
+/// Options controlling `batch_fill_template`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchTemplateOptions {
+    /// Optional CSV column name whose value is used as the output filename stem.
+    /// Falls back to `{filename_prefix}_{row_index}.docx` if unset or empty.
+    pub filename_column: Option<String>,
+    /// Prefix used when `filename_column` is not provided or empty.
+    pub filename_prefix: String,
+    /// Placeholder open/close delimiters (defaults to `"{{"` and `"}}"`).
+    pub open_delim: String,
+    pub close_delim: String,
+}
+
+impl Default for BatchTemplateOptions {
+    fn default() -> Self {
+        Self {
+            filename_column: None,
+            filename_prefix: "doc".to_string(),
+            open_delim: "{{".to_string(),
+            close_delim: "}}".to_string(),
+        }
+    }
+}
+
+/// Summary report returned by `batch_fill_template`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchFillReport {
+    pub total_rows: usize,
+    pub succeeded: usize,
+    pub generated_files: Vec<PathBuf>,
+}
+
+/// Batch-generates `.docx` files from a template `.docx` and a CSV data source in parallel
+/// using `rayon`. Correctly replaces `{{placeholder}}` tokens even when Word splits them across
+/// multiple `<w:t>` XML runs in body paragraphs, tables, or headers/footers.
+pub fn batch_fill_template(
+    template_docx: &Path,
+    csv_path: &Path,
+    output_dir: &Path,
+    options: &BatchTemplateOptions,
+) -> Result<BatchFillReport> {
+    if !csv_path.exists() {
+        return Err(DocxError::FileNotFound(csv_path.to_path_buf()));
+    }
+
+    let base_archive = DocxArchive::read_from_path(template_docx)?;
+    fs::create_dir_all(output_dir)?;
+
+    let mut rdr = csv::Reader::from_path(csv_path)?;
+    let headers: Vec<String> = rdr.headers()?.iter().map(|s| s.trim().to_string()).collect();
+    if headers.is_empty() {
+        return Err(DocxError::InvalidInput(
+            "CSV file has no header columns".to_string(),
+        ));
+    }
+
+    let filename_col_idx = options
+        .filename_column
+        .as_ref()
+        .and_then(|col| headers.iter().position(|h| h == col));
+
+    let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
+    for (idx, record) in rdr.records().enumerate() {
+        let rec = record?;
+        let vals: Vec<String> = rec.iter().map(|s| s.to_string()).collect();
+        rows.push((idx + 1, vals));
+    }
+
+    if rows.is_empty() {
+        return Err(DocxError::InvalidInput(
+            "CSV file contains no data rows".to_string(),
+        ));
+    }
+
+    let total_rows = rows.len();
+
+    let results: Vec<Result<PathBuf>> = rows
+        .par_iter()
+        .map(|(row_num, values)| {
+            let mut archive = base_archive.clone();
+            let mut rules = Vec::with_capacity(headers.len());
+
+            for (col_idx, header) in headers.iter().enumerate() {
+                if header.is_empty() {
+                    continue;
+                }
+                let val = values.get(col_idx).map(|s| s.as_str()).unwrap_or("");
+                let token = format!("{}{}{}", options.open_delim, header, options.close_delim);
+                rules.push(ReplaceRule::literal(token, val));
+            }
+
+            if !rules.is_empty() {
+                let replace_opts = ReplaceOptions {
+                    rules,
+                    scope: ReplaceScope::all(),
+                };
+                replace_in_archive(&mut archive, &replace_opts)?;
+            }
+
+            let raw_stem = filename_col_idx
+                .and_then(|idx| values.get(idx))
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| sanitize_filename(s))
+                .unwrap_or_else(|| format!("{}_{:04}", options.filename_prefix, row_num));
+
+            let out_path = output_dir.join(format!("{raw_stem}.docx"));
+            archive.write_to_path(&out_path)?;
+            Ok(out_path)
+        })
+        .collect();
+
+    let mut generated_files = Vec::with_capacity(total_rows);
+    for res in results {
+        generated_files.push(res?);
+    }
+    generated_files.sort();
+
+    Ok(BatchFillReport {
+        total_rows,
+        succeeded: generated_files.len(),
+        generated_files,
+    })
+}
+
+fn sanitize_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if cleaned.trim().is_empty() {
+        "output".to_string()
+    } else {
+        cleaned
+    }
+}
