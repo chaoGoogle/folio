@@ -737,14 +737,14 @@
                 <div class="setting-label">启动时后台异步检查更新</div>
                 <div class="setting-desc">网络异常时按低 CPU 间隔自动重试（最多 3 次），发现新版显示红色提示</div>
               </div>
-              <input id="set-auto-update" type="checkbox" checked />
+              <label class="toggle-switch" aria-label="启动时后台异步检查更新"><input id="set-auto-update" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
             </div>
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-label">启用国内镜像加速（推荐）</div>
                 <div class="setting-desc">拉取更新清单、安装包和 Pdfium 插件时优先通过国内加速节点，失败自动回退 GitHub 官源</div>
               </div>
-              <input id="set-cn-mirror" type="checkbox" checked />
+              <label class="toggle-switch" aria-label="启用国内镜像加速"><input id="set-cn-mirror" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
             </div>
             <div class="setting-row">
               <div class="setting-info">
@@ -829,9 +829,9 @@
       <div style="font-size:13.5px;color:var(--text-secondary);">
         你希望将 Folio 最小化到系统托盘常驻后台（点击托盘图标可秒开），还是直接关闭退出？
       </div>
-      <label class="checkbox-row">
-        <input id="close-remember" type="checkbox" />
+      <label class="switch-row">
         <span>记住我的选择（之后可在「设置」中随时修改）</span>
+        <span class="toggle-switch"><input id="close-remember" type="checkbox" /><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
       </label>
       <div style="display:flex;gap:10px;justify-content:flex-end;">
         <button class="btn" id="btn-close-exit" type="button">直接关闭</button>
