@@ -1,0 +1,6 @@
+[package]
+name = "core-batch"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
