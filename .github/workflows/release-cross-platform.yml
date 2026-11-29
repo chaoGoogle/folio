@@ -179,11 +179,14 @@ jobs:
           fi
 
       - name: Sync Release to Gitee (Optional when GITEE_TOKEN & GITEE_REPO configured)
-        if: ${{ secrets.GITEE_TOKEN != '' && secrets.GITEE_REPO != '' }}
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITEE_REPO: ${{ secrets.GITEE_REPO }}
         run: |
+          if [ -z "$GITEE_TOKEN" ] || [ -z "$GITEE_REPO" ]; then
+            echo "GITEE_TOKEN / GITEE_REPO not configured, skipping Gitee sync."
+            exit 0
+          fi
           python3 - << 'PY'
           import json, os, urllib.request, urllib.parse
 
