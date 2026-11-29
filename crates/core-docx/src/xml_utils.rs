@@ -45,7 +45,7 @@ impl DocxArchive {
             if file.is_dir() {
                 continue;
             }
-            let name = file.name().to_string();
+            let name = file.name()?.into_owned();
             if name == "word/document.xml" {
                 has_document = true;
             }

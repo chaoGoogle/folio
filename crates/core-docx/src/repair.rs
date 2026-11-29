@@ -52,7 +52,7 @@ pub fn repair_docx(input: &Path, output: &Path) -> Result<RepairReport> {
             for i in 0..archive.len() {
                 match archive.by_index(i) {
                     Ok(mut file) => {
-                        let name = file.name().to_string();
+                        let name = file.name().map(|n| n.into_owned()).unwrap_or_default();
                         let mut data = Vec::new();
                         if file.read_to_end(&mut data).is_err() {
                             warnings.push(format!("failed to decompress ZIP entry '{name}'"));
