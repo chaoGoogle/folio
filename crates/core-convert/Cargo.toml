@@ -8,7 +8,7 @@ description = "Core document format conversion module for Folio (Word/PDF/Markdo
 
 [dependencies]
 lopdf = "0.47"
-quick-xml = "0.42"
+quick-xml = "0.37"
 regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }
 tempfile = "3.27"
