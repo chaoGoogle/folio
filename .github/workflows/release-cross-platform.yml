@@ -178,7 +178,7 @@ jobs:
             gh release create "$TAG" release-files/* --title "Folio ${TAG}" --notes "$NOTES" --latest
           fi
 
-      - name: Sync Release to Gitee (Optional when GITEE_TOKEN & GITEE_REPO configured)
+      - name: Sync Code & Release to Gitee (Optional when GITEE_TOKEN & GITEE_REPO configured)
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITEE_REPO: ${{ secrets.GITEE_REPO }}
@@ -187,8 +187,10 @@ jobs:
             echo "GITEE_TOKEN / GITEE_REPO not configured, skipping Gitee sync."
             exit 0
           fi
+          GITEE_USER=$(echo "$GITEE_REPO" | cut -d'/' -f1)
+          git push --force "https://${GITEE_USER}:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git" HEAD:refs/heads/main
           python3 - << 'PY'
-          import json, os, urllib.request, urllib.parse
+          import datetime, hashlib, json, os, subprocess, urllib.request, urllib.error
 
           token = os.environ["GITEE_TOKEN"]
           repo = os.environ["GITEE_REPO"].strip("/")
@@ -197,17 +199,77 @@ jobs:
           tag = f"v{ver}"
 
           api_base = f"https://gitee.com/api/v5/repos/{repo}/releases"
+          # Delete existing 'latest' release if present so attachments are fresh
+          try:
+              with urllib.request.urlopen(f"{api_base}/tags/latest?access_token={token}", timeout=20) as resp:
+                  old = json.loads(resp.read().decode("utf-8"))
+                  old_id = old.get("id")
+                  if old_id:
+                      del_req = urllib.request.Request(f"{api_base}/{old_id}?access_token={token}", method="DELETE")
+                      urllib.request.urlopen(del_req, timeout=20).read()
+          except Exception:
+              pass
+
           payload = json.dumps({
               "access_token": token,
               "tag_name": "latest",
               "name": f"Folio {tag}",
-              "body": f"Folio 轻笺 {tag} 国内镜像发布",
+              "body": f"Folio 轻笺 {tag} 国内镜像发布（自动同步自 GitHub Release）",
               "target_commitish": "main"
           }).encode("utf-8")
           req = urllib.request.Request(api_base, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-          try:
-              with urllib.request.urlopen(req, timeout=20) as resp:
-                  print("Gitee release created:", resp.status)
-          except Exception as e:
-              print("Gitee release create note (may already exist):", e)
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              rel = json.loads(resp.read().decode("utf-8"))
+          rel_id = rel["id"]
+          print("Gitee release ready, id =", rel_id)
+
+          # Build Gitee-specific latest.json pointing to Gitee attachment URLs
+          assets = []
+          upload_list = []
+          for fname in sorted(os.listdir("release-files")):
+              if fname == "latest.json":
+                  continue
+              fpath = os.path.join("release-files", fname)
+              if not os.path.isfile(fpath):
+                  continue
+              h = hashlib.sha256()
+              with open(fpath, "rb") as fp:
+                  for chunk in iter(lambda: fp.read(65536), b""):
+                      h.update(chunk)
+              assets.append({
+                  "name": fname,
+                  "url": f"https://gitee.com/{repo}/releases/download/latest/{fname}",
+                  "size": os.path.getsize(fpath),
+                  "sha256": h.hexdigest(),
+              })
+              upload_list.append(fpath)
+
+          gitee_manifest = {
+              "version": ver,
+              "tag": tag,
+              "name": f"Folio {tag}",
+              "notes": f"Folio 轻笺 {tag} 国内镜像发布。",
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "release_url": f"https://gitee.com/{repo}/releases/tag/latest",
+              "assets": assets,
+          }
+          gitee_manifest_path = "release-files/gitee_latest.json"
+          with open(gitee_manifest_path, "w", encoding="utf-8") as f:
+              json.dump(gitee_manifest, f, ensure_ascii=False, indent=2)
+
+          # Upload attachments via curl multipart
+          for fpath in upload_list:
+              subprocess.run([
+                  "curl", "-sSLf", "-X", "POST",
+                  f"{api_base}/{rel_id}/attach_files",
+                  "-F", f"access_token={token}",
+                  "-F", f"file=@{fpath}"
+              ], check=True)
+          subprocess.run([
+              "curl", "-sSLf", "-X", "POST",
+              f"{api_base}/{rel_id}/attach_files",
+              "-F", f"access_token={token}",
+              "-F", f"file=@{gitee_manifest_path};filename=latest.json"
+          ], check=True)
+          print("Uploaded all attachments to Gitee Release!")
           PY

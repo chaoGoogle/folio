@@ -25,7 +25,7 @@ impl Default for AppSettings {
         Self {
             theme: "light".to_string(),
             close_action: "ask".to_string(),
-            gitee_repo: String::new(),
+            gitee_repo: "nizhongchao/folio".to_string(),
             use_cn_mirror: true,
             first_launch_done: false,
             auto_check_updates: true,

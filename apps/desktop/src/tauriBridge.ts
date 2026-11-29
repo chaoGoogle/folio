@@ -79,7 +79,7 @@ export interface PluginStatus {
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "light",
   close_action: "ask",
-  gitee_repo: "",
+  gitee_repo: "nizhongchao/folio",
   use_cn_mirror: true,
   first_launch_done: false,
   auto_check_updates: true,
