@@ -1,0 +1,22 @@
+name: Build Windows Desktop App (Tauri 2.0 + Bun + Rust)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust Workspace Tests
+        run: cargo test --workspace
+      - name: Install Frontend Dependencies & Build with Bun
+        working-directory: apps/desktop
+        run: bun install && bun run build
+      - name: Build Windows Installer (MSI / NSIS)
+        working-directory: apps/desktop
+        run: bunx @tauri-apps/cli build
