@@ -15,3 +15,6 @@ pub use pdf_to_docx::{pdf_to_docx, PdfToDocxOptions, PdfToDocxResult};
 pub use pdf_to_md::{
     pdf_to_markdown, pdf_to_markdown_file, PdfToMarkdownOptions, PdfToMarkdownResult,
 };
+
+pub mod high_fidelity;
+pub use high_fidelity::{pdf_to_docx_high_fidelity, HighFidelityDocxResult, PdfToDocxEngine};
