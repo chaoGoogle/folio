@@ -1,0 +1,1048 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>极简文档工具箱 · Tauri 2.0 + Bun + Rust 交互原型</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Microsoft YaHei', 'PingFang SC', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { font-family: 'Inter', 'Microsoft YaHei', 'PingFang SC', sans-serif; }
+    .thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .thin-scroll::-webkit-scrollbar-track { background: transparent; }
+    .thin-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 9999px; }
+    .thin-scroll::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.7); }
+    .doc-lines {
+      background-image: repeating-linear-gradient(
+        to bottom,
+        rgba(148, 163, 184, 0.32) 0px,
+        rgba(148, 163, 184, 0.32) 4px,
+        transparent 4px,
+        transparent 11px
+      );
+    }
+  </style>
+</head>
+<body class="bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 min-h-screen flex flex-col selection:bg-blue-500/20">
+
+  <!-- Top Windows-style Titlebar -->
+  <header class="h-12 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 flex items-center justify-between gap-2 shrink-0 sticky top-0 z-30">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <button id="mobile-menu-btn" type="button" class="lg:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300" aria-label="切换导航">
+        <i data-lucide="menu" class="w-4 h-4"></i>
+      </button>
+      <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-sm shrink-0">
+        <i data-lucide="files" class="w-4 h-4"></i>
+      </div>
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="font-semibold text-sm tracking-tight truncate">极简文档工具箱</span>
+        <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70">V1.1 交互原型</span>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+        纯本地离线 · Tauri 2.0 + Bun + Rust
+      </span>
+      <button id="theme-toggle-btn" type="button" class="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition" title="切换亮色/暗色主题">
+        <i data-lucide="moon" id="theme-icon" class="w-4 h-4"></i>
+      </button>
+      <button id="settings-btn" type="button" class="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition" title="全局设置">
+        <i data-lucide="settings" class="w-4 h-4"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="flex-1 flex min-h-0 relative overflow-hidden">
+
+    <!-- Mobile Backdrop -->
+    <div id="mobile-backdrop" class="hidden fixed inset-0 bg-slate-900/40 z-20 lg:hidden"></div>
+
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="fixed lg:static inset-y-12 left-0 z-30 w-56 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between transform -translate-x-full lg:translate-x-0 transition-transform duration-200 shrink-0">
+      <div class="p-3 space-y-5 overflow-y-auto thin-scroll">
+        <div>
+          <p class="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">PDF 工具</p>
+          <nav class="space-y-1" id="nav-pdf">
+            <button data-tab="pdf-merge" type="button" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition">
+              <i data-lucide="layers" class="w-4 h-4 shrink-0"></i>
+              <span>PDF 合并</span>
+            </button>
+            <button data-tab="pdf-split" type="button" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition">
+              <i data-lucide="scissors" class="w-4 h-4 shrink-0"></i>
+              <span>PDF 拆分与编辑</span>
+            </button>
+            <button data-tab="pdf-img" type="button" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition">
+              <i data-lucide="image" class="w-4 h-4 shrink-0"></i>
+              <span>PDF 转图片</span>
+            </button>
+            <button data-tab="pdf-watermark" type="button" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition">
+              <i data-lucide="stamp" class="w-4 h-4 shrink-0"></i>
+              <span>批量水印</span>
+            </button>
+          </nav>
+        </div>
+
+        <div>
+          <p class="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Word (.docx) 工具</p>
+          <nav class="space-y-1" id="nav-word">
+            <button data-tab="word-replace" type="button" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition">
+              <i data-lucide="replace" class="w-4 h-4 shrink-0"></i>
+              <span>Word 批量替换</span>
+            </button>
+            <button data-tab="word-pdf" type="button" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition">
+              <i data-lucide="file-output" class="w-4 h-4 shrink-0"></i>
+              <span>Word 转 PDF</span>
+            </button>
+          </nav>
+        </div>
+      </div>
+
+      <div class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60">
+          <div class="flex items-center justify-between text-xs mb-1">
+            <span class="font-medium text-slate-600 dark:text-slate-300">Rayon 并发池</span>
+            <span id="sidebar-threads" class="font-semibold text-blue-600 dark:text-blue-400">4 线程</span>
+          </div>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">默认输出至新目录，不覆盖原文件。</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Workspace + Right Inspector -->
+    <main class="flex-1 flex flex-col lg:flex-row min-w-0 overflow-y-auto lg:overflow-hidden">
+      <!-- Center Canvas -->
+      <section id="center-panel" class="flex-1 p-4 sm:p-5 overflow-y-auto thin-scroll min-w-0">
+        <!-- Rendered dynamically per tab -->
+      </section>
+
+      <!-- Right Inspector -->
+      <aside id="inspector-panel" class="w-full lg:w-80 bg-white dark:bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between shrink-0 overflow-y-auto thin-scroll">
+        <!-- Rendered dynamically per tab -->
+      </aside>
+    </main>
+  </div>
+
+  <!-- Bottom Status & Task Queue Bar -->
+  <footer class="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0 z-20">
+    <!-- Expandable Queue Drawer -->
+    <div id="queue-drawer" class="hidden border-b border-slate-200 dark:border-slate-800 max-h-56 overflow-y-auto thin-scroll bg-slate-50/90 dark:bg-slate-950/90 px-4 py-3">
+      <div class="flex items-center justify-between mb-2">
+        <span class="text-xs font-semibold text-slate-600 dark:text-slate-300">后台批处理任务队列（模拟 Tauri IPC 事件流）</span>
+        <button id="clear-tasks-btn" type="button" class="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition">清空已完成</button>
+      </div>
+      <div id="queue-list" class="space-y-2"></div>
+    </div>
+
+    <div class="h-10 px-4 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 gap-2">
+      <div class="flex items-center gap-3 min-w-0">
+        <button id="toggle-queue-btn" type="button" class="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition">
+          <i data-lucide="list-checks" class="w-3.5 h-3.5"></i>
+          <span>任务队列</span>
+          <span id="queue-badge" class="px-1.5 py-0.5 rounded-full text-[10px] bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-semibold">0</span>
+          <i data-lucide="chevron-up" id="queue-chevron" class="w-3.5 h-3.5 transition-transform"></i>
+        </button>
+        <span class="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
+        <span id="status-text" class="truncate">引擎就绪 · 所有文档仅在本机内存与磁盘处理</span>
+      </div>
+      <div class="hidden md:flex items-center gap-2 shrink-0 text-[11px]">
+        <span>核心: Rust + Pdfium + lopdf</span>
+        <span>·</span>
+        <span>前端: Bun + Tailwind</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 w-full max-w-md overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <h3 class="font-semibold text-base">全局设置</h3>
+        <button id="close-settings-btn" type="button" class="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="p-5 space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">默认输出目录</label>
+          <input id="setting-output-dir" type="text" class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+        <div>
+          <div class="flex justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+            <span>Rayon 并发线程数</span>
+            <span id="setting-threads-val" class="text-blue-600 dark:text-blue-400 font-semibold">4</span>
+          </div>
+          <input id="setting-threads" type="range" min="1" max="16" value="4" class="w-full accent-blue-600" />
+        </div>
+        <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60 cursor-pointer">
+          <div>
+            <div class="font-medium text-sm">完成后自动打开输出目录</div>
+            <div class="text-xs text-slate-500 dark:text-slate-400">批处理结束后唤起 Windows 资源管理器</div>
+          </div>
+          <input id="setting-open-folder" type="checkbox" class="w-4 h-4 accent-blue-600 rounded" />
+        </label>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+        <button id="save-settings-btn" type="button" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition">保存配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="fixed top-16 right-4 z-50 space-y-2 pointer-events-none"></div>
+
+  <script>
+    const state = {
+      activeTab: 'pdf-split',
+      darkMode: false,
+      queueOpen: false,
+      settings: {
+        outputDir: 'D:\\Documents\\DocToolkit_Output',
+        threads: 4,
+        openFolder: true
+      },
+      tasks: [],
+      // Tab 1: PDF Merge
+      mergeFiles: [
+        { id: 'm1', name: '2026_项目立项说明书.pdf', pages: 12, size: '2.4 MB' },
+        { id: 'm2', name: '技术架构评审纪要.pdf', pages: 5, size: '1.1 MB' },
+        { id: 'm3', name: '附录_接口清单与预算表.pdf', pages: 8, size: '3.6 MB' }
+      ],
+      mergeOutputName: '合并文档_20261129.pdf',
+      mergeAddBookmarks: true,
+
+      // Tab 2: PDF Split & Edit
+      splitFileName: '2026_年度业务汇报_终稿.pdf',
+      splitMode: 'selected', // 'selected' | 'range' | 'every'
+      splitRangeText: '1-3, 5, 7',
+      splitEveryN: 2,
+      splitPages: [
+        { num: 1, title: '封面 · 年度总结', selected: true, rotate: 0, deleted: false },
+        { num: 2, title: '目录与核心指标', selected: true, rotate: 0, deleted: false },
+        { num: 3, title: 'Q1-Q2 增长复盘', selected: true, rotate: 0, deleted: false },
+        { num: 4, title: '市场渠道分布', selected: false, rotate: 0, deleted: false },
+        { num: 5, title: '核心产品路线图', selected: true, rotate: 0, deleted: false },
+        { num: 6, title: '研发效率与成本', selected: false, rotate: 90, deleted: false },
+        { num: 7, title: '财务汇总表', selected: true, rotate: 0, deleted: false },
+        { num: 8, title: '附录与致谢', selected: false, rotate: 0, deleted: false }
+      ],
+
+      // Tab 3: PDF to Images
+      imgFiles: [
+        { id: 'i1', name: '产品宣传手册_彩印版.pdf', pages: 14, size: '8.2 MB' },
+        { id: 'i2', name: '合同扫描件_甲方盖章.pdf', pages: 4, size: '3.1 MB' }
+      ],
+      imgDpi: 250,
+      imgFormat: 'PNG',
+      imgRange: 'all',
+
+      // Tab 4: Watermark
+      wmText: '仅供内部评审 · 禁止外传',
+      wmOpacity: 24,
+      wmAngle: -32,
+      wmSize: 22,
+      wmColor: '#2563eb',
+      wmTile: true,
+      wmFilesCount: 6,
+
+      // Tab 5: Word Replace
+      wordFiles: [
+        { id: 'w1', name: '技术服务合同_A公司.docx', size: '186 KB', matches: 7 },
+        { id: 'w2', name: '保密协议_2025旧版.docx', size: '94 KB', matches: 4 },
+        { id: 'w3', name: '项目验收单模板.docx', size: '122 KB', matches: 5 }
+      ],
+      replaceRules: [
+        { id: 'r1', find: '2025年', replace: '2026年', regex: false },
+        { id: 'r2', find: '旧版测试主体有限公司', replace: '星辰智能科技有限公司', regex: false }
+      ],
+      wordScopeBody: true,
+      wordScopeTable: true,
+      wordScopeHeader: true,
+      wordCleanMeta: true,
+
+      // Tab 6: Word to PDF
+      convertEngine: 'word_com', // 'word_com' | 'wps_com' | 'libreoffice'
+      convertFiles: [
+        { id: 'c1', name: '毕业设计开题报告_定稿.docx', size: '1.8 MB', status: '就绪' },
+        { id: 'c2', name: '多模态中台_V1.0设计方案.docx', size: '2.4 MB', status: '就绪' },
+        { id: 'c3', name: '季度运营复盘汇报.doc', size: '980 KB', status: '就绪' }
+      ],
+      convertKeepStructure: true
+    };
+
+    const samplePdfPool = [
+      { name: '财务审计底稿_V2.pdf', pages: 9, size: '2.9 MB' },
+      { name: '供应商报价对比表.pdf', pages: 3, size: '740 KB' },
+      { name: '系统部署运维手册.pdf', pages: 21, size: '5.4 MB' }
+    ];
+    let sampleIdx = 0;
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const colors = {
+        info: 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900',
+        success: 'bg-emerald-600 text-white',
+        warn: 'bg-amber-500 text-white'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-2.5 rounded-xl shadow-lg text-xs font-medium flex items-center gap-2 transition-all duration-200 ${colors[type] || colors.info}`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.classList.add('opacity-0', 'translate-y-1');
+        setTimeout(() => el.remove(), 220);
+      }, 2400);
+    }
+
+    function enqueueTask(title, detail, onDone) {
+      const id = 't_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+      const task = { id, title, detail, progress: 8, status: 'running', elapsed: '0.0s' };
+      state.tasks.unshift(task);
+      state.queueOpen = true;
+      updateQueueUI();
+      document.getElementById('status-text').textContent = `正在执行：${title}...`;
+
+      const start = performance.now();
+      const timer = setInterval(() => {
+        const target = state.tasks.find(t => t.id === id);
+        if (!target) { clearInterval(timer); return; }
+        target.progress = Math.min(100, target.progress + Math.floor(Math.random() * 24 + 16));
+        target.elapsed = ((performance.now() - start) / 1000).toFixed(2) + 's';
+        if (target.progress >= 100) {
+          target.status = 'done';
+          clearInterval(timer);
+          document.getElementById('status-text').textContent = `已完成：${title}（耗时 ${target.elapsed}，已输出至 ${state.settings.outputDir}）`;
+          showToast(`已完成：${title}（耗时 ${target.elapsed}）`, 'success');
+          if (typeof onDone === 'function') onDone();
+        }
+        updateQueueUI();
+      }, 180);
+    }
+
+    function updateQueueUI() {
+      const drawer = document.getElementById('queue-drawer');
+      const list = document.getElementById('queue-list');
+      const badge = document.getElementById('queue-badge');
+      const chevron = document.getElementById('queue-chevron');
+      badge.textContent = String(state.tasks.length);
+      drawer.classList.toggle('hidden', !state.queueOpen);
+      chevron.style.transform = state.queueOpen ? 'rotate(180deg)' : 'rotate(0deg)';
+
+      if (state.tasks.length === 0) {
+        list.innerHTML = '<div class="text-xs text-slate-400 py-2">暂无后台任务。点击右侧蓝色主按钮即可体验批处理进度模拟。</div>';
+        return;
+      }
+
+      list.innerHTML = state.tasks.map(t => `
+        <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-xs font-medium truncate">${t.title}</span>
+              <span class="text-[11px] shrink-0 ${t.status === 'done' ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-600 dark:text-blue-400'}">
+                ${t.status === 'done' ? '完成 · ' + t.elapsed : t.progress + '%'}
+              </span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div class="h-full rounded-full transition-all duration-150 ${t.status === 'done' ? 'bg-emerald-500' : 'bg-blue-600'}" style="width:${t.progress}%"></div>
+            </div>
+            <div class="text-[11px] text-slate-400 mt-1 truncate">${t.detail}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderNav() {
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const active = btn.dataset.tab === state.activeTab;
+        btn.className = `nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition ${
+          active
+            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 shadow-xs'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+        }`;
+      });
+    }
+
+    function renderPdfMerge() {
+      const totalPages = state.mergeFiles.reduce((s, f) => s + f.pages, 0);
+      document.getElementById('center-panel').innerHTML = `
+        <div class="max-w-4xl mx-auto space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 class="text-lg font-semibold">PDF 合并</h1>
+              <p class="text-xs text-slate-500 dark:text-slate-400">基于 Rust lopdf 对象级无损合并，支持调整顺序与自动生成书签目录</p>
+            </div>
+            <button id="merge-add-btn" type="button" class="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium hover:border-blue-400 transition inline-flex items-center gap-1.5">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i>添加模拟 PDF
+            </button>
+          </div>
+
+          <div id="merge-dropzone" class="rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/50 p-5 text-center cursor-pointer hover:border-blue-400 transition">
+            <div class="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 mb-2">
+              <i data-lucide="file-up" class="w-5 h-5"></i>
+            </div>
+            <p class="text-sm font-medium">拖拽多个 PDF 文件至此，或点击快速追加示例文件</p>
+            <p class="text-xs text-slate-400 mt-1">当前已导入 ${state.mergeFiles.length} 个文件 · 共 ${totalPages} 页</p>
+          </div>
+
+          <div class="space-y-2">
+            ${state.mergeFiles.length === 0 ? '<div class="text-center py-10 text-sm text-slate-400">暂无文件，点击上方区域添加示例 PDF</div>' : state.mergeFiles.map((f, idx) => `
+              <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shadow-2xs">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="w-6 h-6 rounded-md bg-slate-100 dark:bg-slate-800 text-xs font-semibold flex items-center justify-center text-slate-500 shrink-0">${idx + 1}</span>
+                  <i data-lucide="file-text" class="w-4 h-4 text-rose-500 shrink-0"></i>
+                  <div class="min-w-0">
+                    <div class="text-sm font-medium truncate">${f.name}</div>
+                    <div class="text-xs text-slate-400">${f.pages} 页 · ${f.size}</div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button data-merge-up="${idx}" type="button" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 disabled:opacity-30" ${idx === 0 ? 'disabled' : ''} title="上移">
+                    <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
+                  </button>
+                  <button data-merge-down="${idx}" type="button" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 disabled:opacity-30" ${idx === state.mergeFiles.length - 1 ? 'disabled' : ''} title="下移">
+                    <i data-lucide="arrow-down" class="w-3.5 h-3.5"></i>
+                  </button>
+                  <button data-merge-del="${f.id}" type="button" class="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-400 hover:text-rose-500" title="移除">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                  </button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('inspector-panel').innerHTML = `
+        <div class="space-y-4">
+          <h2 class="text-sm font-semibold">合并输出设置</h2>
+          <div>
+            <label class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">输出文件名</label>
+            <input id="merge-name-input" type="text" value="${state.mergeOutputName}" class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60 cursor-pointer">
+            <div>
+              <div class="text-xs font-medium">按原文件名生成书签</div>
+              <div class="text-[11px] text-slate-400">方便合并后快速跳转章节</div>
+            </div>
+            <input id="merge-bookmark-chk" type="checkbox" ${state.mergeAddBookmarks ? 'checked' : ''} class="w-4 h-4 accent-blue-600" />
+          </label>
+          <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200/60 dark:border-blue-800/60 text-xs space-y-1">
+            <div class="font-medium text-blue-700 dark:text-blue-300">汇总预览</div>
+            <div class="text-slate-600 dark:text-slate-300">待合并：${state.mergeFiles.length} 份 PDF，总计 ${totalPages} 页</div>
+            <div class="text-slate-500 dark:text-slate-400 truncate">目录：${state.settings.outputDir}</div>
+          </div>
+        </div>
+        <button id="merge-run-btn" type="button" class="mt-6 w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition disabled:opacity-40" ${state.mergeFiles.length < 2 ? 'disabled' : ''}>
+          开始合并 (${state.mergeFiles.length} 份)
+        </button>
+      `;
+
+      const addSample = () => {
+        const s = samplePdfPool[sampleIdx % samplePdfPool.length];
+        sampleIdx++;
+        state.mergeFiles.push({ id: 'm_' + Date.now(), ...s });
+        render();
+        showToast(`已导入 ${s.name}`);
+      };
+      document.getElementById('merge-add-btn').addEventListener('click', addSample);
+      document.getElementById('merge-dropzone').addEventListener('click', addSample);
+      document.querySelectorAll('[data-merge-up]').forEach(btn => btn.addEventListener('click', () => {
+        const i = Number(btn.dataset.mergeUp);
+        if (i > 0) { [state.mergeFiles[i - 1], state.mergeFiles[i]] = [state.mergeFiles[i], state.mergeFiles[i - 1]]; render(); }
+      }));
+      document.querySelectorAll('[data-merge-down]').forEach(btn => btn.addEventListener('click', () => {
+        const i = Number(btn.dataset.mergeDown);
+        if (i < state.mergeFiles.length - 1) { [state.mergeFiles[i + 1], state.mergeFiles[i]] = [state.mergeFiles[i], state.mergeFiles[i + 1]]; render(); }
+      }));
+      document.querySelectorAll('[data-merge-del]').forEach(btn => btn.addEventListener('click', () => {
+        state.mergeFiles = state.mergeFiles.filter(f => f.id !== btn.dataset.mergeDel);
+        render();
+      }));
+      document.getElementById('merge-name-input').addEventListener('input', e => { state.mergeOutputName = e.target.value; });
+      document.getElementById('merge-bookmark-chk').addEventListener('change', e => { state.mergeAddBookmarks = e.target.checked; });
+      document.getElementById('merge-run-btn').addEventListener('click', () => {
+        enqueueTask(`PDF 合并 -> ${state.mergeOutputName}`, `合并 ${state.mergeFiles.length} 个文件（共 ${totalPages} 页）`);
+      });
+    }
+
+    function renderPdfSplit() {
+      const activePages = state.splitPages.filter(p => !p.deleted);
+      const selectedCount = activePages.filter(p => p.selected).length;
+      document.getElementById('center-panel').innerHTML = `
+        <div class="max-w-5xl mx-auto space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 class="text-lg font-semibold">PDF 拆分与页面编辑</h1>
+              <p class="text-xs text-slate-500 dark:text-slate-400">当前文件：${state.splitFileName}（Pdfium 渲染缩略图 · 支持勾选提取、旋转与删页）</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button id="split-select-all" type="button" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium hover:border-blue-400 transition">全选</button>
+              <button id="split-clear-sel" type="button" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium hover:border-blue-400 transition">取消选中</button>
+              <button id="split-reset-all" type="button" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium hover:border-blue-400 transition">重置状态</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            ${state.splitPages.map(p => `
+              <div data-page-card="${p.num}" class="group relative rounded-2xl p-3 bg-white dark:bg-slate-900 border-2 transition cursor-pointer ${
+                p.deleted
+                  ? 'border-dashed border-slate-200 dark:border-slate-800 opacity-50'
+                  : p.selected
+                    ? 'border-blue-500 shadow-sm'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+              }">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="text-xs font-semibold ${p.selected && !p.deleted ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500'}">第 ${p.num} 页</span>
+                  <div class="flex items-center gap-1">
+                    <button data-rotate-page="${p.num}" type="button" class="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-600 transition" title="顺时针旋转 90°">
+                      <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
+                    </button>
+                    <button data-delete-page="${p.num}" type="button" class="p-1 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/60 text-slate-500 hover:text-rose-600 transition" title="${p.deleted ? '恢复页面' : '标记删除'}">
+                      <i data-lucide="${p.deleted ? 'undo-2' : 'trash-2'}" class="w-3.5 h-3.5"></i>
+                    </button>
+                  </div>
+                </div>
+                <div class="aspect-[3/4] rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 p-3 flex items-center justify-center overflow-hidden">
+                  <div class="w-full h-full bg-white dark:bg-slate-800 rounded shadow-2xs border border-slate-200/60 dark:border-slate-700 p-2.5 flex flex-col justify-between transition-transform duration-200" style="transform: rotate(${p.rotate}deg)">
+                    <div class="text-[10px] font-semibold text-slate-700 dark:text-slate-200 truncate">${p.title}</div>
+                    <div class="flex-1 my-2 doc-lines rounded-xs"></div>
+                    <div class="flex items-center justify-between text-[9px] text-slate-400">
+                      <span>P.${p.num}</span>
+                      <span>${p.rotate}°</span>
+                    </div>
+                  </div>
+                </div>
+                ${p.deleted ? '<div class="mt-2 text-center text-[11px] font-medium text-rose-500">已标记删除</div>' : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('inspector-panel').innerHTML = `
+        <div class="space-y-4">
+          <h2 class="text-sm font-semibold">拆分与导出设置</h2>
+          <div>
+            <label class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">拆分模式</label>
+            <select id="split-mode-select" class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="selected" ${state.splitMode === 'selected' ? 'selected' : ''}>提取当前选中页面</option>
+              <option value="range" ${state.splitMode === 'range' ? 'selected' : ''}>按页码范围拆分</option>
+              <option value="every" ${state.splitMode === 'every' ? 'selected' : ''}>按固定页数均分</option>
+            </select>
+          </div>
+          ${state.splitMode === 'range' ? `
+            <div>
+              <label class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">页码范围（逗号分隔）</label>
+              <input id="split-range-input" type="text" value="${state.splitRangeText}" placeholder="例如 1-3, 5, 7-8" class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+          ` : ''}
+          ${state.splitMode === 'every' ? `
+            <div>
+              <label class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">每份包含页数</label>
+              <input id="split-every-input" type="number" min="1" max="8" value="${state.splitEveryN}" class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+          ` : ''}
+          <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60 text-xs space-y-1.5">
+            <div class="flex justify-between"><span class="text-slate-500">有效页数</span><span class="font-semibold">${activePages.length} / ${state.splitPages.length} 页</span></div>
+            <div class="flex justify-between"><span class="text-slate-500">已选中</span><span class="font-semibold text-blue-600 dark:text-blue-400">${selectedCount} 页</span></div>
+            <div class="flex justify-between"><span class="text-slate-500">已旋转</span><span class="font-semibold">${activePages.filter(p => p.rotate !== 0).length} 页</span></div>
+          </div>
+        </div>
+        <button id="split-run-btn" type="button" class="mt-6 w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition">
+          开始拆分导出
+        </button>
+      `;
+
+      document.getElementById('split-select-all').addEventListener('click', () => { state.splitPages.forEach(p => { if (!p.deleted) p.selected = true; }); render(); });
+      document.getElementById('split-clear-sel').addEventListener('click', () => { state.splitPages.forEach(p => { p.selected = false; }); render(); });
+      document.getElementById('split-reset-all').addEventListener('click', () => { state.splitPages.forEach(p => { p.rotate = 0; p.deleted = false; p.selected = true; }); render(); showToast('已重置所有页面状态'); });
+      document.querySelectorAll('[data-page-card]').forEach(card => card.addEventListener('click', e => {
+        if (e.target.closest('button')) return;
+        const num = Number(card.dataset.pageCard);
+        const page = state.splitPages.find(p => p.num === num);
+        if (page && !page.deleted) { page.selected = !page.selected; render(); }
+      }));
+      document.querySelectorAll('[data-rotate-page]').forEach(btn => btn.addEventListener('click', () => {
+        const page = state.splitPages.find(p => p.num === Number(btn.dataset.rotatePage));
+        if (page) { page.rotate = (page.rotate + 90) % 360; render(); }
+      }));
+      document.querySelectorAll('[data-delete-page]').forEach(btn => btn.addEventListener('click', () => {
+        const page = state.splitPages.find(p => p.num === Number(btn.dataset.deletePage));
+        if (page) { page.deleted = !page.deleted; render(); }
+      }));
+      document.getElementById('split-mode-select').addEventListener('change', e => { state.splitMode = e.target.value; render(); });
+      const rangeInput = document.getElementById('split-range-input');
+      if (rangeInput) rangeInput.addEventListener('input', e => { state.splitRangeText = e.target.value; });
+      const everyInput = document.getElementById('split-every-input');
+      if (everyInput) everyInput.addEventListener('input', e => { state.splitEveryN = Number(e.target.value) || 1; });
+      document.getElementById('split-run-btn').addEventListener('click', () => {
+        const desc = state.splitMode === 'selected' ? `提取 ${selectedCount} 个选中页` : state.splitMode === 'range' ? `范围：${state.splitRangeText}` : `每 ${state.splitEveryN} 页拆分`;
+        enqueueTask(`PDF 拆分 -> ${state.splitFileName}`, desc);
+      });
+    }
+
+    function renderPdfImg() {
+      const totalPages = state.imgFiles.reduce((s, f) => s + f.pages, 0);
+      const estSizeMb = ((totalPages * (state.imgDpi / 150) * (state.imgFormat === 'PNG' ? 1.4 : 0.55))).toFixed(1);
+      document.getElementById('center-panel').innerHTML = `
+        <div class="max-w-4xl mx-auto space-y-4">
+          <div>
+            <h1 class="text-lg font-semibold">PDF 转图片</h1>
+            <p class="text-xs text-slate-500 dark:text-slate-400">基于 Pdfium + Rayon 多核并行渲染，高清还原中文矢量字体与表格线条</p>
+          </div>
+          <div class="space-y-2.5">
+            ${state.imgFiles.map(f => `
+              <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <i data-lucide="image" class="w-4 h-4"></i>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-sm font-medium truncate">${f.name}</div>
+                    <div class="text-xs text-slate-400">${f.pages} 页 · 原体积 ${f.size}</div>
+                  </div>
+                </div>
+                <span class="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">待渲染</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-3 text-center">
+            <div>
+              <div class="text-xs text-slate-400">待导出总页数</div>
+              <div class="text-lg font-semibold mt-0.5">${totalPages} 张</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-400">当前清晰度</div>
+              <div class="text-lg font-semibold text-blue-600 dark:text-blue-400 mt-0.5">${state.imgDpi} DPI</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-400">预估总大小</div>
+              <div class="text-lg font-semibold mt-0.5">~${estSizeMb} MB</div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('inspector-panel').innerHTML = `
+        <div class="space-y-4">
+          <h2 class="text-sm font-semibold">渲染参数</h2>
+          <div>
+            <div class="flex justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+              <span>输出 DPI（分辨率）</span>
+              <span class="font-semibold text-blue-600 dark:text-blue-400">${state.imgDpi} DPI</span>
+            </div>
+            <input id="img-dpi-slider" type="range" min="72" max="600" step="10" value="${state.imgDpi}" class="w-full accent-blue-600" />
+            <div class="flex justify-between text-[10px] text-slate-400 mt-1"><span>72 屏幕</span><span>150 办公</span><span>300 打印</span><span>600 超清</span></div>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">图片格式</label>
+            <div class="grid grid-cols-3 gap-2">
+              ${['PNG', 'JPG', 'WebP'].map(fmt => `
+                <button data-img-fmt="${fmt}" type="button" class="py-2 rounded-lg text-xs font-medium border transition ${
+                  state.imgFormat === fmt
+                    ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-500 text-blue-700 dark:text-blue-300'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }">${fmt}</button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+        <button id="img-run-btn" type="button" class="mt-6 w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition">
+          批量导出 ${totalPages} 张 ${state.imgFormat}
+        </button>
+      `;
+
+      document.getElementById('img-dpi-slider').addEventListener('input', e => { state.imgDpi = Number(e.target.value); render(); });
+      document.querySelectorAll('[data-img-fmt]').forEach(btn => btn.addEventListener('click', () => { state.imgFormat = btn.dataset.imgFmt; render(); }));
+      document.getElementById('img-run-btn').addEventListener('click', () => {
+        enqueueTask(`PDF 转 ${state.imgFormat}（${state.imgDpi} DPI）`, `共 ${state.imgFiles.length} 个文件，${totalPages} 页并行渲染`);
+      });
+    }
+
+    function renderWatermark() {
+      const tileItems = state.wmTile
+        ? Array.from({ length: 9 }).map(() => `<span style="color:${state.wmColor};opacity:${state.wmOpacity / 100};font-size:${state.wmSize}px;transform:rotate(${state.wmAngle}deg);" class="font-semibold whitespace-nowrap select-none">${state.wmText || '示例水印'}</span>`).join('')
+        : `<span style="color:${state.wmColor};opacity:${state.wmOpacity / 100};font-size:${state.wmSize + 8}px;transform:rotate(${state.wmAngle}deg);" class="font-bold whitespace-nowrap select-none">${state.wmText || '示例水印'}</span>`;
+
+      document.getElementById('center-panel').innerHTML = `
+        <div class="max-w-4xl mx-auto space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h1 class="text-lg font-semibold">批量添加水印（实时预览）</h1>
+              <p class="text-xs text-slate-500 dark:text-slate-400">调整右侧文字、透明度、角度与平铺模式，中间画布实时所见即所得</p>
+            </div>
+            <span class="text-xs px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium">已选 ${state.wmFilesCount} 份 PDF</span>
+          </div>
+
+          <div class="flex justify-center">
+            <div class="relative w-full max-w-md aspect-[3/4] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-md p-7 overflow-hidden">
+              <!-- Mock Document Content -->
+              <div class="space-y-3 opacity-85">
+                <div class="h-5 w-2/3 rounded bg-slate-200 dark:bg-slate-700"></div>
+                <div class="h-3 w-1/3 rounded bg-slate-100 dark:bg-slate-800"></div>
+                <div class="pt-3 space-y-2.5">
+                  <div class="h-2.5 w-full rounded bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-2.5 w-11/12 rounded bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-2.5 w-full rounded bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-2.5 w-4/5 rounded bg-slate-100 dark:bg-slate-800"></div>
+                </div>
+                <div class="pt-4 grid grid-cols-3 gap-2">
+                  <div class="h-16 rounded-lg bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-16 rounded-lg bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-16 rounded-lg bg-slate-100 dark:bg-slate-800"></div>
+                </div>
+                <div class="pt-4 space-y-2.5">
+                  <div class="h-2.5 w-full rounded bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-2.5 w-10/12 rounded bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-2.5 w-full rounded bg-slate-100 dark:bg-slate-800"></div>
+                  <div class="h-2.5 w-3/4 rounded bg-slate-100 dark:bg-slate-800"></div>
+                </div>
+              </div>
+              <!-- Live Watermark Overlay -->
+              <div class="absolute inset-0 pointer-events-none p-4 ${state.wmTile ? 'grid grid-cols-3 grid-rows-3 place-items-center' : 'flex items-center justify-center'}">
+                ${tileItems}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('inspector-panel').innerHTML = `
+        <div class="space-y-4">
+          <h2 class="text-sm font-semibold">水印样式设置</h2>
+          <div>
+            <label class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">水印文字</label>
+            <input id="wm-text-input" type="text" value="${state.wmText}" class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs text-slate-500 mb-1"><span>透明度</span><span class="font-semibold">${state.wmOpacity}%</span></div>
+            <input id="wm-opacity" type="range" min="5" max="80" value="${state.wmOpacity}" class="w-full accent-blue-600" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs text-slate-500 mb-1"><span>旋转角度</span><span class="font-semibold">${state.wmAngle}°</span></div>
+            <input id="wm-angle" type="range" min="-90" max="90" value="${state.wmAngle}" class="w-full accent-blue-600" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs text-slate-500 mb-1"><span>字号大小</span><span class="font-semibold">${state.wmSize}px</span></div>
+            <input id="wm-size" type="range" min="12" max="36" value="${state.wmSize}" class="w-full accent-blue-600" />
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-slate-500">颜色</span>
+            <div class="flex items-center gap-2">
+              ${['#2563eb', '#dc2626', '#475569', '#059669'].map(c => `
+                <button data-wm-color="${c}" type="button" class="w-6 h-6 rounded-full border-2 ${state.wmColor === c ? 'border-slate-900 dark:border-white scale-110' : 'border-transparent'} transition" style="background:${c}"></button>
+              `).join('')}
+            </div>
+          </div>
+          <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60 cursor-pointer">
+            <span class="text-xs font-medium">全页平铺模式</span>
+            <input id="wm-tile-chk" type="checkbox" ${state.wmTile ? 'checked' : ''} class="w-4 h-4 accent-blue-600" />
+          </label>
+        </div>
+        <button id="wm-run-btn" type="button" class="mt-6 w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition">
+          批量应用水印 (${state.wmFilesCount} 份)
+        </button>
+      `;
+
+      document.getElementById('wm-text-input').addEventListener('input', e => { state.wmText = e.target.value; render(); });
+      document.getElementById('wm-opacity').addEventListener('input', e => { state.wmOpacity = Number(e.target.value); render(); });
+      document.getElementById('wm-angle').addEventListener('input', e => { state.wmAngle = Number(e.target.value); render(); });
+      document.getElementById('wm-size').addEventListener('input', e => { state.wmSize = Number(e.target.value); render(); });
+      document.querySelectorAll('[data-wm-color]').forEach(btn => btn.addEventListener('click', () => { state.wmColor = btn.dataset.wmColor; render(); }));
+      document.getElementById('wm-tile-chk').addEventListener('change', e => { state.wmTile = e.target.checked; render(); });
+      document.getElementById('wm-run-btn').addEventListener('click', () => {
+        enqueueTask(`批量添加水印「${state.wmText}」`, `${state.wmFilesCount} 份 PDF · ${state.wmTile ? '平铺' : '居中'} · 透明度 ${state.wmOpacity}%`);
+      });
+    }
+
+    function renderWordReplace() {
+      const sampleBefore = '本技术服务合同由 甲方 与 旧版测试主体有限公司 于 2025年 11 月签署，服务有效期自 2025年 12 月起计算。';
+      let sampleAfter = sampleBefore;
+      state.replaceRules.forEach(r => {
+        if (!r.find) return;
+        sampleAfter = sampleAfter.split(r.find).join(`<mark class="px-1 rounded bg-emerald-100 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200 font-medium">${r.replace}</mark>`);
+      });
+      let sampleBeforeHl = sampleBefore;
+      state.replaceRules.forEach(r => {
+        if (!r.find) return;
+        sampleBeforeHl = sampleBeforeHl.split(r.find).join(`<del class="px-1 rounded bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-200">${r.find}</del>`);
+      });
+
+      document.getElementById('center-panel').innerHTML = `
+        <div class="max-w-4xl mx-auto space-y-4">
+          <div>
+            <h1 class="text-lg font-semibold">Word (.docx) 无损批量查找替换</h1>
+            <p class="text-xs text-slate-500 dark:text-slate-400">底层直接解析 OOXML（zip + quick-xml），100% 保留原有复杂表格、页眉页脚与字体样式</p>
+          </div>
+
+          <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-600 dark:text-slate-300">替换前后 Diff 预览（示例段落）</span>
+              <span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">实时生效</span>
+            </div>
+            <div class="grid sm:grid-cols-2 gap-3 text-xs leading-relaxed">
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">
+                <div class="text-[11px] font-semibold text-slate-400 mb-1.5">替换前</div>
+                <p>${sampleBeforeHl}</p>
+              </div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">
+                <div class="text-[11px] font-semibold text-slate-400 mb-1.5">替换后</div>
+                <p>${sampleAfter}</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="text-xs font-semibold text-slate-500">待处理队列（${state.wordFiles.length} 份）</div>
+            ${state.wordFiles.map(f => `
+              <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <i data-lucide="file-text" class="w-4 h-4 text-blue-600 shrink-0"></i>
+                  <span class="text-sm font-medium truncate">${f.name}</span>
+                </div>
+                <div class="flex items-center gap-3 text-xs shrink-0">
+                  <span class="text-slate-400">${f.size}</span>
+                  <span class="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium">预计命中 ${f.matches} 处</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('inspector-panel').innerHTML = `
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-semibold">替换规则（${state.replaceRules.length}）</h2>
+            <button id="add-rule-btn" type="button" class="text-xs text-blue-600 dark:text-blue-400 font-medium hover:underline">+ 新增规则</button>
+          </div>
+          <div class="space-y-2.5">
+            ${state.replaceRules.map((r, i) => `
+              <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60 space-y-2">
+                <div class="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>规则 #${i + 1}</span>
+                  ${state.replaceRules.length > 1 ? `<button data-del-rule="${r.id}" type="button" class="text-rose-500 hover:underline">删除</button>` : ''}
+                </div>
+                <input data-rule-find="${r.id}" type="text" value="${r.find}" placeholder="查找内容" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                <input data-rule-rep="${r.id}" type="text" value="${r.replace}" placeholder="替换为" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              </div>
+            `).join('')}
+          </div>
+          <div class="space-y-2 pt-1 text-xs">
+            <div class="font-medium text-slate-500">作用范围与脱敏</div>
+            <label class="flex items-center gap-2 cursor-pointer"><input id="scope-body" type="checkbox" ${state.wordScopeBody ? 'checked' : ''} class="accent-blue-600" /><span>正文段落</span></label>
+            <label class="flex items-center gap-2 cursor-pointer"><input id="scope-table" type="checkbox" ${state.wordScopeTable ? 'checked' : ''} class="accent-blue-600" /><span>文档表格单元格</span></label>
+            <label class="flex items-center gap-2 cursor-pointer"><input id="scope-header" type="checkbox" ${state.wordScopeHeader ? 'checked' : ''} class="accent-blue-600" /><span>页眉与页脚</span></label>
+            <label class="flex items-center gap-2 cursor-pointer"><input id="scope-meta" type="checkbox" ${state.wordCleanMeta ? 'checked' : ''} class="accent-blue-600" /><span>顺便清理作者元数据与批注</span></label>
+          </div>
+        </div>
+        <button id="word-rep-run" type="button" class="mt-6 w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition">
+          批量执行无损替换
+        </button>
+      `;
+
+      document.getElementById('add-rule-btn').addEventListener('click', () => {
+        state.replaceRules.push({ id: 'r_' + Date.now(), find: '', replace: '', regex: false });
+        render();
+      });
+      document.querySelectorAll('[data-del-rule]').forEach(btn => btn.addEventListener('click', () => {
+        state.replaceRules = state.replaceRules.filter(r => r.id !== btn.dataset.delRule);
+        render();
+      }));
+      document.querySelectorAll('[data-rule-find]').forEach(inp => inp.addEventListener('input', e => {
+        const rule = state.replaceRules.find(r => r.id === inp.dataset.ruleFind);
+        if (rule) { rule.find = e.target.value; render(); }
+      }));
+      document.querySelectorAll('[data-rule-rep]').forEach(inp => inp.addEventListener('input', e => {
+        const rule = state.replaceRules.find(r => r.id === inp.dataset.ruleRep);
+        if (rule) { rule.replace = e.target.value; render(); }
+      }));
+      document.getElementById('scope-body').addEventListener('change', e => { state.wordScopeBody = e.target.checked; });
+      document.getElementById('scope-table').addEventListener('change', e => { state.wordScopeTable = e.target.checked; });
+      document.getElementById('scope-header').addEventListener('change', e => { state.wordScopeHeader = e.target.checked; });
+      document.getElementById('scope-meta').addEventListener('change', e => { state.wordCleanMeta = e.target.checked; });
+      document.getElementById('word-rep-run').addEventListener('click', () => {
+        enqueueTask(`Word 批量无损替换（${state.wordFiles.length} 份）`, `应用 ${state.replaceRules.length} 条规则${state.wordCleanMeta ? ' + 元数据脱敏' : ''}`);
+      });
+    }
+
+    function renderWordPdf() {
+      const engineMeta = {
+        word_com: { label: 'Microsoft Word COM 接口', badge: '高保真首选', desc: '通过 windows-rs 直接调用本机 Office 静默导出，100% 还原复杂排版与字体' },
+        wps_com: { label: 'WPS Office COM 接口', badge: '本机已检测到', desc: '兼容国产办公环境，离线静默导出 PDF' },
+        libreoffice: { label: 'LibreOffice Headless', badge: '无 Office 备选', desc: '通过 soffice --headless --convert-to pdf 子进程转换' }
+      };
+      const cur = engineMeta[state.convertEngine];
+
+      document.getElementById('center-panel').innerHTML = `
+        <div class="max-w-4xl mx-auto space-y-4">
+          <div>
+            <h1 class="text-lg font-semibold">Word 转 PDF（高保真离线引擎）</h1>
+            <p class="text-xs text-slate-500 dark:text-slate-400">自动探测 Windows 本机可用办公引擎，支持 .docx / .doc 批量静默转换</p>
+          </div>
+
+          <div class="p-4 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50/60 dark:from-blue-950/50 dark:to-indigo-950/30 border border-blue-200/70 dark:border-blue-800/60 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span class="text-sm font-semibold">${cur.label}</span>
+                <span class="text-[11px] px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900/70 text-blue-700 dark:text-blue-300 font-medium">${cur.badge}</span>
+              </div>
+              <p class="text-xs text-slate-600 dark:text-slate-300 mt-1">${cur.desc}</p>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            ${state.convertFiles.map(f => `
+              <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <i data-lucide="file-output" class="w-4 h-4 text-indigo-500 shrink-0"></i>
+                  <div class="min-w-0">
+                    <div class="text-sm font-medium truncate">${f.name}</div>
+                    <div class="text-xs text-slate-400">${f.size}</div>
+                  </div>
+                </div>
+                <span class="text-xs px-2.5 py-0.5 rounded-full font-medium ${
+                  f.status === '已转换'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }">${f.status}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('inspector-panel').innerHTML = `
+        <div class="space-y-4">
+          <h2 class="text-sm font-semibold">转换引擎切换</h2>
+          <div class="space-y-2">
+            ${Object.entries(engineMeta).map(([key, info]) => `
+              <button data-engine="${key}" type="button" class="w-full text-left p-3 rounded-xl border transition ${
+                state.convertEngine === key
+                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-500'
+                  : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 hover:border-slate-300'
+              }">
+                <div class="text-xs font-semibold">${info.label}</div>
+                <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${info.badge}</div>
+              </button>
+            `).join('')}
+          </div>
+          <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/60 cursor-pointer">
+            <span class="text-xs font-medium">保持原文件夹层级结构</span>
+            <input id="conv-keep-chk" type="checkbox" ${state.convertKeepStructure ? 'checked' : ''} class="w-4 h-4 accent-blue-600" />
+          </label>
+        </div>
+        <button id="conv-run-btn" type="button" class="mt-6 w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition">
+          开始批量转 PDF (${state.convertFiles.length} 份)
+        </button>
+      `;
+
+      document.querySelectorAll('[data-engine]').forEach(btn => btn.addEventListener('click', () => { state.convertEngine = btn.dataset.engine; render(); }));
+      document.getElementById('conv-keep-chk').addEventListener('change', e => { state.convertKeepStructure = e.target.checked; });
+      document.getElementById('conv-run-btn').addEventListener('click', () => {
+        enqueueTask(`Word 批量转 PDF（${cur.label}）`, `共 ${state.convertFiles.length} 份文档离线转换`, () => {
+          state.convertFiles.forEach(f => { f.status = '已转换'; });
+          if (state.activeTab === 'word-pdf') render();
+        });
+      });
+    }
+
+    function render() {
+      renderNav();
+      if (state.activeTab === 'pdf-merge') renderPdfMerge();
+      else if (state.activeTab === 'pdf-split') renderPdfSplit();
+      else if (state.activeTab === 'pdf-img') renderPdfImg();
+      else if (state.activeTab === 'pdf-watermark') renderWatermark();
+      else if (state.activeTab === 'word-replace') renderWordReplace();
+      else if (state.activeTab === 'word-pdf') renderWordPdf();
+      document.getElementById('sidebar-threads').textContent = `${state.settings.threads} 线程`;
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    function initGlobalEvents() {
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.activeTab = btn.dataset.tab;
+          closeMobileMenu();
+          render();
+        });
+      });
+
+      const mobileBtn = document.getElementById('mobile-menu-btn');
+      const sidebar = document.getElementById('sidebar');
+      const backdrop = document.getElementById('mobile-backdrop');
+      function closeMobileMenu() {
+        sidebar.classList.add('-translate-x-full');
+        backdrop.classList.add('hidden');
+      }
+      mobileBtn.addEventListener('click', () => {
+        sidebar.classList.toggle('-translate-x-full');
+        backdrop.classList.toggle('hidden');
+      });
+      backdrop.addEventListener('click', closeMobileMenu);
+
+      document.getElementById('theme-toggle-btn').addEventListener('click', () => {
+        state.darkMode = !state.darkMode;
+        document.documentElement.classList.toggle('dark', state.darkMode);
+        const icon = document.getElementById('theme-icon');
+        icon.setAttribute('data-lucide', state.darkMode ? 'sun' : 'moon');
+        if (window.lucide) window.lucide.createIcons();
+      });
+
+      document.getElementById('toggle-queue-btn').addEventListener('click', () => {
+        state.queueOpen = !state.queueOpen;
+        updateQueueUI();
+      });
+      document.getElementById('clear-tasks-btn').addEventListener('click', () => {
+        state.tasks = state.tasks.filter(t => t.status !== 'done');
+        updateQueueUI();
+      });
+
+      const modal = document.getElementById('settings-modal');
+      const openSettings = () => {
+        document.getElementById('setting-output-dir').value = state.settings.outputDir;
+        document.getElementById('setting-threads').value = state.settings.threads;
+        document.getElementById('setting-threads-val').textContent = String(state.settings.threads);
+        document.getElementById('setting-open-folder').checked = state.settings.openFolder;
+        modal.classList.remove('hidden');
+      };
+      const closeSettings = () => modal.classList.add('hidden');
+      document.getElementById('settings-btn').addEventListener('click', openSettings);
+      document.getElementById('close-settings-btn').addEventListener('click', closeSettings);
+      document.getElementById('setting-threads').addEventListener('input', e => {
+        document.getElementById('setting-threads-val').textContent = e.target.value;
+      });
+      document.getElementById('save-settings-btn').addEventListener('click', () => {
+        state.settings.outputDir = document.getElementById('setting-output-dir').value.trim() || state.settings.outputDir;
+        state.settings.threads = Number(document.getElementById('setting-threads').value) || 4;
+        state.settings.openFolder = document.getElementById('setting-open-folder').checked;
+        closeSettings();
+        render();
+        showToast('全局设置已更新', 'success');
+      });
+    }
+
+    initGlobalEvents();
+    updateQueueUI();
+    render();
+  </script>
+</body>
+</html>
