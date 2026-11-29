@@ -1,0 +1,13 @@
+{
+  "name": "local-doc-toolkit-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "bun build ./src/main.ts --outdir=./dist --target=browser --minify && cp ./index.html ./dist/index.html",
+    "dev": "bun run build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.1.0"
+  }
+}
