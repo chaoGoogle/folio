@@ -146,7 +146,7 @@ fn open_file_with_os(path: &PathBuf) -> bool {
 
 #[tauri::command]
 fn cmd_get_app_info() -> IpcResponse<AppInfo> {
-    IpcResponse::ok(AppInfo {
+    IpcResponse::success(AppInfo {
         version: APP_VERSION.to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
@@ -165,10 +165,10 @@ fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
     let json: serde_json::Value = match resp {
         Ok(r) => match r.into_json() {
             Ok(v) => v,
-            Err(e) => return IpcResponse::err(format!("解析 GitHub Release 响应失败: {}", e)),
+            Err(e) => return IpcResponse::fail(format!("解析 GitHub Release 响应失败: {}", e)),
         },
         Err(ureq::Error::Status(404, _)) => {
-            return IpcResponse::ok(UpdateCheckResult {
+            return IpcResponse::success(UpdateCheckResult {
                 current_version: APP_VERSION.to_string(),
                 latest_version: APP_VERSION.to_string(),
                 has_update: false,
@@ -182,7 +182,7 @@ fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
             });
         }
         Err(e) => {
-            return IpcResponse::err(format!(
+            return IpcResponse::fail(format!(
                 "无法连接 GitHub 检查更新（离线模式下不影响本地文档功能）: {}",
                 e
             ));
@@ -223,7 +223,7 @@ fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
         .unwrap_or(&[]);
     let picked = pick_platform_asset(assets);
 
-    IpcResponse::ok(UpdateCheckResult {
+    IpcResponse::success(UpdateCheckResult {
         current_version: APP_VERSION.to_string(),
         latest_version: latest_clean.to_string(),
         has_update,
@@ -242,7 +242,7 @@ fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
     if !req.download_url.starts_with("https://github.com/")
         && !req.download_url.starts_with("https://objects.githubusercontent.com/")
     {
-        return IpcResponse::err("仅允许从 GitHub 官方 Release 域名拉取安装包更新");
+        return IpcResponse::fail("仅允许从 GitHub 官方 Release 域名拉取安装包更新");
     }
 
     let resp = match ureq::get(&req.download_url)
@@ -250,25 +250,25 @@ fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
         .call()
     {
         Ok(r) => r,
-        Err(e) => return IpcResponse::err(format!("拉取更新包失败: {}", e)),
+        Err(e) => return IpcResponse::fail(format!("拉取更新包失败: {}", e)),
     };
 
     let update_dir = std::env::temp_dir().join("local-doc-toolkit-updates");
     if let Err(e) = std::fs::create_dir_all(&update_dir) {
-        return IpcResponse::err(format!("创建更新缓存目录失败: {}", e));
+        return IpcResponse::fail(format!("创建更新缓存目录失败: {}", e));
     }
 
     let safe_name = sanitize_filename(&req.file_name);
     let target_path = update_dir.join(safe_name);
     let mut out = match File::create(&target_path) {
         Ok(f) => f,
-        Err(e) => return IpcResponse::err(format!("写入更新包失败: {}", e)),
+        Err(e) => return IpcResponse::fail(format!("写入更新包失败: {}", e)),
     };
 
     let mut reader = resp.into_reader();
     let bytes_written = match copy(&mut reader, &mut out) {
         Ok(n) => n,
-        Err(e) => return IpcResponse::err(format!("下载更新包中断: {}", e)),
+        Err(e) => return IpcResponse::fail(format!("下载更新包中断: {}", e)),
     };
 
     let launched = if req.launch_after_download {
@@ -277,7 +277,7 @@ fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
         false
     };
 
-    IpcResponse::ok(PullUpdateResult {
+    IpcResponse::success(PullUpdateResult {
         saved_path: target_path.to_string_lossy().to_string(),
         bytes_written,
         launched,
