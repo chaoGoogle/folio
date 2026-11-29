@@ -28,12 +28,28 @@ pub struct HighFidelityDocxResult {
 }
 
 fn find_soffice() -> Option<PathBuf> {
+    for info in crate::engine::detect_available_engines() {
+        if info.engine == crate::engine::ConvertEngine::LibreOffice && info.available {
+            if let Some(p) = info.executable_path {
+                return Some(p);
+            }
+        }
+    }
     for cand in ["soffice", "libreoffice", "/usr/bin/soffice", "/usr/bin/libreoffice"] {
         if Command::new(cand).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
             return Some(PathBuf::from(cand));
         }
     }
     None
+}
+
+fn path_to_file_uri(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
 }
 
 fn find_pdf2docx_cli() -> Option<PathBuf> {
@@ -83,7 +99,7 @@ pub fn pdf_to_docx_high_fidelity(
         let tmp_out_dir = std::env::temp_dir().join(format!("lo_hf_out_{}", std::process::id()));
         let _ = fs::create_dir_all(&tmp_out_dir);
         let status = Command::new(soffice)
-            .arg(format!("-env:UserInstallation=file://{}", tmp_profile.display()))
+            .arg(format!("-env:UserInstallation={}", path_to_file_uri(&tmp_profile)))
             .arg("--headless")
             .arg("--nologo")
             .arg("--nofirststartwizard")

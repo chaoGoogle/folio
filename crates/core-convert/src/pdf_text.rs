@@ -60,12 +60,29 @@ fn has_tounicode_fonts(doc: &Document, page_id: lopdf::ObjectId) -> bool {
     fonts.values().any(|font_dict| font_dict.has(b"ToUnicode"))
 }
 
+fn detect_utf16_fonts(doc: &Document, page_id: lopdf::ObjectId) -> std::collections::HashSet<Vec<u8>> {
+    let mut set = std::collections::HashSet::new();
+    if let Ok(fonts) = doc.get_page_fonts(page_id) {
+        for (name, font_dict) in fonts {
+            if let Ok(enc) = font_dict.get(b"Encoding").and_then(|o| o.as_name()) {
+                let enc_str = String::from_utf8_lossy(enc);
+                if enc_str.contains("UTF16") || enc_str.contains("UCS2") {
+                    set.insert(name);
+                }
+            }
+        }
+    }
+    set
+}
+
 fn extract_page_content_text(doc: &Document, page_id: lopdf::ObjectId) -> String {
     let content_bytes = doc.get_page_content(page_id);
     let content = match lopdf::content::Content::decode(&content_bytes) {
         Ok(c) => c,
         Err(_) => return String::new(),
     };
+    let utf16_fonts = detect_utf16_fonts(doc, page_id);
+    let mut active_font_is_utf16 = false;
 
     let mut lines = Vec::new();
     let mut current_line = String::new();
@@ -104,16 +121,21 @@ fn extract_page_content_text(doc: &Document, page_id: lopdf::ObjectId) -> String
                     last_y = None;
                 }
             }
+            "Tf" => {
+                if let Some(lopdf::Object::Name(font_name)) = op.operands.first() {
+                    active_font_is_utf16 = utf16_fonts.contains(font_name);
+                }
+            }
             "Tj" => {
                 if let Some(lopdf::Object::String(bytes, _)) = op.operands.first() {
-                    current_line.push_str(&decode_pdf_string_bytes(bytes));
+                    current_line.push_str(&decode_pdf_string_bytes(bytes, active_font_is_utf16));
                 }
             }
             "TJ" => {
                 if let Some(lopdf::Object::Array(items)) = op.operands.first() {
                     for item in items {
                         if let lopdf::Object::String(bytes, _) = item {
-                            current_line.push_str(&decode_pdf_string_bytes(bytes));
+                            current_line.push_str(&decode_pdf_string_bytes(bytes, active_font_is_utf16));
                         }
                     }
                 }
@@ -134,10 +156,17 @@ fn object_to_f32(obj: &lopdf::Object) -> Option<f32> {
     }
 }
 
-fn decode_pdf_string_bytes(bytes: &[u8]) -> String {
+fn decode_pdf_string_bytes(bytes: &[u8], is_utf16_cmap: bool) -> String {
     // 处理 UTF-16BE BOM (FE FF)
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&u16s);
+    }
+    if is_utf16_cmap && bytes.len() >= 2 && bytes.len() % 2 == 0 {
+        let u16s: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();

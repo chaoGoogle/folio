@@ -149,8 +149,17 @@ pub fn pdf_to_docx(
     })
 }
 
+fn sanitize_xml_1_0(text: &str) -> String {
+    text.chars()
+        .filter(|&c| {
+            matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+        })
+        .collect()
+}
+
 fn render_paragraph(text: &str, style: Option<&str>, font_name: &str, size_half_pts: u32) -> String {
-    let escaped_text = escape(text);
+    let clean_text = sanitize_xml_1_0(text);
+    let escaped_text = escape(&clean_text);
     let escaped_font = escape(font_name);
     let p_pr = match style {
         Some(s) => format!(r#"<w:pPr><w:pStyle w:val="{}"/></w:pPr>"#, escape(s)),

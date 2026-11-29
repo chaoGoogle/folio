@@ -334,9 +334,22 @@ fn inject_fragments_into_body(doc_xml: &[u8], fragments: &[Vec<u8>]) -> Result<V
         .rfind("</w:body>")
         .ok_or_else(|| DocxError::InvalidDocx("missing </w:body> closing tag".to_string()))?;
 
-    let insert_pos = match doc_str[..body_end].rfind("<w:sectPr") {
-        Some(sect_pos) => sect_pos,
-        None => body_end,
+    let before_body_end = doc_str[..body_end].trim_end();
+    let insert_pos = if before_body_end.ends_with("</w:sectPr>") || before_body_end.ends_with("/>") {
+        match before_body_end.rfind("<w:sectPr") {
+            Some(sect_pos) => {
+                // Ensure this <w:sectPr is NOT nested inside </w:pPr>
+                let tail = &before_body_end[sect_pos..];
+                if tail.ends_with("</w:sectPr>") || (tail.ends_with("/>") && !tail.contains("</")) {
+                    sect_pos
+                } else {
+                    body_end
+                }
+            }
+            None => body_end,
+        }
+    } else {
+        body_end
     };
 
     doc_str.insert_str(insert_pos, &combined);

@@ -387,14 +387,45 @@ fn write_pdf_from_ofd_pages(output: &Path, pages: &[OfdPageData]) -> Result<(), 
     let mut doc = Document::with_version("1.4");
     let pages_id = doc.new_object_id();
 
-    let font_id = doc.add_object(dictionary! {
+    let font_ascii_id = doc.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
         "BaseFont" => "Helvetica",
     });
+    let cid_desc_id = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => "STSong-Light",
+        "Flags" => 4,
+        "FontBBox" => vec![(-250).into(), (-250).into(), 1200.into(), 1000.into()],
+        "ItalicAngle" => 0,
+        "Ascent" => 880,
+        "Descent" => -120,
+        "CapHeight" => 800,
+        "StemV" => 80,
+    });
+    let cid_font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "CIDFontType0",
+        "BaseFont" => "STSong-Light",
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("GB1"),
+            "Supplement" => 4,
+        },
+        "FontDescriptor" => Object::Reference(cid_desc_id),
+        "DW" => 1000,
+    });
+    let font_cjk_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => "STSong-Light",
+        "Encoding" => "UniGB-UTF16-H",
+        "DescendantFonts" => vec![Object::Reference(cid_font_id)],
+    });
     let resources_id = doc.add_object(dictionary! {
         "Font" => dictionary! {
-            "F1" => font_id,
+            "F1" => font_ascii_id,
+            "F2" => font_cjk_id,
         },
     });
 
@@ -408,10 +439,14 @@ fn write_pdf_from_ofd_pages(output: &Path, pages: &[OfdPageData]) -> Result<(), 
             let x_pt = (block.x_mm * MM_TO_PT).clamp(0.0, width_pt);
             // OFD 原点在左上角，PDF 原点在左下角
             let y_pt = (height_pt - block.y_mm * MM_TO_PT).clamp(12.0, height_pt - 12.0);
-            let encoded = encode_pdf_literal_or_hex(&block.text);
+            let (font_ref, encoded) = if block.text.is_ascii() {
+                ("/F1", encode_pdf_literal_or_hex(&block.text))
+            } else {
+                ("/F2", encode_pdf_utf16be_hex(&block.text))
+            };
             content.push_str(&format!(
-                "BT\n/F1 {:.2} Tf\n1 0 0 1 {:.2} {:.2} Tm\n{} Tj\nET\n",
-                block.font_size_pt, x_pt, y_pt, encoded
+                "BT\n{} {:.2} Tf\n1 0 0 1 {:.2} {:.2} Tm\n{} Tj\nET\n",
+                font_ref, block.font_size_pt, x_pt, y_pt, encoded
             ));
         }
 
@@ -443,6 +478,17 @@ fn write_pdf_from_ofd_pages(output: &Path, pages: &[OfdPageData]) -> Result<(), 
     doc.save(output)
         .map_err(|e| ConvertError::PdfError(e.to_string()))?;
     Ok(())
+}
+
+/// 使用不带 BOM 的 UTF-16BE Hex 字符串（配合 `/Encoding /UniGB-UTF16-H` 的 Type0 CIDFont 渲染中文）
+fn encode_pdf_utf16be_hex(text: &str) -> String {
+    let mut hex = String::with_capacity(text.len() * 4 + 2);
+    hex.push('<');
+    for unit in text.encode_utf16() {
+        hex.push_str(&format!("{unit:04X}"));
+    }
+    hex.push('>');
+    hex
 }
 
 /// ASCII 文本使用 PDF 字面量字符串 `(...)`，包含非 ASCII 字符（如中文）时使用 UTF-16BE Hex 字符串 `<FEFF...>`

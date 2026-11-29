@@ -41,7 +41,7 @@ pub struct CleanMetadataReport {
     pub removed_comment_markers: usize,
 }
 
-const CORE_SENSITIVE_FIELDS: &[&[u8]] = &[
+const CORE_TEXT_FIELDS: &[&[u8]] = &[
     b"creator",
     b"lastModifiedBy",
     b"title",
@@ -49,6 +49,11 @@ const CORE_SENSITIVE_FIELDS: &[&[u8]] = &[
     b"description",
     b"keywords",
     b"category",
+];
+
+/// Typed W3CDTF date / integer elements in `docProps/core.xml` that MUST be removed as whole
+/// elements (never left empty, which causes Microsoft Word to report corrupt `core.xml`).
+const CORE_TYPED_ELEMENTS_TO_STRIP: &[&[u8]] = &[
     b"lastPrinted",
     b"revision",
     b"created",
@@ -72,9 +77,11 @@ pub fn clean_docx_metadata(
 
     if options.clean_core_props {
         if let Some(core_xml) = archive.get("docProps/core.xml") {
-            let (cleaned, count) = clear_xml_element_texts(core_xml, CORE_SENSITIVE_FIELDS)?;
-            scrubbed_core_fields = count;
-            archive.set("docProps/core.xml", cleaned);
+            let (text_cleaned, text_count) = clear_xml_element_texts(core_xml, CORE_TEXT_FIELDS)?;
+            let (fully_cleaned, stripped_count) =
+                strip_xml_elements(&text_cleaned, CORE_TYPED_ELEMENTS_TO_STRIP)?;
+            scrubbed_core_fields = text_count + stripped_count;
+            archive.set("docProps/core.xml", fully_cleaned);
         }
     }
 

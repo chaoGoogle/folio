@@ -26,7 +26,6 @@ pub fn compress_pdf<P: AsRef<Path>, Q: AsRef<Path>>(
     let mut doc = Document::load(input)?;
 
     let pruned = doc.prune_objects();
-    doc.delete_zero_length_streams();
     doc.compress();
     doc.renumber_objects();
 
