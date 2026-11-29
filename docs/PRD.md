@@ -1,12 +1,12 @@
-# Folio 轻笺 产品需求与架构文档（v0.4.1）
+# Folio 轻笺 产品需求与架构文档（v0.5.0）
 
 ## 1. 产品概述
 
 - **产品名称**：**Folio 轻笺**
-- **当前版本**：`v0.4.1`
-- **目标平台**：Windows x64（NSIS 安装包 `Folio_0.4.1_x64-setup.exe`，应用标识 `com.folio.desktop`，体积约 2.6 MB）
+- **当前版本**：`v0.5.0`
+- **目标平台**：Windows x64（NSIS 安装包 `Folio_0.5.0_x64-setup.exe`，应用标识 `com.folio.desktop`，支持数字签名与静默原位覆盖更新）
 - **核心定位**：基于 Rust + Tauri 2.0 的本地离线 Word / PDF 文档处理工具，采用**纯 Rust 微内核 + 按需渲染插件**架构，日常文档处理无需安装 Microsoft Office 或 WPS。
-- **代码仓库**：`https://github.com/chaoGoogle/folio`（由原 `chaoGoogle/local-doc-toolkit` 迁移重命名）
+- **代码仓库**：`https://github.com/chaoGoogle/folio`（支持设置页配置 Gitee 国内镜像仓库与国内加速源）
 
 ---
 
@@ -32,6 +32,14 @@
 - **PDF 转 Markdown**（`cmd_pdf_to_markdown`）：按页码与章节结构化提取纯文本 Markdown。
 - **OFD 转 PDF**（`cmd_ofd_to_pdf`）：纯 Rust 解析国标 OFD 归档并转换为标准 PDF。
 - **批量重命名预检**（`cmd_preview_batch_rename`）：按前缀与起始编号预览文件夹重命名映射并检测重名冲突。
+
+### 2.4 转换记录、设置与桌面体验
+- **本地转换记录**（`cmd_get_history` / `cmd_clear_history`）：自动持久化保存最近 200 条文档转换记录至 `%LOCALAPPDATA%\Folio\data\history.json`，支持一键定位输出目录。
+- **系统设置中心**（`cmd_get_settings` / `cmd_save_settings`）：集中管理深浅色主题、关闭窗口行为（每次询问 / 最小化到托盘常驻后台 / 直接退出）、Gitee 镜像仓库、国内加速开关、启动自动检查更新、Pdfium 依赖完整性校验/下载/删除以及运行日志查看。
+- **系统托盘与常驻后台**：支持最小化至系统托盘并一键恢复窗口或退出。
+- **安装后首次启动动画**：仅在安装后首次启动时展示品牌入场过渡动画（通过 `settings.json` 的 `first_launch_done` 持久化控制）。
+- **本地运行日志**（`cmd_get_recent_logs`）：按日写入 `%LOCALAPPDATA%\Folio\logs\folio-YYYY-MM-DD.log`，记录启动、更新重试、插件操作与转换异常。
+- **单屏首页**：工作台首页采用自适应紧凑布局，在默认与最小窗口尺寸下均无上下滚动条。
 
 ---
 
@@ -98,11 +106,12 @@
 
 ---
 
-## 6. 更新机制（`latest.json`）
+## 6. 更新机制（多源回退、低 CPU 重试与静默原位覆盖）
 
 - 彻底弃用易触发未登录 403 限流的 `api.github.com`。
-- CI 发布时自动生成静态清单 `latest.json`（包含 `version`、`tag`、`name`、`notes`、`published_at`、`release_url` 及各产物的 `name`、`url`、`size`、`sha256`）并上传至 GitHub Release。
-- 客户端请求 `https://github.com/chaoGoogle/folio/releases/latest/download/latest.json`（8 秒超时），走 GitHub 静态 CDN，支持 `cmd_pull_update` 拉取安装包并启动安装。
+- CI 发布时自动生成静态清单 `latest.json` 并执行 Windows 代码签名（支持 `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` 正式证书，未配置时生成 `CN=Folio` 自签名证书及 `Folio-Public.cer`）。
+- 客户端按 `Gitee 镜像（若配置） -> 国内加速源（若开启） -> GitHub 官方源` 顺序请求 `latest.json`；启动异步检查失败时采用 `[15s, 60s, 180s]` 低 CPU 退避重试（最多 3 次）。
+- 有新版本时侧边栏显示红色徽章与「立即安装」按钮，无新版本时不显示冗余提示；下载完成后通过 NSIS `/S /D=<原安装目录>` 静默覆盖原位置并自动退出主进程。
 
 ---
 

@@ -1,15 +1,28 @@
 import {
   callIpc,
   checkForUpdates,
+  clearHistory,
+  deletePlugin,
   detectEngines,
   getAppInfo,
+  getHistory,
   getPluginStatus,
+  getRecentLogs,
+  getSettings,
+  installPlugin,
   isTauriRuntime,
+  openPath,
+  performClose,
   pickFiles,
   pickFolder,
   pickSaveFile,
   pullUpdate,
+  saveSettings,
+  subscribeCloseRequested,
   subscribeNativeDragDrop,
+  verifyPlugin,
+  type AppInfo,
+  type AppSettings,
   type UpdateCheckResult,
 } from "./tauriBridge";
 
@@ -28,13 +41,34 @@ const SECTION_META: Record<string, { title: string; desc: string }> = {
   },
   convert: {
     title: "转换与批量",
-    desc: "PDF / Word / Markdown / OFD 互转与文件夹批量重命名预检。",
+    desc: "PDF / Word / 图片 / Markdown / OFD 互转与文件夹批量重命名预检。",
+  },
+  history: {
+    title: "转换记录",
+    desc: "查看本地持久化的文档处理历史，快速定位输出文件与排查异常。",
+  },
+  settings: {
+    title: "系统设置",
+    desc: "管理主题外观、托盘常驻、更新源与国内加速、按需依赖插件及运行日志。",
   },
 };
+
+const UPDATE_RETRY_DELAYS_MS = [15_000, 60_000, 180_000];
 
 let currentSection = "home";
 let currentTool = "pdf-merge";
 let latestUpdateInfo: UpdateCheckResult | null = null;
+let currentAppInfo: AppInfo | null = null;
+let currentSettings: AppSettings = {
+  theme: "light",
+  close_action: "ask",
+  gitee_repo: "",
+  use_cn_mirror: true,
+  first_launch_done: true,
+  auto_check_updates: true,
+};
+let updateRetryCount = 0;
+let updateRetryTimer: number | null = null;
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -43,12 +77,12 @@ function $(id: string): HTMLElement {
 }
 
 function setVal(id: string, value: string) {
-  const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null;
+  const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
   if (el) el.value = value;
 }
 
 function val(id: string): string {
-  return ((document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? "").trim();
+  return ((document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null)?.value ?? "").trim();
 }
 
 function deriveOutputPath(inputPath: string, suffix: string, newExt?: string): string {
@@ -107,23 +141,37 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
   }
 }
 
+function applyTheme(theme: "light" | "dark") {
+  document.documentElement.setAttribute("data-theme", theme);
+  $("btn-toggle-theme").textContent = theme === "dark" ? "浅色" : "深色";
+  setVal("set-theme", theme);
+}
+
 function switchSection(section: string, tool?: string) {
   currentSection = section;
   document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.section === section);
   });
-  ["home", "pdf", "word", "convert"].forEach((name) => {
+  ["home", "pdf", "word", "convert", "history", "settings"].forEach((name) => {
     $(`section-${name}`).classList.toggle("hidden", name !== section);
   });
+  $("main-area").classList.toggle("home-fit", section === "home");
+
   const meta = SECTION_META[section] ?? SECTION_META.home;
   $("page-title").textContent = meta.title;
   $("page-desc").textContent = meta.desc;
 
   if (tool) {
     activateToolTab(section, tool);
-  } else if (section !== "home") {
+  } else if (["pdf", "word", "convert"].includes(section)) {
     const activeTab = $(`section-${section}`).querySelector<HTMLButtonElement>(".tab-btn.active");
     if (activeTab?.dataset.tool) currentTool = activeTab.dataset.tool;
+  }
+
+  if (section === "history") {
+    void loadHistoryUI();
+  } else if (section === "settings") {
+    void loadSettingsUI();
   }
 }
 
@@ -140,7 +188,7 @@ function activateToolTab(group: string, tool: string) {
 
 function applyDroppedPaths(paths: string[]) {
   if (paths.length === 0) return;
-  if (currentSection === "home") {
+  if (currentSection === "home" || currentSection === "history" || currentSection === "settings") {
     const first = paths[0].toLowerCase();
     if (first.endsWith(".docx")) {
       switchSection("word", "docx-replace");
@@ -184,26 +232,24 @@ function applyDroppedPaths(paths: string[]) {
 }
 
 let cachedExternalEngines: string[] | null = null;
-let cachedPdfiumInstalled: boolean | null = null;
+let cachedPdfiumValid: boolean | null = null;
 
-function renderEngineCards(availExternal: string[] | null, pdfiumInstalled: boolean | null) {
+function renderEngineCards(availExternal: string[] | null, pdfiumValid: boolean | null) {
   cachedExternalEngines = availExternal;
-  cachedPdfiumInstalled = pdfiumInstalled;
+  cachedPdfiumValid = pdfiumValid;
 
   if (availExternal !== null) {
     $("status-text").textContent =
       availExternal.length > 0
-        ? `内置核心引擎就绪 · 增强通道：${availExternal.join(" / ")}`
-        : "内置纯 Rust 核心就绪（无需 WPS / Office）";
+        ? `内置核心就绪 · 增强：${availExternal.join(" / ")}`
+        : "内置纯 Rust 核心就绪";
   }
 
   const list = $("engine-list");
   list.innerHTML = "";
 
   const pdfiumBadge =
-    pdfiumInstalled === true
-      ? "已安装"
-      : "首次使用时自动下载（约 4 MB）";
+    pdfiumValid === true ? "已安装 · 完整" : "按需自动下载（约 4 MB）";
 
   const extBadge =
     availExternal === null
@@ -214,9 +260,9 @@ function renderEngineCards(availExternal: string[] | null, pdfiumInstalled: bool
 
   const extDetail =
     availExternal === null
-      ? "点击「重新探测」检测本机 Office / WPS / LibreOffice（启动时不扫描，确保秒开）。"
+      ? "点击「重新探测」检测本机 Office / WPS / LibreOffice（启动不扫描）。"
       : availExternal.length > 0
-        ? "复杂 Word/PDF 互转将自动优先调用本机已安装的 Office / WPS / LibreOffice。"
+        ? "复杂 Word/PDF 互转自动优先调用本机已安装的 Office / WPS / LibreOffice。"
         : "未检测到 WPS/Office/LibreOffice，不影响内置核心使用。";
 
   const cards = [
@@ -229,11 +275,11 @@ function renderEngineCards(availExternal: string[] | null, pdfiumInstalled: bool
     {
       name: "Pdfium 渲染插件",
       badge: pdfiumBadge,
-      active: pdfiumInstalled === true,
+      active: pdfiumValid === true,
       detail:
-        pdfiumInstalled === true
+        pdfiumValid === true
           ? "已缓存至 %LOCALAPPDATA%\\Folio\\plugins，离线支持高清 PDF 转图。"
-          : "仅在首次使用「PDF 转图片」时自动下载至本地插件目录，之后永久离线复用。",
+          : "首次使用「PDF 转图片」前自动校验并下载，也可在「设置」中手动管理。",
     },
     {
       name: "可选外部排版引擎",
@@ -260,67 +306,103 @@ function renderEngineCards(availExternal: string[] | null, pdfiumInstalled: bool
 async function refreshEngines(force = true) {
   const [external, plugins] = await Promise.all([detectEngines(force), getPluginStatus()]);
   const availExternal = external.filter((e) => e.available).map((e) => e.engine);
-  const pdfiumInstalled = plugins.some((p) => p.id === "pdfium" && p.installed);
-  renderEngineCards(availExternal, pdfiumInstalled);
+  const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
+  renderEngineCards(availExternal, pdfiumValid);
+}
+
+function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
+  const badge = $("sidebar-update-badge");
+  const openBtn = $("btn-open-update");
+
+  if (info && info.has_update) {
+    badge.textContent = `新版 v${info.latest_version}`;
+    badge.classList.remove("hidden");
+    badge.classList.add("has-new");
+    openBtn.textContent = `立即安装 v${info.latest_version}`;
+    openBtn.classList.remove("btn-primary");
+    openBtn.classList.add("btn-danger");
+  } else {
+    badge.textContent = "";
+    badge.classList.add("hidden");
+    badge.classList.remove("has-new");
+    openBtn.textContent = "检查更新";
+    openBtn.classList.remove("btn-danger");
+    openBtn.classList.add("btn-primary");
+  }
 }
 
 async function runCheckUpdates(silent = false) {
   const checkBtn = $("btn-check-update-now") as HTMLButtonElement;
   const pullBtn = $("btn-pull-update-now") as HTMLButtonElement;
-  const badge = $("sidebar-update-badge");
 
   checkBtn.disabled = true;
-  checkBtn.textContent = "正在拉取版本清单…";
+  checkBtn.textContent = "正在检查更新…";
   pullBtn.classList.add("hidden");
 
   try {
     const res = await checkForUpdates();
     if (!res.ok || !res.data) {
+      updateSidebarUpdateUI(null);
       if (!silent) {
         showResult("upd-status", false, res.error ?? "检查更新失败");
+      } else if (updateRetryCount < UPDATE_RETRY_DELAYS_MS.length) {
+        const delay = UPDATE_RETRY_DELAYS_MS[updateRetryCount];
+        updateRetryCount += 1;
+        if (updateRetryTimer !== null) window.clearTimeout(updateRetryTimer);
+        updateRetryTimer = window.setTimeout(() => void runCheckUpdates(true), delay);
       }
-      badge.textContent = "离线";
-      badge.classList.remove("has-new");
       return;
     }
 
+    updateRetryCount = 0;
     const info = res.data;
     latestUpdateInfo = info;
     $("upd-current").textContent = `v${info.current_version}`;
     $("upd-latest").textContent = `v${info.latest_version}`;
-    $("upd-notes").textContent = info.release_notes || info.release_name || "无更新说明";
+    $("upd-notes").textContent =
+      `[来源：${info.source_used || "官方源"}]\n` +
+      (info.release_notes || info.release_name || "无更新说明");
+
+    updateSidebarUpdateUI(info);
 
     if (info.has_update) {
-      badge.textContent = `新版 v${info.latest_version}`;
-      badge.classList.add("has-new");
       const sizeText = info.asset_size_bytes
         ? `（${(info.asset_size_bytes / 1048576).toFixed(2)} MB）`
         : "";
+      pullBtn.classList.remove("hidden");
       if (info.asset_download_url && info.asset_name) {
-        pullBtn.classList.remove("hidden");
-        pullBtn.textContent = `立即拉取 ${info.asset_name}${sizeText}`;
+        pullBtn.textContent = `一键下载并覆盖安装 ${info.asset_name}${sizeText}`;
+      } else {
+        pullBtn.textContent = `前往发布页下载 v${info.latest_version}`;
       }
       if (!silent) {
-        showResult("upd-status", true, `检测到新版本 v${info.latest_version}，点击右下角即可拉取并启动安装。`);
+        showResult(
+          "upd-status",
+          true,
+          `检测到新版本 v${info.latest_version}，点击右下角红色按钮即可下载并自动覆盖安装到原位置。`
+        );
       }
-    } else {
-      badge.textContent = "已是最新";
-      badge.classList.remove("has-new");
-      if (!silent) {
-        showResult("upd-status", true, `当前 v${info.current_version} 已是最新正式版本。`);
-      }
+    } else if (!silent) {
+      showResult("upd-status", true, `当前 v${info.current_version} 已是最新版本。`);
     }
   } finally {
     checkBtn.disabled = false;
-    checkBtn.textContent = "检查最新 Release";
+    checkBtn.textContent = "重新检查更新";
   }
 }
 
 async function runPullUpdate() {
-  if (!latestUpdateInfo?.asset_download_url || !latestUpdateInfo?.asset_name) return;
+  if (!latestUpdateInfo) return;
+  if (!latestUpdateInfo.asset_download_url || !latestUpdateInfo.asset_name) {
+    if (latestUpdateInfo.release_url) {
+      window.open(latestUpdateInfo.release_url, "_blank");
+    }
+    return;
+  }
+
   const pullBtn = $("btn-pull-update-now") as HTMLButtonElement;
   pullBtn.disabled = true;
-  pullBtn.textContent = "正在从 GitHub 拉取安装包…";
+  pullBtn.textContent = "正在下载安装包…";
 
   try {
     const res = await pullUpdate(
@@ -333,9 +415,11 @@ async function runPullUpdate() {
       showResult(
         "upd-status",
         true,
-        res.data.launched
-          ? `安装包已拉取完成（${mb} MB）并已自动启动安装程序：`
-          : `安装包已拉取完成（${mb} MB），请打开以下路径安装：`,
+        res.data.silent_inplace
+          ? `安装包已下载完成（${mb} MB），正在静默覆盖安装到原目录，软件即将自动退出完成升级…`
+          : res.data.launched
+            ? `安装包已下载完成（${mb} MB）并已启动安装程序：`
+            : `安装包已下载完成（${mb} MB），请手动打开安装：`,
         res.data.saved_path
       );
     } else {
@@ -343,8 +427,130 @@ async function runPullUpdate() {
     }
   } finally {
     pullBtn.disabled = false;
-    pullBtn.textContent = "重新拉取并启动安装";
+    pullBtn.textContent = "重新下载并覆盖安装";
   }
+}
+
+async function loadHistoryUI() {
+  const list = $("history-list");
+  const records = await getHistory();
+  list.innerHTML = "";
+  if (records.length === 0) {
+    list.innerHTML = `<div class="field-hint" style="padding:20px 0;text-align:center;">暂无转换记录，执行任意 PDF / Word / 转换任务后将自动保存在本地。</div>`;
+    return;
+  }
+
+  for (const r of records) {
+    const item = document.createElement("div");
+    item.className = "history-item";
+
+    const meta = document.createElement("div");
+    meta.className = "history-meta";
+    meta.innerHTML = `
+      <div class="history-head">
+        <span class="history-title">${r.tool_label}</span>
+        <span class="${r.success ? "history-badge-ok" : "history-badge-err"}">${r.success ? "成功" : "失败"}</span>
+        <span class="history-time">${r.timestamp} · ${r.duration_ms} ms</span>
+      </div>
+      <div class="history-path">${r.summary}</div>
+      ${r.output ? `<div class="history-time">输出：${r.output}</div>` : ""}
+    `;
+    item.appendChild(meta);
+
+    if (r.output) {
+      const openBtn = document.createElement("button");
+      openBtn.className = "btn btn-sm";
+      openBtn.type = "button";
+      openBtn.textContent = "打开位置";
+      openBtn.addEventListener("click", () => void openPath(r.output));
+      item.appendChild(openBtn);
+    }
+    list.appendChild(item);
+  }
+}
+
+async function renderPluginManager() {
+  const container = $("plugin-manager-list");
+  const plugins = await getPluginStatus();
+  container.innerHTML = "";
+
+  for (const p of plugins) {
+    const row = document.createElement("div");
+    row.className = "setting-row";
+    const sizeText = p.size_bytes > 0 ? `${(p.size_bytes / 1048576).toFixed(2)} MB` : `约 ${p.approx_size_mb} MB`;
+    const statusText = p.valid
+      ? `已安装且完整（${sizeText}）`
+      : p.installed
+        ? "文件不完整，建议重新下载"
+        : `未安装（${sizeText}）`;
+
+    const info = document.createElement("div");
+    info.className = "setting-info";
+    info.innerHTML = `
+      <div class="setting-label">${p.name} <span class="update-badge" style="margin-left:6px;${p.valid ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${statusText}</span></div>
+      <div class="setting-desc">${p.path}</div>
+    `;
+
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.gap = "8px";
+
+    const dlBtn = document.createElement("button");
+    dlBtn.className = "btn btn-primary btn-sm";
+    dlBtn.type = "button";
+    dlBtn.textContent = p.valid ? "重新下载" : "下载插件";
+    dlBtn.addEventListener("click", async () => {
+      dlBtn.disabled = true;
+      dlBtn.textContent = "下载中…";
+      showResult("result-plugins", true, `正在下载 ${p.name}…`);
+      const res = await installPlugin(p.id);
+      if (res.ok) {
+        showResult("result-plugins", true, `${p.name} 下载并校验完成。`);
+        renderEngineCards(cachedExternalEngines, true);
+      } else {
+        showResult("result-plugins", false, res.error ?? "下载失败");
+      }
+      await renderPluginManager();
+    });
+    actions.appendChild(dlBtn);
+
+    if (p.installed) {
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn btn-sm btn-danger-outline";
+      delBtn.type = "button";
+      delBtn.textContent = "删除";
+      delBtn.addEventListener("click", async () => {
+        delBtn.disabled = true;
+        const res = await deletePlugin(p.id);
+        if (res.ok) {
+          showResult("result-plugins", true, `已删除 ${p.name}，释放本地空间。`);
+          renderEngineCards(cachedExternalEngines, false);
+        } else {
+          showResult("result-plugins", false, res.error ?? "删除失败");
+        }
+        await renderPluginManager();
+      });
+      actions.appendChild(delBtn);
+    }
+
+    row.appendChild(info);
+    row.appendChild(actions);
+    container.appendChild(row);
+  }
+}
+
+async function loadSettingsUI() {
+  currentSettings = await getSettings();
+  setVal("set-theme", currentSettings.theme);
+  setVal("set-close-action", currentSettings.close_action);
+  setVal("set-gitee-repo", currentSettings.gitee_repo);
+  ($("set-cn-mirror") as HTMLInputElement).checked = currentSettings.use_cn_mirror;
+  ($("set-auto-update") as HTMLInputElement).checked = currentSettings.auto_check_updates;
+  if (currentAppInfo?.logs_dir) {
+    $("set-logs-dir").textContent = `日志目录：${currentAppInfo.logs_dir}`;
+  }
+  await renderPluginManager();
+  $("log-viewer").textContent = await getRecentLogs(120);
 }
 
 async function runTool(action: string) {
@@ -360,13 +566,13 @@ async function runTool(action: string) {
 
   if (action === "pdf-split") {
     const input = val("pdf-split-input");
-    const ranges = val("pdf-split-ranges");
-    const out_dir = val("pdf-split-outdir");
+    const ranges_spec = val("pdf-split-ranges");
+    const output_dir = val("pdf-split-outdir");
     const prefix = val("pdf-split-prefix") || "part";
-    if (!input || !ranges || !out_dir) {
+    if (!input || !ranges_spec || !output_dir) {
       return showResult("result-pdf", false, "请选择源 PDF、页码范围与输出文件夹。");
     }
-    const res = await callIpc<string[]>("cmd_split_pdf_ranges", { input, ranges, out_dir, prefix });
+    const res = await callIpc<string[]>("cmd_split_pdf_ranges", { input, ranges_spec, output_dir, prefix });
     return showResult("result-pdf", res.ok, res.ok ? "拆分完成" : (res.error ?? "执行失败"), res.data);
   }
 
@@ -434,14 +640,13 @@ async function runTool(action: string) {
     const input = val("conv-p2i-input");
     const output_dir = val("conv-p2i-outdir");
     const dpi = Number(val("conv-p2i-dpi") || "150");
-    const format = (document.getElementById("conv-p2i-format") as HTMLSelectElement | null)?.value || "png";
+    const format = val("conv-p2i-format") || "png";
     if (!input || !output_dir) {
       return showResult("result-convert", false, "请选择源 PDF 文件与输出文件夹。");
     }
-    const plugins = await getPluginStatus();
-    const pdfiumInstalled = plugins.some((p) => p.id === "pdfium" && p.installed);
-    if (!pdfiumInstalled) {
-      showResult("result-convert", true, "首次使用：正在自动下载 Pdfium 渲染插件（约 4 MB），之后永久离线复用…");
+    const check = await verifyPlugin("pdfium");
+    if (!check.data?.valid) {
+      showResult("result-convert", true, "首次使用或依赖不完整：正在自动下载并校验 Pdfium 渲染插件（约 4 MB）…");
     }
     const res = await callIpc<string[]>("cmd_pdf_to_images", { input, output_dir, dpi, format });
     if (res.ok) {
@@ -474,11 +679,27 @@ async function runTool(action: string) {
   if (action === "batch-rename") {
     const dir = val("rename-dir");
     const prefix = val("rename-prefix");
-    const start = Number(val("rename-start") || "1");
+    const start_index = Number(val("rename-start") || "1");
     if (!dir) return showResult("result-convert", false, "请选择目标文件夹。");
-    const res = await callIpc("cmd_preview_batch_rename", { dir, prefix, start, pad: 3 });
+    const res = await callIpc("cmd_preview_batch_rename", {
+      files: [dir],
+      prefix,
+      start_index,
+      index_digits: 3,
+    });
     return showResult("result-convert", res.ok, res.ok ? "重命名计划预览已生成" : (res.error ?? "执行失败"), res.data);
   }
+}
+
+function showFirstLaunchSplashOnce() {
+  const splash = $("first-launch-splash");
+  splash.classList.remove("hidden");
+  const dismiss = () => {
+    splash.classList.add("fade-out");
+    window.setTimeout(() => splash.classList.add("hidden"), 460);
+  };
+  splash.addEventListener("click", dismiss, { once: true });
+  window.setTimeout(dismiss, 1800);
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -502,7 +723,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Native file picker bindings (buttons + dropzones)
+  // Native file picker bindings
   document.querySelectorAll<HTMLElement>("[data-pick]").forEach((el) => {
     el.addEventListener("click", async () => {
       const targetId = el.dataset.pick || "";
@@ -547,27 +768,92 @@ document.addEventListener("DOMContentLoaded", async () => {
     btn.addEventListener("click", () => void runTool(btn.dataset.run || ""));
   });
 
-  // Theme toggle
-  const themeBtn = $("btn-toggle-theme");
-  themeBtn.addEventListener("click", () => {
-    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
-    themeBtn.textContent = isDark ? "深色" : "浅色";
+  // Theme toggle (persists to settings)
+  $("btn-toggle-theme").addEventListener("click", async () => {
+    const nextTheme = currentSettings.theme === "dark" ? "light" : "dark";
+    currentSettings = { ...currentSettings, theme: nextTheme };
+    applyTheme(nextTheme);
+    await saveSettings(currentSettings);
   });
 
-  // Single update modal trigger
-  const modal = $("update-modal");
+  // Update modal
+  const updateModal = $("update-modal");
   $("btn-open-update").addEventListener("click", () => {
-    modal.classList.add("open");
-    void runCheckUpdates(false);
+    updateModal.classList.add("open");
+    if (!latestUpdateInfo?.has_update) {
+      void runCheckUpdates(false);
+    }
   });
-  $("btn-close-update").addEventListener("click", () => modal.classList.remove("open"));
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.classList.remove("open");
+  $("btn-close-update").addEventListener("click", () => updateModal.classList.remove("open"));
+  updateModal.addEventListener("click", (e) => {
+    if (e.target === updateModal) updateModal.classList.remove("open");
   });
   $("btn-check-update-now").addEventListener("click", () => void runCheckUpdates(false));
   $("btn-pull-update-now").addEventListener("click", () => void runPullUpdate());
   $("btn-refresh-engines").addEventListener("click", () => void refreshEngines(true));
+
+  // History actions
+  $("btn-refresh-history").addEventListener("click", () => void loadHistoryUI());
+  $("btn-clear-history").addEventListener("click", async () => {
+    await clearHistory();
+    await loadHistoryUI();
+  });
+
+  // Settings actions
+  $("btn-save-settings").addEventListener("click", async () => {
+    const theme = (val("set-theme") === "dark" ? "dark" : "light") as "light" | "dark";
+    const close_action = (val("set-close-action") || "ask") as "ask" | "tray" | "exit";
+    const gitee_repo = val("set-gitee-repo");
+    const use_cn_mirror = ($("set-cn-mirror") as HTMLInputElement).checked;
+    const auto_check_updates = ($("set-auto-update") as HTMLInputElement).checked;
+
+    currentSettings = {
+      ...currentSettings,
+      theme,
+      close_action,
+      gitee_repo,
+      use_cn_mirror,
+      auto_check_updates,
+    };
+    applyTheme(theme);
+    const res = await saveSettings(currentSettings);
+    showResult("result-settings", res.ok, res.ok ? "设置已持久化保存。" : (res.error ?? "保存失败"));
+  });
+
+  $("btn-refresh-plugins").addEventListener("click", async () => {
+    const res = await verifyPlugin("pdfium");
+    await renderPluginManager();
+    showResult(
+      "result-plugins",
+      true,
+      res.data?.valid ? "Pdfium 插件完整性校验通过。" : "Pdfium 插件未安装或不完整，可点击下载。"
+    );
+  });
+
+  $("btn-refresh-logs").addEventListener("click", async () => {
+    $("log-viewer").textContent = await getRecentLogs(120);
+  });
+  $("btn-open-logs-dir").addEventListener("click", () => {
+    if (currentAppInfo?.logs_dir) void openPath(currentAppInfo.logs_dir);
+  });
+
+  // Close confirmation modal
+  const closeModal = $("close-modal");
+  $("btn-close-cancel").addEventListener("click", () => closeModal.classList.remove("open"));
+  $("btn-close-tray").addEventListener("click", async () => {
+    const remember = ($("close-remember") as HTMLInputElement).checked;
+    closeModal.classList.remove("open");
+    await performClose("tray", remember);
+  });
+  $("btn-close-exit").addEventListener("click", async () => {
+    const remember = ($("close-remember") as HTMLInputElement).checked;
+    closeModal.classList.remove("open");
+    await performClose("exit", remember);
+  });
+
+  await subscribeCloseRequested(() => {
+    closeModal.classList.add("open");
+  });
 
   // Native Tauri Drag & Drop
   await subscribeNativeDragDrop(
@@ -577,16 +863,28 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   );
 
-  // Initialize UI immediately (no blocking subprocess/network on startup)
+  // Instant UI init (no blocking subprocess or network)
   renderEngineCards(null, null);
-  const info = await getAppInfo();
-  $("sidebar-version").textContent = `v${info.version}`;
-  $("upd-current").textContent = `v${info.version}`;
+  currentAppInfo = await getAppInfo();
+  $("sidebar-version").textContent = `v${currentAppInfo.version}`;
+  $("upd-current").textContent = `v${currentAppInfo.version}`;
+
+  currentSettings = await getSettings();
+  applyTheme(currentSettings.theme);
+
+  if (!currentSettings.first_launch_done) {
+    showFirstLaunchSplashOnce();
+    currentSettings = { ...currentSettings, first_launch_done: true };
+    void saveSettings(currentSettings);
+  }
+
   if (isTauriRuntime()) {
     void getPluginStatus().then((plugins) => {
-      const pdfiumInstalled = plugins.some((p) => p.id === "pdfium" && p.installed);
-      renderEngineCards(cachedExternalEngines, pdfiumInstalled);
+      const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
+      renderEngineCards(cachedExternalEngines, pdfiumValid);
     });
-    setTimeout(() => void runCheckUpdates(true), 2500);
+    if (currentSettings.auto_check_updates) {
+      window.setTimeout(() => void runCheckUpdates(true), 2500);
+    }
   }
 });

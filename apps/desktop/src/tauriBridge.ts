@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 export interface IpcResponse<T> {
@@ -18,6 +19,30 @@ export interface AppInfo {
   os: string;
   arch: string;
   repo: string;
+  data_dir: string;
+  logs_dir: string;
+}
+
+export interface AppSettings {
+  theme: "light" | "dark";
+  close_action: "ask" | "tray" | "exit";
+  gitee_repo: string;
+  use_cn_mirror: boolean;
+  first_launch_done: boolean;
+  auto_check_updates: boolean;
+}
+
+export interface ConversionRecord {
+  id: string;
+  timestamp: string;
+  tool: string;
+  tool_label: string;
+  inputs: string[];
+  output: string;
+  success: boolean;
+  duration_ms: number;
+  summary: string;
+  error: string | null;
 }
 
 export interface UpdateCheckResult {
@@ -31,21 +56,34 @@ export interface UpdateCheckResult {
   asset_name: string | null;
   asset_download_url: string | null;
   asset_size_bytes: number | null;
+  source_used: string;
 }
 
 export interface PullUpdateResult {
   saved_path: string;
   bytes_written: number;
   launched: boolean;
+  silent_inplace: boolean;
 }
 
 export interface PluginStatus {
   id: string;
   name: string;
   installed: boolean;
+  valid: boolean;
   path: string;
+  size_bytes: number;
   approx_size_mb: number;
 }
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: "light",
+  close_action: "ask",
+  gitee_repo: "",
+  use_cn_mirror: true,
+  first_launch_done: false,
+  auto_check_updates: true,
+};
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -54,21 +92,87 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.4.1",
+      version: "0.5.0",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/folio",
+      data_dir: "%LOCALAPPDATA%\\Folio",
+      logs_dir: "%LOCALAPPDATA%\\Folio\\logs",
     };
   }
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.4.1",
+      version: "0.5.0",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/folio",
+      data_dir: "",
+      logs_dir: "",
     }
   );
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    try {
+      const raw = localStorage.getItem("folio_settings");
+      if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_SETTINGS };
+  }
+  const res = await invoke<IpcResponse<AppSettings>>("cmd_get_settings");
+  return res.data ?? { ...DEFAULT_SETTINGS };
+}
+
+export async function saveSettings(settings: AppSettings): Promise<IpcResponse<AppSettings>> {
+  if (!isTauriRuntime()) {
+    try {
+      localStorage.setItem("folio_settings", JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+    return { ok: true, data: settings, error: null };
+  }
+  return invoke<IpcResponse<AppSettings>>("cmd_save_settings", { settings });
+}
+
+export async function getHistory(): Promise<ConversionRecord[]> {
+  if (!isTauriRuntime()) return [];
+  const res = await invoke<IpcResponse<ConversionRecord[]>>("cmd_get_history");
+  return res.data ?? [];
+}
+
+export async function clearHistory(): Promise<IpcResponse<boolean>> {
+  if (!isTauriRuntime()) return { ok: true, data: true, error: null };
+  return invoke<IpcResponse<boolean>>("cmd_clear_history");
+}
+
+export async function getRecentLogs(maxLines = 120): Promise<string> {
+  if (!isTauriRuntime()) return "[浏览器预览模式] 运行日志将在桌面客户端记录至 %LOCALAPPDATA%\\Folio\\logs\\";
+  const res = await invoke<IpcResponse<string>>("cmd_get_recent_logs", { maxLines });
+  return res.data ?? "暂无日志";
+}
+
+export async function openPath(path: string): Promise<IpcResponse<boolean>> {
+  if (!isTauriRuntime()) return { ok: true, data: true, error: null };
+  return invoke<IpcResponse<boolean>>("cmd_open_path", { path });
+}
+
+export async function performClose(action: "tray" | "exit", remember: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("cmd_perform_close", { action, remember });
+}
+
+export async function subscribeCloseRequested(onCloseRequested: () => void): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await listen("folio://close-requested", () => onCloseRequested());
+  } catch {
+    // ignore
+  }
 }
 
 export async function pickFiles(
@@ -153,13 +257,34 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
         id: "pdfium",
         name: "Pdfium 高清渲染插件",
         installed: false,
+        valid: false,
         path: "%LOCALAPPDATA%\\Folio\\plugins\\pdfium.dll",
+        size_bytes: 0,
         approx_size_mb: 4.0,
       },
     ];
   }
   const res = await invoke<IpcResponse<PluginStatus[]>>("cmd_plugin_status");
   return res.data ?? [];
+}
+
+export async function verifyPlugin(id: string): Promise<IpcResponse<PluginStatus>> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: true,
+      data: {
+        id,
+        name: "Pdfium 高清渲染插件",
+        installed: false,
+        valid: false,
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\pdfium.dll",
+        size_bytes: 0,
+        approx_size_mb: 4.0,
+      },
+      error: null,
+    };
+  }
+  return invoke<IpcResponse<PluginStatus>>("cmd_verify_plugin", { id });
 }
 
 export async function installPlugin(id: string): Promise<IpcResponse<PluginStatus>> {
@@ -169,21 +294,29 @@ export async function installPlugin(id: string): Promise<IpcResponse<PluginStatu
   return invoke<IpcResponse<PluginStatus>>("cmd_install_plugin", { id });
 }
 
+export async function deletePlugin(id: string): Promise<IpcResponse<PluginStatus>> {
+  if (!isTauriRuntime()) {
+    return { ok: false, data: null, error: "请在桌面客户端中删除插件。" };
+  }
+  return invoke<IpcResponse<PluginStatus>>("cmd_delete_plugin", { id });
+}
+
 export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>> {
   if (!isTauriRuntime()) {
     return {
       ok: true,
       data: {
-        current_version: "0.4.1",
-        latest_version: "0.4.1",
+        current_version: "0.5.0",
+        latest_version: "0.5.0",
         has_update: false,
-        release_name: "Folio v0.4.1 · 依赖全面升级与文档重构",
+        release_name: "Folio v0.5.0",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
         release_url: "https://github.com/chaoGoogle/folio/releases",
         published_at: new Date().toISOString(),
         asset_name: null,
         asset_download_url: null,
         asset_size_bytes: null,
+        source_used: "本地预览",
       },
       error: null,
     };

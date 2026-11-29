@@ -43,17 +43,25 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
           <span>转换与批量</span>
         </button>
+        <button class="nav-item" data-section="history" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          <span>转换记录</span>
+        </button>
+        <button class="nav-item" data-section="settings" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>设置</span>
+        </button>
       </nav>
 
       <!-- Single Deduplicated Update Entry -->
       <div class="sidebar-footer">
         <div class="update-card">
           <div class="update-card-top">
-            <span class="version-pill" id="sidebar-version">v0.4.1</span>
-            <span class="update-badge" id="sidebar-update-badge">已是最新</span>
+            <span class="version-pill" id="sidebar-version">v0.5.0</span>
+            <span class="update-badge hidden" id="sidebar-update-badge"></span>
           </div>
           <div class="sidebar-actions">
-            <button class="btn btn-primary btn-sm btn-grow" id="btn-open-update" type="button">拉取更新</button>
+            <button class="btn btn-primary btn-sm btn-grow" id="btn-open-update" type="button">检查更新</button>
             <button class="btn btn-sm" id="btn-toggle-theme" type="button" title="切换深浅色主题">深色</button>
           </div>
         </div>
@@ -61,7 +69,7 @@
     </aside>
 
     <!-- Main Spacious Canvas -->
-    <main class="main">
+    <main class="main home-fit" id="main-area">
       <div class="main-inner">
         <header class="topbar">
           <div>
@@ -677,6 +685,106 @@
             <div class="result-box" id="result-convert"></div>
           </div>
         </section>
+
+        <!-- SECTION: HISTORY -->
+        <section id="section-history" class="form-stack hidden">
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">本地转换历史记录</div>
+                <div class="field-hint">自动持久化保存在本机 %LOCALAPPDATA%\Folio\data\history.json（最多保留最近 200 条）</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm" id="btn-refresh-history" type="button">刷新</button>
+                <button class="btn btn-sm btn-danger-outline" id="btn-clear-history" type="button">清空记录</button>
+              </div>
+            </div>
+            <div class="history-list" id="history-list"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: SETTINGS -->
+        <section id="section-settings" class="form-stack hidden">
+          <div class="card">
+            <div style="font-weight:700;font-size:15px;margin-bottom:8px;">常规与常驻后台</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">界面主题</div>
+                <div class="setting-desc">切换浅色或深色外观，自动本地持久化</div>
+              </div>
+              <select id="set-theme" class="input" style="width:180px;">
+                <option value="light">浅色模式</option>
+                <option value="dark">深色模式</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">关闭窗口时的行为</div>
+                <div class="setting-desc">选择点击右上角关闭按钮时最小化到系统托盘常驻后台或直接退出</div>
+              </div>
+              <select id="set-close-action" class="input" style="width:200px;">
+                <option value="ask">每次关闭时询问</option>
+                <option value="tray">最小化到系统托盘（常驻后台）</option>
+                <option value="exit">直接关闭并退出</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="card">
+            <div style="font-weight:700;font-size:15px;margin-bottom:8px;">更新源与网络加速</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">启动时后台异步检查更新</div>
+                <div class="setting-desc">网络异常时按低 CPU 间隔自动重试（最多 3 次），发现新版显示红色提示</div>
+              </div>
+              <input id="set-auto-update" type="checkbox" checked />
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">启用国内镜像加速（推荐）</div>
+                <div class="setting-desc">拉取更新清单、安装包和 Pdfium 插件时优先通过国内加速节点，失败自动回退 GitHub 官源</div>
+              </div>
+              <input id="set-cn-mirror" type="checkbox" checked />
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Gitee 镜像仓库（可选）</div>
+                <div class="setting-desc">填入你的 Gitee 仓库路径（如 username/folio），更新时优先从 Gitee Release 拉取</div>
+              </div>
+              <input id="set-gitee-repo" class="input" style="width:240px;" placeholder="例如 username/folio（留空跳过）" />
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+              <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">保存设置</button>
+            </div>
+            <div class="result-box" id="result-settings"></div>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">按需渲染依赖管理</div>
+                <div class="field-hint">首次转换前会自动校验完整性；你也可以在此手动下载、修复或删除插件以释放空间</div>
+              </div>
+              <button class="btn btn-sm" id="btn-refresh-plugins" type="button">校验完整性</button>
+            </div>
+            <div id="plugin-manager-list" class="form-stack"></div>
+            <div class="result-box" id="result-plugins"></div>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">运行日志与异常诊断</div>
+                <div class="field-hint" id="set-logs-dir">日志目录：%LOCALAPPDATA%\Folio\logs</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm" id="btn-refresh-logs" type="button">刷新日志</button>
+                <button class="btn btn-sm" id="btn-open-logs-dir" type="button">打开日志目录</button>
+              </div>
+            </div>
+            <pre class="log-viewer" id="log-viewer">点击「刷新日志」加载最新运行日志…</pre>
+          </div>
+        </section>
       </div>
     </main>
   </div>
@@ -685,29 +793,67 @@
   <div class="modal-backdrop" id="update-modal" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
     <div class="modal">
       <div class="modal-head">
-        <div class="modal-title" id="update-modal-title">版本更新中心（拉取更新）</div>
+        <div class="modal-title" id="update-modal-title">版本更新中心</div>
         <button class="btn btn-sm" id="btn-close-update" type="button">关闭</button>
       </div>
 
       <div class="update-meta-grid">
         <div class="meta-tile">
           <div class="meta-tile-label">当前已安装版本</div>
-          <div class="meta-tile-val" id="upd-current">v0.4.1</div>
+          <div class="meta-tile-val" id="upd-current">v0.5.0</div>
         </div>
         <div class="meta-tile">
-          <div class="meta-tile-label">GitHub 最新版本</div>
+          <div class="meta-tile-label">远端最新版本</div>
           <div class="meta-tile-val" id="upd-latest">尚未检查</div>
         </div>
       </div>
 
-      <div class="release-notes" id="upd-notes">点击下方「检查最新 Release」从 GitHub 仓库拉取版本清单与本机对应的安装包。</div>
+      <div class="release-notes" id="upd-notes">点击下方「检查更新」获取最新版本信息，支持自动下载并静默覆盖安装到原位置。</div>
 
       <div class="result-box" id="upd-status"></div>
 
-      <div style="display:flex;gap:10px;justify-content:flex-end;">
-        <button class="btn" id="btn-check-update-now" type="button">检查最新 Release</button>
-        <button class="btn btn-primary hidden" id="btn-pull-update-now" type="button">立即拉取并启动安装</button>
+      <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;">
+        <button class="btn" id="btn-check-update-now" type="button">重新检查更新</button>
+        <button class="btn btn-danger hidden" id="btn-pull-update-now" type="button">一键下载并覆盖安装</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Close Confirmation Modal -->
+  <div class="modal-backdrop" id="close-modal" role="dialog" aria-modal="true" aria-labelledby="close-modal-title">
+    <div class="modal" style="max-width:440px;">
+      <div class="modal-head">
+        <div class="modal-title" id="close-modal-title">关闭 Folio 轻笺</div>
+        <button class="btn btn-sm" id="btn-close-cancel" type="button">取消</button>
+      </div>
+      <div style="font-size:13.5px;color:var(--text-secondary);">
+        你希望将 Folio 最小化到系统托盘常驻后台（点击托盘图标可秒开），还是直接关闭退出？
+      </div>
+      <label class="checkbox-row">
+        <input id="close-remember" type="checkbox" />
+        <span>记住我的选择（之后可在「设置」中随时修改）</span>
+      </label>
+      <div style="display:flex;gap:10px;justify-content:flex-end;">
+        <button class="btn" id="btn-close-exit" type="button">直接关闭</button>
+        <button class="btn btn-primary" id="btn-close-tray" type="button">常驻后台（托盘）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Launch Welcome Splash (shown only on very first launch after install) -->
+  <div class="splash-overlay hidden" id="first-launch-splash">
+    <div class="splash-card">
+      <div class="splash-logo">
+        <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <line x1="8" y1="13" x2="16" y2="13"/>
+          <line x1="8" y1="17" x2="13" y2="17"/>
+        </svg>
+      </div>
+      <div class="splash-title">欢迎使用 Folio 轻笺</div>
+      <div class="splash-sub">极简纯 Rust 微内核 · 本地离线 Word / PDF 文档处理</div>
+      <div class="splash-bar"><div class="splash-bar-fill"></div></div>
     </div>
   </div>
 

@@ -63,12 +63,46 @@ jobs:
         working-directory: apps/desktop
         run: bunx @tauri-apps/cli build --target ${{ matrix.rust_target }}
 
+      - name: Sign Windows Installer (Official Secret or Self-Signed Cert)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { Write-Error "signtool.exe not found"; exit 1 }
+          $nsisDir = "apps\desktop\src-tauri\target\${{ matrix.rust_target }}\release\bundle\nsis"
+          $exe = Get-ChildItem "$nsisDir\*.exe" | Select-Object -First 1
+          if (-not $exe) { Write-Error "NSIS installer not found"; exit 1 }
+
+          $pfxPath = "$env:RUNNER_TEMP\folio-sign.pfx"
+          if ($env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $pwd = $env:WINDOWS_CERT_PASSWORD
+            Write-Host "Signing with configured certificate secret..."
+          } else {
+            $pwd = "FolioSelfSign2026!"
+            $secPwd = ConvertTo-SecureString -String $pwd -Force -AsPlainText
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Folio" -FriendlyName "Folio Code Signing" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(5)
+            Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $secPwd | Out-Null
+            Export-Certificate -Cert $cert -FilePath "$nsisDir\Folio-Public.cer" | Out-Null
+            Write-Host "Signing with generated CN=Folio self-signed certificate..."
+          }
+
+          & $signtool sign /fd SHA256 /f $pfxPath /p $pwd /tr http://timestamp.digicert.com /td SHA256 $exe.FullName
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Timestamp server failed, retrying signature without external timestamp..."
+            & $signtool sign /fd SHA256 /f $pfxPath /p $pwd $exe.FullName
+          }
+          Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+
       - name: Upload Installer Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: folio-${{ matrix.name }}
           path: |
             apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/*.exe
+            apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/*.cer
           if-no-files-found: error
 
   publish-release:
@@ -143,3 +177,34 @@ jobs:
           else
             gh release create "$TAG" release-files/* --title "Folio ${TAG}" --notes "$NOTES" --latest
           fi
+
+      - name: Sync Release to Gitee (Optional when GITEE_TOKEN & GITEE_REPO configured)
+        if: ${{ secrets.GITEE_TOKEN != '' && secrets.GITEE_REPO != '' }}
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+        run: |
+          python3 - << 'PY'
+          import json, os, urllib.request, urllib.parse
+
+          token = os.environ["GITEE_TOKEN"]
+          repo = os.environ["GITEE_REPO"].strip("/")
+          with open("apps/desktop/src-tauri/tauri.conf.json", "r", encoding="utf-8") as f:
+              ver = json.load(f)["version"]
+          tag = f"v{ver}"
+
+          api_base = f"https://gitee.com/api/v5/repos/{repo}/releases"
+          payload = json.dumps({
+              "access_token": token,
+              "tag_name": "latest",
+              "name": f"Folio {tag}",
+              "body": f"Folio 轻笺 {tag} 国内镜像发布",
+              "target_commitish": "main"
+          }).encode("utf-8")
+          req = urllib.request.Request(api_base, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  print("Gitee release created:", resp.status)
+          except Exception as e:
+              print("Gitee release create note (may already exist):", e)
+          PY

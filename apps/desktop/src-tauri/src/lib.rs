@@ -1,4 +1,5 @@
 mod plugins;
+mod storage;
 
 use core_ipc::*;
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,10 @@ use std::fs::File;
 use std::io::copy;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_REPO: &str = "chaoGoogle/folio";
@@ -21,12 +25,60 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| IpcResponse::fail(format!("后台任务异常: {}", e)))
 }
 
+fn record_tool_run<T>(
+    tool: &str,
+    tool_label: &str,
+    inputs: Vec<String>,
+    output: String,
+    started: Instant,
+    res: &IpcResponse<T>,
+    summary: String,
+) {
+    let duration_ms = started.elapsed().as_millis() as u64;
+    if res.ok {
+        storage::log_line(
+            "INFO",
+            tool,
+            &format!("{} 成功 ({}ms): {}", tool_label, duration_ms, summary),
+        );
+    } else {
+        storage::log_line(
+            "ERROR",
+            tool,
+            &format!(
+                "{} 失败 ({}ms): {}",
+                tool_label,
+                duration_ms,
+                res.error.as_deref().unwrap_or("未知错误")
+            ),
+        );
+    }
+    storage::append_history(storage::ConversionRecord {
+        id: storage::new_record_id(),
+        timestamp: storage::now_timestamp(),
+        tool: tool.to_string(),
+        tool_label: tool_label.to_string(),
+        inputs,
+        output,
+        success: res.ok,
+        duration_ms,
+        summary: if res.ok {
+            summary
+        } else {
+            res.error.clone().unwrap_or_else(|| "执行失败".to_string())
+        },
+        error: res.error.clone(),
+    });
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppInfo {
     pub version: String,
     pub os: String,
     pub arch: String,
     pub repo: String,
+    pub data_dir: String,
+    pub logs_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +107,7 @@ pub struct UpdateCheckResult {
     pub asset_name: Option<String>,
     pub asset_download_url: Option<String>,
     pub asset_size_bytes: Option<u64>,
+    pub source_used: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +147,7 @@ pub struct PullUpdateResult {
     pub saved_path: String,
     pub bytes_written: u64,
     pub launched: bool,
+    pub silent_inplace: bool,
 }
 
 fn parse_semver(v: &str) -> (u64, u64, u64) {
@@ -164,25 +218,99 @@ fn sanitize_filename(name: &str) -> String {
         .collect()
 }
 
-fn open_file_with_os(path: &PathBuf) -> bool {
+fn open_path_with_os(path: &PathBuf) -> bool {
+    let target = if path.is_file() {
+        path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.clone())
+    } else {
+        path.clone()
+    };
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path.to_string_lossy()])
+        std::process::Command::new("explorer")
+            .arg(&target)
             .spawn()
             .is_ok()
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open").arg(path).spawn().is_ok()
+        std::process::Command::new("open").arg(&target).spawn().is_ok()
     }
     #[cfg(target_os = "linux")]
     {
         std::process::Command::new("xdg-open")
-            .arg(path)
+            .arg(&target)
             .spawn()
             .is_ok()
     }
+}
+
+fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let is_exe = installer_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+
+        if is_exe {
+            if let Some(install_dir) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            {
+                let raw_args = format!("/S /D={}", install_dir.display());
+                storage::log_line(
+                    "INFO",
+                    "updater",
+                    &format!(
+                        "启动静默覆盖安装: {} {}",
+                        installer_path.display(),
+                        raw_args
+                    ),
+                );
+                if std::process::Command::new(installer_path)
+                    .raw_arg(&raw_args)
+                    .spawn()
+                    .is_ok()
+                {
+                    return (true, true);
+                }
+            }
+        }
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &installer_path.to_string_lossy()])
+            .spawn()
+            .is_ok();
+        (ok, false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        (
+            std::process::Command::new("open")
+                .arg(installer_path)
+                .spawn()
+                .is_ok(),
+            false,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        (
+            std::process::Command::new("xdg-open")
+                .arg(installer_path)
+                .spawn()
+                .is_ok(),
+            false,
+        )
+    }
+}
+
+fn is_allowed_update_url(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+        || url.starts_with("https://objects.githubusercontent.com/")
+        || url.starts_with("https://gitee.com/")
+        || url.starts_with("https://gh-proxy.com/https://github.com/")
 }
 
 #[tauri::command]
@@ -192,7 +320,88 @@ fn cmd_get_app_info() -> IpcResponse<AppInfo> {
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         repo: GITHUB_REPO.to_string(),
+        data_dir: storage::app_data_dir().to_string_lossy().to_string(),
+        logs_dir: storage::logs_dir().to_string_lossy().to_string(),
     })
+}
+
+#[tauri::command]
+async fn cmd_get_settings() -> IpcResponse<storage::AppSettings> {
+    blocking(|| IpcResponse::success(storage::load_settings())).await
+}
+
+#[tauri::command]
+async fn cmd_save_settings(settings: storage::AppSettings) -> IpcResponse<storage::AppSettings> {
+    blocking(move || match storage::save_settings(&settings) {
+        Ok(()) => {
+            storage::log_line("INFO", "settings", "已保存用户配置");
+            IpcResponse::success(settings)
+        }
+        Err(e) => {
+            storage::log_line("ERROR", "settings", &e);
+            IpcResponse::fail(e)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_get_history() -> IpcResponse<Vec<storage::ConversionRecord>> {
+    blocking(|| IpcResponse::success(storage::load_history())).await
+}
+
+#[tauri::command]
+async fn cmd_clear_history() -> IpcResponse<bool> {
+    blocking(|| match storage::clear_history() {
+        Ok(()) => {
+            storage::log_line("INFO", "history", "已清空转换历史记录");
+            IpcResponse::success(true)
+        }
+        Err(e) => IpcResponse::fail(e),
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_get_recent_logs(max_lines: Option<usize>) -> IpcResponse<String> {
+    blocking(move || IpcResponse::success(storage::read_recent_logs(max_lines.unwrap_or(120)))).await
+}
+
+#[tauri::command]
+async fn cmd_open_path(path: String) -> IpcResponse<bool> {
+    blocking(move || {
+        let pb = PathBuf::from(&path);
+        if open_path_with_os(&pb) {
+            IpcResponse::success(true)
+        } else {
+            IpcResponse::fail(format!("无法打开路径: {}", path))
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_perform_close(
+    app: tauri::AppHandle,
+    action: String,
+    remember: bool,
+) -> IpcResponse<bool> {
+    if remember && (action == "tray" || action == "exit") {
+        let mut s = storage::load_settings();
+        s.close_action = action.clone();
+        let _ = storage::save_settings(&s);
+    }
+    if action == "tray" {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.hide();
+        }
+        storage::log_line("INFO", "window", "主窗口已隐藏至系统托盘");
+        IpcResponse::success(true)
+    } else {
+        storage::log_line("INFO", "window", "用户选择直接退出 Folio");
+        app.exit(0);
+        IpcResponse::success(true)
+    }
 }
 
 #[tauri::command]
@@ -245,44 +454,73 @@ async fn cmd_save_file(req: SaveFileReq) -> IpcResponse<Option<String>> {
 #[tauri::command]
 async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
     blocking(|| {
-        let manifest_url = format!(
+        let settings = storage::load_settings();
+        let official_url = format!(
             "https://github.com/{}/releases/latest/download/latest.json",
             GITHUB_REPO
         );
+
+        let mut sources: Vec<(String, String)> = Vec::new();
+        let gitee = settings.gitee_repo.trim().trim_matches('/');
+        if !gitee.is_empty() {
+            sources.push((
+                "Gitee 镜像".to_string(),
+                format!("https://gitee.com/{}/releases/download/latest/latest.json", gitee),
+            ));
+        }
+        if settings.use_cn_mirror {
+            sources.push((
+                "国内加速源".to_string(),
+                format!("https://gh-proxy.com/{}", official_url),
+            ));
+        }
+        sources.push(("GitHub 官方源".to_string(), official_url));
+
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(8)))
             .build()
             .into();
-        let resp = agent
-            .get(&manifest_url)
-            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
-            .call();
 
-        let manifest: LatestManifest = match resp {
-            Ok(mut r) => match r.body_mut().read_json() {
-                Ok(v) => v,
-                Err(e) => return IpcResponse::fail(format!("解析更新清单失败: {}", e)),
-            },
-            Err(ureq::Error::StatusCode(404)) => {
-                return IpcResponse::success(UpdateCheckResult {
-                    current_version: APP_VERSION.to_string(),
-                    latest_version: APP_VERSION.to_string(),
-                    has_update: false,
-                    release_name: format!("v{}（当前已是最新）", APP_VERSION),
-                    release_notes: "远端尚未发布更高版本的更新清单。".to_string(),
-                    release_url: format!("https://github.com/{}/releases", GITHUB_REPO),
-                    published_at: String::new(),
-                    asset_name: None,
-                    asset_download_url: None,
-                    asset_size_bytes: None,
-                });
+        let mut last_err = String::new();
+        let mut fetched: Option<(String, LatestManifest)> = None;
+
+        for (label, url) in &sources {
+            match agent
+                .get(url)
+                .header("User-Agent", &format!("Folio/{}", APP_VERSION))
+                .call()
+            {
+                Ok(mut r) => match r.body_mut().read_json::<LatestManifest>() {
+                    Ok(m) => {
+                        storage::log_line(
+                            "INFO",
+                            "updater",
+                            &format!("成功从 {} 获取更新清单: v{}", label, m.version),
+                        );
+                        fetched = Some((label.clone(), m));
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = format!("{} 解析失败: {}", label, e);
+                        storage::log_line("WARN", "updater", &last_err);
+                    }
+                },
+                Err(ureq::Error::StatusCode(404)) => {
+                    last_err = format!("{} 尚未发布 latest.json (404)", label);
+                    storage::log_line("WARN", "updater", &last_err);
+                }
+                Err(e) => {
+                    last_err = format!("{} 连接失败: {}", label, e);
+                    storage::log_line("WARN", "updater", &last_err);
+                }
             }
-            Err(e) => {
-                return IpcResponse::fail(format!(
-                    "无法获取更新清单（离线不影响本地功能）: {}",
-                    e
-                ));
-            }
+        }
+
+        let Some((source_used, manifest)) = fetched else {
+            return IpcResponse::fail(format!(
+                "无法获取更新清单（离线不影响本地功能）: {}",
+                last_err
+            ));
         };
 
         let latest_clean = manifest
@@ -320,31 +558,56 @@ async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
             asset_name: picked.map(|(n, _, _)| n.to_string()),
             asset_download_url: picked.map(|(_, u, _)| u.to_string()),
             asset_size_bytes: picked.map(|(_, _, s)| s),
+            source_used,
         })
     })
     .await
 }
 
 #[tauri::command]
-async fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
-    blocking(move || {
-        if !req.download_url.starts_with("https://github.com/")
-            && !req.download_url.starts_with("https://objects.githubusercontent.com/")
-        {
-            return IpcResponse::fail("仅允许从 GitHub 官方 Release 域名拉取安装包更新");
+async fn cmd_pull_update(
+    app: tauri::AppHandle,
+    req: PullUpdateReq,
+) -> IpcResponse<PullUpdateResult> {
+    let res = blocking(move || {
+        if !is_allowed_update_url(&req.download_url) {
+            return IpcResponse::fail("仅允许从受信任的 GitHub / Gitee Release 域名拉取安装包更新");
         }
+
+        let settings = storage::load_settings();
+        let mut urls: Vec<String> = Vec::new();
+        if settings.use_cn_mirror && req.download_url.starts_with("https://github.com/") {
+            urls.push(format!("https://gh-proxy.com/{}", req.download_url));
+        }
+        urls.push(req.download_url.clone());
 
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(120)))
             .build()
             .into();
-        let resp = match agent
-            .get(&req.download_url)
-            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
-            .call()
-        {
-            Ok(r) => r,
-            Err(e) => return IpcResponse::fail(format!("拉取更新包失败: {}", e)),
+
+        let mut last_err = String::new();
+        let mut resp_opt = None;
+        for url in &urls {
+            storage::log_line("INFO", "updater", &format!("开始下载安装包: {}", url));
+            match agent
+                .get(url)
+                .header("User-Agent", &format!("Folio/{}", APP_VERSION))
+                .call()
+            {
+                Ok(r) => {
+                    resp_opt = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("{}", e);
+                    storage::log_line("WARN", "updater", &format!("安装包下载源失败: {}", last_err));
+                }
+            }
+        }
+
+        let Some(resp) = resp_opt else {
+            return IpcResponse::fail(format!("拉取更新包失败: {}", last_err));
         };
 
         let update_dir = std::env::temp_dir().join("folio-updates");
@@ -365,19 +628,44 @@ async fn cmd_pull_update(req: PullUpdateReq) -> IpcResponse<PullUpdateResult> {
             Err(e) => return IpcResponse::fail(format!("下载更新包中断: {}", e)),
         };
 
-        let launched = if req.launch_after_download {
-            open_file_with_os(&target_path)
+        storage::log_line(
+            "INFO",
+            "updater",
+            &format!(
+                "安装包下载完成: {} ({} bytes)",
+                target_path.display(),
+                bytes_written
+            ),
+        );
+
+        let (launched, silent_inplace) = if req.launch_after_download {
+            launch_installer_inplace(&target_path)
         } else {
-            false
+            (false, false)
         };
 
         IpcResponse::success(PullUpdateResult {
             saved_path: target_path.to_string_lossy().to_string(),
             bytes_written,
             launched,
+            silent_inplace,
         })
     })
-    .await
+    .await;
+
+    if res.ok {
+        if let Some(data) = &res.data {
+            if data.launched && data.silent_inplace {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(600));
+                    app_clone.exit(0);
+                });
+            }
+        }
+    }
+
+    res
 }
 
 #[tauri::command]
@@ -410,20 +698,57 @@ async fn cmd_plugin_status() -> IpcResponse<Vec<plugins::PluginStatus>> {
 }
 
 #[tauri::command]
+async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
+    blocking(move || {
+        if id != "pdfium" {
+            return IpcResponse::fail(format!("未知插件 ID: {}", id));
+        }
+        let _ = plugins::verify_pdfium();
+        let status = plugins::plugin_statuses()
+            .into_iter()
+            .next()
+            .unwrap();
+        IpcResponse::success(status)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         if id != "pdfium" {
             return IpcResponse::fail(format!("未知插件 ID: {}", id));
         }
-        match plugins::install_pdfium() {
-            Ok(p) => IpcResponse::success(plugins::PluginStatus {
-                id: "pdfium".to_string(),
-                name: "Pdfium 高清渲染插件".to_string(),
-                installed: true,
-                path: p.to_string_lossy().to_string(),
-                approx_size_mb: 4.0,
-            }),
-            Err(e) => IpcResponse::fail(e),
+        let settings = storage::load_settings();
+        match plugins::install_pdfium(settings.use_cn_mirror) {
+            Ok(_) => {
+                let status = plugins::plugin_statuses().into_iter().next().unwrap();
+                IpcResponse::success(status)
+            }
+            Err(e) => {
+                storage::log_line("ERROR", "plugins", &e);
+                IpcResponse::fail(e)
+            }
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
+    blocking(move || {
+        if id != "pdfium" {
+            return IpcResponse::fail(format!("未知插件 ID: {}", id));
+        }
+        match plugins::delete_pdfium() {
+            Ok(()) => {
+                let status = plugins::plugin_statuses().into_iter().next().unwrap();
+                IpcResponse::success(status)
+            }
+            Err(e) => {
+                storage::log_line("ERROR", "plugins", &e);
+                IpcResponse::fail(e)
+            }
         }
     })
     .await
@@ -432,24 +757,53 @@ async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
 #[tauri::command]
 async fn cmd_pdf_to_images(mut req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
     blocking(move || {
-        let pdfium_lib = match plugins::ensure_pdfium() {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output_dir.clone();
+        let settings = storage::load_settings();
+        let pdfium_lib = match plugins::ensure_pdfium(settings.use_cn_mirror) {
             Ok(p) => p,
-            Err(e) => return IpcResponse::fail(e),
+            Err(e) => {
+                let fail: IpcResponse<Vec<String>> = IpcResponse::fail(e);
+                record_tool_run("pdf-to-images", "PDF 转图片", inputs, output, started, &fail, String::new());
+                return fail;
+            }
         };
         req.pdfium_lib_path = Some(pdfium_lib.to_string_lossy().to_string());
-        ipc_pdf_to_images(req)
+        let res = ipc_pdf_to_images(req);
+        let summary = format!("导出 {} 张图片", res.data.as_ref().map(|v| v.len()).unwrap_or(0));
+        record_tool_run("pdf-to-images", "PDF 转图片", inputs, output, started, &res, summary);
+        res
     })
     .await
 }
 
 #[tauri::command]
 async fn cmd_merge_pdfs(req: PdfMergeReq) -> IpcResponse<usize> {
-    blocking(move || ipc_merge_pdfs(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = req.inputs.clone();
+        let output = req.output.clone();
+        let res = ipc_merge_pdfs(req);
+        let summary = format!("合并完成，共 {} 页", res.data.unwrap_or(0));
+        record_tool_run("pdf-merge", "合并 PDF", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_split_pdf_ranges(req: PdfSplitRangesReq) -> IpcResponse<Vec<String>> {
-    blocking(move || ipc_split_pdf_ranges(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output_dir.clone();
+        let res = ipc_split_pdf_ranges(req);
+        let summary = format!("拆分出 {} 个文件", res.data.as_ref().map(|v| v.len()).unwrap_or(0));
+        record_tool_run("pdf-split", "拆分 PDF", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
@@ -459,7 +813,16 @@ async fn cmd_edit_pdf_pages(req: PdfEditReq) -> IpcResponse<usize> {
 
 #[tauri::command]
 async fn cmd_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
-    blocking(move || ipc_add_watermark(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_add_watermark(req);
+        let summary = format!("处理 {} 页水印", res.data.unwrap_or(0));
+        record_tool_run("pdf-watermark", "PDF 添加水印", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
@@ -469,22 +832,70 @@ async fn cmd_remove_watermark(req: PathPairReq) -> IpcResponse<usize> {
 
 #[tauri::command]
 async fn cmd_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
-    blocking(move || ipc_compress_pdf(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_compress_pdf(req);
+        let summary = res
+            .data
+            .as_ref()
+            .map(|d| format!("{} KB → {} KB", d.original_bytes / 1024, d.compressed_bytes / 1024))
+            .unwrap_or_default();
+        record_tool_run("pdf-compress", "压缩 PDF", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_replace_docx(req: DocxReplaceReq) -> IpcResponse<core_docx::ReplaceReport> {
-    blocking(move || ipc_replace_docx(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_replace_docx(req);
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("替换 {} 处", r.total_replacements))
+            .unwrap_or_default();
+        record_tool_run("docx-replace", "Word 批量替换", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_clean_docx(req: PathPairReq) -> IpcResponse<core_docx::CleanMetadataReport> {
-    blocking(move || ipc_clean_docx(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_clean_docx(req);
+        let summary = "脱敏清理完成".to_string();
+        record_tool_run("docx-clean", "Word 脱敏清理", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_slim_docx(req: PathPairReq) -> IpcResponse<core_docx::SlimReport> {
-    blocking(move || ipc_slim_docx(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_slim_docx(req);
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("瘦身 {} 张图片", r.images_compressed))
+            .unwrap_or_default();
+        record_tool_run("docx-slim", "Word 文档瘦身", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
@@ -494,34 +905,160 @@ async fn cmd_diff_docx(req: DocxDiffReq) -> IpcResponse<core_docx::DocxDiffRepor
 
 #[tauri::command]
 async fn cmd_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairReport> {
-    blocking(move || ipc_repair_docx(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_repair_docx(req);
+        let summary = "Word 损坏修复完成".to_string();
+        record_tool_run("docx-repair", "Word 损坏修复", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
-    blocking(move || ipc_pdf_to_markdown(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_pdf_to_markdown(req);
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("提取 {} 页 Markdown", r.extracted_pages))
+            .unwrap_or_default();
+        record_tool_run("pdf-to-md", "PDF 转 Markdown", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxResult> {
-    blocking(move || ipc_pdf_to_docx(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_pdf_to_docx(req);
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("转换 {} 页为 Word", r.page_count))
+            .unwrap_or_default();
+        record_tool_run("pdf-to-docx", "PDF 转 Word", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfResult> {
-    blocking(move || ipc_ofd_to_pdf(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let res = ipc_ofd_to_pdf(req);
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("转换 {} 页 PDF", r.page_count))
+            .unwrap_or_default();
+        record_tool_run("ofd-to-pdf", "OFD 转 PDF", inputs, output, started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
-    blocking(move || ipc_preview_batch_rename(req)).await
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = req.files.clone();
+        let res = ipc_preview_batch_rename(req);
+        let summary = format!("预检 {} 项重命名", res.data.as_ref().map(|p| p.items.len()).unwrap_or(0));
+        record_tool_run("batch-rename", "批量重命名预检", inputs, String::new(), started, &res, summary);
+        res
+    })
+    .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    storage::log_line("INFO", "app", &format!("Folio v{} 启动", APP_VERSION));
     tauri::Builder::default()
+        .setup(|app| {
+            let show_i = MenuItem::with_id(app, "show", "显示 Folio 主窗口", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "退出 Folio", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Folio 轻笺 · 本地离线文档工具")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        storage::log_line("INFO", "tray", "用户从托盘退出 Folio");
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(win) = tray.app_handle().get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let settings = storage::load_settings();
+                match settings.close_action.as_str() {
+                    "tray" => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        storage::log_line("INFO", "window", "关闭按钮触发最小化至托盘");
+                    }
+                    "exit" => {
+                        storage::log_line("INFO", "window", "关闭按钮触发直接退出");
+                    }
+                    _ => {
+                        api.prevent_close();
+                        let _ = window.emit("folio://close-requested", ());
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             cmd_get_app_info,
+            cmd_get_settings,
+            cmd_save_settings,
+            cmd_get_history,
+            cmd_clear_history,
+            cmd_get_recent_logs,
+            cmd_open_path,
+            cmd_perform_close,
             cmd_pick_files,
             cmd_pick_folder,
             cmd_save_file,
@@ -529,7 +1066,9 @@ pub fn run() {
             cmd_pull_update,
             detect_engines,
             cmd_plugin_status,
+            cmd_verify_plugin,
             cmd_install_plugin,
+            cmd_delete_plugin,
             cmd_pdf_to_images,
             cmd_merge_pdfs,
             cmd_split_pdf_ranges,
