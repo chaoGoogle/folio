@@ -1,3 +1,5 @@
+[workspace]
+
 [package]
 name = "local-doc-toolkit-desktop"
 version = "0.1.0"

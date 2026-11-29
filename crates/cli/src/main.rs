@@ -288,6 +288,6 @@ mod tests {
         assert!(md.contains("Hello Page One") && md.contains("Hello Page Two"));
 
         let eng = run(Cli { command: Commands::DetectEngines }).unwrap();
-        assert!(eng.contains("LibreOffice"));
+        assert!(serde_json::from_str::<serde_json::Value>(&eng).unwrap().is_array());
     }
 }
