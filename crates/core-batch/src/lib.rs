@@ -10,7 +10,7 @@ pub use image_batch::{
     TargetImageFormat,
 };
 pub use print_queue::{
-    build_ordered_print_plan, execute_ordered_print, DispatchedPrintJob, NUpLayout,
+    build_cups_lp_args, build_ordered_print_plan, execute_ordered_print, DispatchedPrintJob, NUpLayout,
     OrderedPrintOptions, OrderedPrintPlan, PlannedPrintJob, PrintExecutionReport, PrintJobInput,
 };
 pub use rename::{

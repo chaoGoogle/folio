@@ -348,6 +348,32 @@ fn dispatch_windows_print_job(
     Err(BatchError::UnsupportedPlatform)
 }
 
+
+/// Build CUPS `lp` command arguments for Linux & macOS strict-order batch printing.
+pub fn build_cups_lp_args(job: &PlannedPrintJob, options: &OrderedPrintOptions) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(printer) = &options.printer_name {
+        if !printer.trim().is_empty() {
+            args.push("-d".to_string());
+            args.push(printer.clone());
+        }
+    }
+    args.push("-n".to_string());
+    args.push(job.copies.max(1).to_string());
+    let nup = options.n_up.pages_per_side();
+    if nup > 1 {
+        args.push("-o".to_string());
+        args.push(format!("number-up={nup}"));
+    }
+    if options.duplex {
+        args.push("-o".to_string());
+        args.push("sides=two-sided-long-edge".to_string());
+    }
+    args.push("--".to_string());
+    args.push(job.file_path.display().to_string());
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +476,27 @@ mod tests {
         plan.jobs[1].sequence_no = 2;
         let err2 = execute_ordered_print(&plan, &opts).unwrap_err();
         assert!(matches!(err2, BatchError::PrintOrderMismatch(_)));
+    }
+
+    #[test]
+    fn test_build_cups_lp_args_for_linux_and_macos() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("invoice.pdf");
+        std::fs::write(&f, b"%PDF-1.4").unwrap();
+        let opts = OrderedPrintOptions {
+            printer_name: Some("HP_OfficeJet".into()),
+            n_up: NUpLayout::Four,
+            duplex: true,
+            ..Default::default()
+        };
+        let plan = build_ordered_print_plan(
+            &[PrintJobInput { file_path: f.clone(), page_count: 4, copies: 2 }],
+            &opts,
+        ).unwrap();
+        let args = build_cups_lp_args(&plan.jobs[0], &opts);
+        assert!(args.contains(&"-d".to_string()) && args.contains(&"HP_OfficeJet".to_string()));
+        assert!(args.contains(&"number-up=4".to_string()));
+        assert!(args.contains(&"sides=two-sided-long-edge".to_string()));
+        assert_eq!(args.last().unwrap(), &f.display().to_string());
     }
 }

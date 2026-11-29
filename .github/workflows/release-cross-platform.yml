@@ -1,0 +1,77 @@
+name: Cross-Platform Build (Windows 64/32-bit, macOS arm64/x64, Linux x64)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            pdfium_url: https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz
+            pdfium_src: bin/pdfium.dll
+            pdfium_dst: pdfium.dll
+          - name: windows-x86-32bit
+            os: windows-latest
+            rust_target: i686-pc-windows-msvc
+            pdfium_url: https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x86.tgz
+            pdfium_src: bin/pdfium.dll
+            pdfium_dst: pdfium.dll
+          - name: macos-arm64
+            os: macos-latest
+            rust_target: aarch64-apple-darwin
+            pdfium_url: https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-arm64.tgz
+            pdfium_src: lib/libpdfium.dylib
+            pdfium_dst: libpdfium.dylib
+          - name: macos-x64
+            os: macos-13
+            rust_target: x86_64-apple-darwin
+            pdfium_url: https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-x64.tgz
+            pdfium_src: lib/libpdfium.dylib
+            pdfium_dst: libpdfium.dylib
+          - name: linux-x64
+            os: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            pdfium_url: https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-x64.tgz
+            pdfium_src: lib/libpdfium.so
+            pdfium_dst: libpdfium.so
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install Linux WebKitGTK Dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Download Platform Pdfium Binary
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/src-tauri/resources
+          curl -sSLf "${{ matrix.pdfium_url }}" -o pdfium.tgz
+          tar -xzf pdfium.tgz -C apps/desktop/src-tauri/resources "${{ matrix.pdfium_src }}"
+          mv "apps/desktop/src-tauri/resources/${{ matrix.pdfium_src }}" "apps/desktop/src-tauri/resources/${{ matrix.pdfium_dst }}"
+          rm -rf apps/desktop/src-tauri/resources/bin apps/desktop/src-tauri/resources/lib pdfium.tgz
+
+      - name: Run Rust Workspace Tests
+        run: cargo test --workspace
+
+      - name: Build Frontend with Bun
+        working-directory: apps/desktop
+        run: bun install && bun run build
+
+      - name: Build Native Installer via Tauri 2.0
+        working-directory: apps/desktop
+        run: bunx @tauri-apps/cli build --target ${{ matrix.rust_target }}
