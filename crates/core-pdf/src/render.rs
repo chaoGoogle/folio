@@ -112,19 +112,23 @@ pub fn bind_pdfium(explicit_path: Option<&Path>) -> Result<Pdfium> {
 
     for cand in &candidates {
         if cand.exists() {
-            if let Ok(bindings) = Pdfium::bind_to_library(cand) {
-                return Ok(Pdfium::new(bindings));
+            match Pdfium::bind_to_library(cand) {
+                Ok(bindings) => return Ok(Pdfium::new(bindings)),
+                Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => {
+                    return Ok(Pdfium::default());
+                }
+                Err(_) => {}
             }
         }
     }
 
-    Pdfium::bind_to_system_library()
-        .map(Pdfium::new)
-        .map_err(|e| {
-            PdfError::Structure(format!(
-                "Failed to load Pdfium library (set PDFIUM_LIB_PATH or bundle pdfium.dll): {e}"
-            ))
-        })
+    match Pdfium::bind_to_system_library() {
+        Ok(bindings) => Ok(Pdfium::new(bindings)),
+        Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Ok(Pdfium::default()),
+        Err(e) => Err(PdfError::Structure(format!(
+            "Failed to load Pdfium library (set PDFIUM_LIB_PATH or bundle pdfium.dll): {e}"
+        ))),
+    }
 }
 
 fn render_page_to_dynamic_image(page: &PdfPage, dpi: u32) -> Result<DynamicImage> {
