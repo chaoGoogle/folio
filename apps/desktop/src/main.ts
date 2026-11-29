@@ -130,6 +130,28 @@ function autoFillOutputForInput(inputId: string, selectedPath: string) {
   map[inputId]?.();
 }
 
+function showToast(type: "ok" | "err" | "info", message: string, durationMs = 2800) {
+  const container = document.getElementById("folio-toast-container");
+  if (!container) return;
+  const toast = document.createElement("div");
+  toast.className = `folio-toast ${type}`;
+  const dot = document.createElement("span");
+  dot.className = "folio-toast-dot";
+  const text = document.createElement("span");
+  text.textContent = message;
+  toast.appendChild(dot);
+  toast.appendChild(text);
+  container.appendChild(toast);
+  // Keep at most 3 stacked toasts
+  while (container.children.length > 3) {
+    container.firstElementChild?.remove();
+  }
+  window.setTimeout(() => {
+    toast.classList.add("hide");
+    window.setTimeout(() => toast.remove(), 240);
+  }, durationMs);
+}
+
 function showTaskProgress(boxId: string, label: string, pct: number, state: "running" | "done" | "fail" = "running") {
   const box = $(boxId);
   box.className = `result-box show ${state === "done" ? "ok" : state === "fail" ? "err" : ""}`;
@@ -443,46 +465,20 @@ async function refreshEngines(force = true) {
   isDetectingEngines = true;
   lastDetectAt = now;
 
-  const prog = document.getElementById("engine-scan-progress");
-  const fill = document.getElementById("engine-scan-fill");
-  const pctEl = document.getElementById("engine-scan-pct");
-  const lblEl = document.getElementById("engine-scan-label");
-
   if (btn) {
     btn.disabled = true;
     btn.textContent = "检测中…";
   }
-  if (prog && fill && pctEl && lblEl) {
-    prog.classList.remove("hidden");
-    fill.classList.remove("done", "fail");
-    lblEl.textContent = "正在检测本机可用排版引擎与按需插件…";
-    fill.style.width = "35%";
-    pctEl.textContent = "35%";
-  }
-
-  let timer: number | null = window.setTimeout(() => {
-    if (fill && pctEl) {
-      fill.style.width = "78%";
-      pctEl.textContent = "78%";
-    }
-  }, 180);
 
   try {
     const [external, plugins] = await Promise.all([detectEngines(force), getPluginStatus()]);
-    if (timer !== null) window.clearTimeout(timer);
-    timer = null;
     const availExternal = external.filter((e) => e.available).map((e) => e.engine);
     const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
     renderEngineCards(availExternal, pdfiumValid);
-    if (fill && pctEl && lblEl) {
-      fill.classList.add("done");
-      fill.style.width = "100%";
-      pctEl.textContent = "100%";
-      lblEl.textContent = "环境检测完成";
-      window.setTimeout(() => prog?.classList.add("hidden"), 900);
-    }
+    showToast("ok", pdfiumValid ? "引擎探测完成，内置核心与 Pdfium 插件均已就绪" : "引擎探测完成，内置核心已就绪");
+  } catch {
+    showToast("err", "引擎探测失败，请稍后重试");
   } finally {
-    if (timer !== null) window.clearTimeout(timer);
     isDetectingEngines = false;
     // 3-second cooldown throttle to prevent rapid repeated clicking
     if (btn) {
@@ -528,7 +524,7 @@ async function runCheckUpdates(silent = false) {
     if (!res.ok || !res.data) {
       updateSidebarUpdateUI(null);
       if (!silent) {
-        showResult("upd-status", false, res.error ?? "检查更新失败");
+        showToast("err", res.error ?? "检查更新失败");
       } else if (updateRetryCount < UPDATE_RETRY_DELAYS_MS.length) {
         const delay = UPDATE_RETRY_DELAYS_MS[updateRetryCount];
         updateRetryCount += 1;
@@ -560,14 +556,10 @@ async function runCheckUpdates(silent = false) {
         pullBtn.textContent = `前往发布页下载 v${info.latest_version}`;
       }
       if (!silent) {
-        showResult(
-          "upd-status",
-          true,
-          `检测到新版本 v${info.latest_version}，点击右下角红色按钮即可下载并自动覆盖安装到原位置。`
-        );
+        showToast("info", `检测到新版本 v${info.latest_version}，点击「一键静默更新」即可覆盖安装`);
       }
     } else if (!silent) {
-      showResult("upd-status", true, `当前 v${info.current_version} 已是最新版本。`);
+      showToast("ok", `当前 v${info.current_version} 已是最新版本`);
     }
   } finally {
     checkBtn.disabled = false;
@@ -596,18 +588,15 @@ async function runPullUpdate() {
     );
     if (res.ok && res.data) {
       const mb = (res.data.bytes_written / 1048576).toFixed(2);
-      showResult(
-        "upd-status",
-        true,
+      showToast(
+        "ok",
         res.data.silent_inplace
-          ? `安装包已下载完成（${mb} MB），正在静默覆盖安装到原目录，软件即将自动退出完成升级…`
-          : res.data.launched
-            ? `安装包已下载完成（${mb} MB）并已启动安装程序：`
-            : `安装包已下载完成（${mb} MB），请手动打开安装：`,
-        res.data.saved_path
+          ? `安装包已下载（${mb} MB），正在静默覆盖安装，软件即将自动退出升级…`
+          : `安装包已下载完成（${mb} MB），已启动安装程序`,
+        4500
       );
     } else {
-      showResult("upd-status", false, res.error ?? "拉取更新失败");
+      showToast("err", res.error ?? "拉取更新失败");
     }
   } finally {
     pullBtn.disabled = false;
@@ -686,13 +675,13 @@ async function renderPluginManager() {
     dlBtn.addEventListener("click", async () => {
       dlBtn.disabled = true;
       dlBtn.textContent = "下载中…";
-      showResult("result-plugins", true, `正在下载 ${p.name}…`);
+      showToast("info", `正在下载 ${p.name}…`);
       const res = await installPlugin(p.id);
       if (res.ok) {
-        showResult("result-plugins", true, `${p.name} 下载并校验完成。`);
+        showToast("ok", `${p.name} 下载并校验完成`);
         renderEngineCards(cachedExternalEngines, true);
       } else {
-        showResult("result-plugins", false, res.error ?? "下载失败");
+        showToast("err", res.error ?? "下载失败");
       }
       await renderPluginManager();
     });
@@ -707,10 +696,10 @@ async function renderPluginManager() {
         delBtn.disabled = true;
         const res = await deletePlugin(p.id);
         if (res.ok) {
-          showResult("result-plugins", true, `已删除 ${p.name}，释放本地空间。`);
+          showToast("ok", `已删除 ${p.name}，释放本地空间`);
           renderEngineCards(cachedExternalEngines, false);
         } else {
-          showResult("result-plugins", false, res.error ?? "删除失败");
+          showToast("err", res.error ?? "删除失败");
         }
         await renderPluginManager();
       });
@@ -960,12 +949,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         currentSettings = { ...currentSettings, plugin_dir: folder };
         await saveSettings(currentSettings);
         await renderPluginManager();
-        showResult("result-plugins", true, `已更新插件下载目录：${folder}`);
+        showToast("ok", `已更新插件下载目录：${folder}`);
       } else if (targetId === "set-log-dir") {
         currentSettings = { ...currentSettings, log_dir: folder };
         await saveSettings(currentSettings);
         $("set-logs-dir").textContent = `当前日志目录：${folder}`;
         $("log-viewer").textContent = await getRecentLogs(120);
+        showToast("ok", `已更新日志存放路径：${folder}`);
       }
     });
   });
@@ -980,6 +970,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       await saveSettings(currentSettings);
       $("set-logs-dir").textContent = `当前日志目录：${defLogDir}`;
       $("log-viewer").textContent = await getRecentLogs(120);
+      showToast("ok", `已恢复默认日志路径：${defLogDir}`);
     });
   }
 
@@ -1009,7 +1000,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       currentSettings = { ...currentSettings, plugin_dir: "" };
       await saveSettings(currentSettings);
       await renderPluginManager();
-      showResult("result-plugins", true, `已恢复默认插件目录：${defDir}`);
+      showToast("ok", `已恢复默认插件目录：${defDir}`);
     });
   }
 
@@ -1157,21 +1148,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     const res = await saveSettings(currentSettings);
     const activeLogDir = log_dir || currentAppInfo?.default_logs_dir || "<安装目录>\\logs";
     $("set-logs-dir").textContent = `当前日志目录：${activeLogDir}`;
-    showResult("result-settings", res.ok, res.ok ? "设置已持久化保存。" : (res.error ?? "保存失败"));
+    showToast(res.ok ? "ok" : "err", res.ok ? "设置已保存" : (res.error ?? "保存失败"));
   });
 
   $("btn-refresh-plugins").addEventListener("click", async () => {
     const res = await verifyPlugin("pdfium");
     await renderPluginManager();
-    showResult(
-      "result-plugins",
-      true,
-      res.data?.valid ? "Pdfium 插件完整性校验通过。" : "Pdfium 插件未安装或不完整，可点击下载。"
-    );
+    showToast(res.data?.valid ? "ok" : "info", res.data?.valid ? "Pdfium 插件完整性校验通过" : "Pdfium 插件未安装或不完整，可点击下载");
   });
 
   $("btn-refresh-logs").addEventListener("click", async () => {
     $("log-viewer").textContent = await getRecentLogs(120);
+    showToast("ok", "运行日志已刷新");
   });
   $("btn-open-logs-dir").addEventListener("click", () => {
     const dir = currentSettings.log_dir || currentAppInfo?.logs_dir || currentAppInfo?.default_logs_dir;

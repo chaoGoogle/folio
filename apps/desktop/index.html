@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <div class="folio-toast-container" id="folio-toast-container" aria-live="polite"></div>
   <div class="app-shell">
     <!-- Left Navigation Rail -->
     <aside class="sidebar">
@@ -134,7 +135,6 @@
               </div>
               <button class="btn btn-sm" id="btn-refresh-engines" type="button">重新探测</button>
             </div>
-            <div class="task-progress hidden" id="engine-scan-progress"><div class="task-progress-head"><span class="task-progress-label" id="engine-scan-label">正在检测本机可用引擎与插件…</span><span class="task-progress-pct" id="engine-scan-pct">0%</span></div><div class="task-progress-track"><div class="task-progress-fill" id="engine-scan-fill"></div></div></div>
             <div class="engine-list" id="engine-list"></div>
           </div>
         </section>
@@ -777,7 +777,6 @@
             </div>
 
             <div class="release-notes" id="upd-notes" style="margin-bottom:12px;">点击右上角「检查更新」获取最新版本信息，支持自动下载并静默覆盖安装到原位置。</div>
-            <div class="result-box" id="upd-status" style="margin-bottom:12px;"></div>
 
             <div class="setting-row">
               <div class="setting-info">
@@ -803,7 +802,6 @@
             <div style="display:flex;justify-content:flex-end;margin-top:12px;">
               <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">保存设置</button>
             </div>
-            <div class="result-box" id="result-settings"></div>
           </div>
 
           <div class="card">
@@ -829,7 +827,6 @@
               </div>
             </div>
             <div id="plugin-manager-list" class="form-stack"></div>
-            <div class="result-box" id="result-plugins"></div>
           </div>
 
           <div class="card">
