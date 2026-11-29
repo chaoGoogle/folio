@@ -13,4 +13,4 @@ core-batch = { path = "../core-batch" }
 
 [dev-dependencies]
 tempfile = "3.14"
-lopdf = "0.34"
+lopdf = "0.42"
