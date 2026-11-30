@@ -232,8 +232,64 @@ jobs:
           path: dist/folio-x2t-win-x64.zip
           if-no-files-found: error
 
+
+  build-ppstructure-plugin:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build Portable Windows x64 PaddleOCR PP-StructureV3 Runtime
+        shell: pwsh
+        run: |
+          $stageDir = "$env:RUNNER_TEMP\ppstructure_stage"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          Write-Host "Downloading official Python 3.11.9 Windows embeddable package..."
+          $pyZip = "$env:RUNNER_TEMP\python-3.11.9-embed-amd64.zip"
+          curl.exe -sSLf "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip" -o $pyZip
+          Expand-Archive -Path $pyZip -DestinationPath $stageDir -Force
+          Remove-Item $pyZip -Force -ErrorAction SilentlyContinue
+
+          # Enable site-packages & local script directory in python311._pth
+          $pthFile = Join-Path $stageDir "python311._pth"
+          $pthContent = (Get-Content $pthFile -Raw) -replace '#import site', "Lib\site-packages`n.`nimport site"
+          Set-Content -Path $pthFile -Value $pthContent -Encoding ASCII
+
+          $pyExe = Join-Path $stageDir "python.exe"
+          $getPip = "$env:RUNNER_TEMP\get-pip.py"
+          curl.exe -sSLf "https://bootstrap.pypa.io/get-pip.py" -o $getPip
+          & $pyExe $getPip --no-warn-script-location
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "Installing PaddlePaddle (CPU) + PaddleOCR (PP-StructureV3) + python-docx + beautifulsoup4..."
+          & $pyExe -m pip install --no-cache-dir --no-warn-script-location paddlepaddle paddleocr python-docx beautifulsoup4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item "scripts\pp_structure_worker.py" (Join-Path $stageDir "pp_structure_worker.py") -Force
+
+          Write-Host "Running Windows x64 self-check on portable PP-StructureV3 runtime..."
+          & $pyExe (Join-Path $stageDir "pp_structure_worker.py") --self-check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Prune __pycache__ and pip cache to reduce archive size
+          Get-ChildItem -Path $stageDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          $outZip = (Resolve-Path "dist").Path + "\folio-ppstructurev3-win-x64.zip"
+          if (Test-Path $outZip) { Remove-Item $outZip -Force }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $outZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          $sizeMB = [math]::Round((Get-Item $outZip).Length / 1MB, 2)
+          Write-Host "Packaged folio-ppstructurev3-win-x64.zip ($sizeMB MB)"
+
+      - name: Upload PP-StructureV3 Plugin Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: folio-ppstructurev3-win-x64
+          path: dist/folio-ppstructurev3-win-x64.zip
+          if-no-files-found: error
+
   publish-release:
-    needs: [build-matrix, build-x2t-plugin]
+    needs: [build-matrix, build-x2t-plugin, build-ppstructure-plugin]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -385,6 +441,9 @@ jobs:
               json.dump(gitee_manifest, f, ensure_ascii=False, indent=2)
 
           for fpath in upload_list:
+              if os.path.getsize(fpath) > 95 * 1024 * 1024:
+                  print(f"Skipping Gitee attachment >95MB (will use gh-proxy/GitHub): {fpath}")
+                  continue
               subprocess.run([
                   "curl", "-sSLf", "-X", "POST",
                   f"{api_base}/{rel_id}/attach_files",

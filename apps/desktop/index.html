@@ -829,7 +829,20 @@
                 <button class="btn btn-soft btn-sm" id="btn-reset-plugin-dir" type="button">默认</button>
               </div>
             </div>
-            <div id="plugin-manager-list" class="form-stack"></div>
+            <div class="setting-row" style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
+                <div class="setting-info">
+                  <div class="setting-label">飞桨 PP-StructureV3 模型档位 <span class="update-badge" id="hw-profile-badge" style="margin-left:6px;">硬件检测中…</span></div>
+                  <div class="setting-desc" id="hw-profile-desc">仅在 PDF → Word 遇到扫描件、复杂表格或多栏版面时按需启用；轻量档约 100 MB 模型，全量档约 400 MB 模型</div>
+                </div>
+                <div style="min-width:210px;">
+                  <select id="set-pp-tier" class="input">
+                    <option value="auto" selected>自动按本机性能分档（推荐）</option>
+                    <option value="lite">强制轻量模型（省内存 · CPU 快）</option>
+                    <option value="full">强制全量模型（最高精度）</option>
+                  </select>
+                </div>
+              </div>
+              <div id="plugin-manager-list" class="form-stack"></div>
           </div>
 
           <div class="card">

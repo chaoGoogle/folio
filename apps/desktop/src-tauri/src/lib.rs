@@ -185,7 +185,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
                 let lower = asset.name.to_lowercase();
                 if arch_hints.is_empty() || arch_hints.iter().any(|h| lower.contains(h)) {
                     return Some((&asset.name, &asset.url, asset.size));
@@ -196,7 +196,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
                 return Some((&asset.name, &asset.url, asset.size));
             }
         }
@@ -711,10 +711,16 @@ fn find_plugin_status(id: &str) -> Option<plugins::PluginStatus> {
 }
 
 #[tauri::command]
+async fn cmd_get_hardware_profile() -> IpcResponse<plugins::HardwareProfile> {
+    blocking(|| IpcResponse::success(plugins::detect_hardware_profile())).await
+}
+
+#[tauri::command]
 async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         match id.as_str() {
             "x2t" => { let _ = plugins::verify_x2t(); }
+            "pp-structurev3" => { let _ = plugins::verify_ppstructure(); }
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         }
         match find_plugin_status(&id) {
@@ -730,14 +736,17 @@ async fn cmd_install_plugin(app: tauri::AppHandle, id: String) -> IpcResponse<pl
     blocking(move || {
         let settings = storage::load_settings();
         let app_emit = app.clone();
-        let res = match id.as_str() {
+        let res: Result<(), String> = match id.as_str() {
             "x2t" => plugins::install_x2t_with_progress(settings.use_cn_mirror, move |ev| {
                 let _ = app_emit.emit("folio://plugin-progress", ev);
-            }),
+            }).map(|_| ()),
+            "pp-structurev3" => plugins::install_ppstructure_with_progress(settings.use_cn_mirror, move |ev| {
+                let _ = app_emit.emit("folio://plugin-progress", ev);
+            }).map(|_| ()),
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         };
         match res {
-            Ok(_) => match find_plugin_status(&id) {
+            Ok(()) => match find_plugin_status(&id) {
                 Some(s) => IpcResponse::success(s),
                 None => IpcResponse::fail(format!("未找到插件: {}", id)),
             },
@@ -755,6 +764,7 @@ async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         let res = match id.as_str() {
             "x2t" => plugins::delete_x2t(),
+            "pp-structurev3" => plugins::delete_ppstructure(),
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         };
         match res {
@@ -1000,18 +1010,37 @@ async fn cmd_pdf_to_docx(req: PdfToDocxCmdReq) -> IpcResponse<core_convert::PdfT
             x2t_bin.as_deref(),
         ) {
             Ok(hf) => {
-                let quality = core_convert::inspect_docx_quality(
-                    &PathBuf::from(&req.input),
-                    &hf.output_path,
-                );
+                let in_pb = PathBuf::from(&req.input);
+                let mut quality = core_convert::inspect_docx_quality(&in_pb, &hf.output_path);
+                let mut engine_label = hf.engine_used.display_label().to_string();
+                let mut final_size = hf.file_size_bytes;
+
+                // Quality-triggered automatic PaddleOCR PP-StructureV3 layout recovery when installed
+                if quality.recommend_ocr && plugins::verify_ppstructure().is_ok() {
+                    let tier = plugins::resolve_pp_tier(&settings.pp_tier);
+                    let tier_cn = if tier == "full" { "全量模型" } else { "轻量模型" };
+                    let pp_tmp = std::env::temp_dir().join(format!("folio_pp_{}.docx", std::process::id()));
+                    if plugins::run_ppstructure_convert(&in_pb, &pp_tmp, tier, settings.use_cn_mirror).is_ok() {
+                        let pp_q = core_convert::inspect_docx_quality(&in_pb, &pp_tmp);
+                        if quality.likely_scanned || pp_q.score >= quality.score {
+                            if std::fs::copy(&pp_tmp, &hf.output_path).is_ok() {
+                                final_size = std::fs::metadata(&hf.output_path).map(|m| m.len()).unwrap_or(final_size);
+                                quality = pp_q;
+                                engine_label = format!("飞桨 PP-StructureV3 深度排版恢复（{}）", tier_cn);
+                            }
+                        }
+                        let _ = std::fs::remove_file(&pp_tmp);
+                    }
+                }
+
                 let para_count = quality.paragraph_count;
                 IpcResponse::success(core_convert::PdfToDocxResult {
                     output_path: hf.output_path,
                     page_count: hf.page_count,
                     paragraph_count: para_count,
                     images_extracted: hf.images_extracted,
-                    file_size_bytes: hf.file_size_bytes,
-                    engine_used: hf.engine_used.display_label().to_string(),
+                    file_size_bytes: final_size,
+                    engine_used: engine_label,
                     quality: Some(quality),
                 })
             }
@@ -1023,6 +1052,56 @@ async fn cmd_pdf_to_docx(req: PdfToDocxCmdReq) -> IpcResponse<core_convert::PdfT
             .map(|r| format!("转换 {} 页为 Word（{}）", r.page_count, r.engine_used))
             .unwrap_or_default();
         record_tool_run("pdf-to-docx", "PDF 转 Word", inputs, output, started, &res, summary);
+        res
+    })
+    .await
+}
+
+
+#[tauri::command]
+async fn cmd_recover_docx_with_ppstructure(
+    app: tauri::AppHandle,
+    req: PathPairReq,
+) -> IpcResponse<core_convert::PdfToDocxResult> {
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = vec![req.input.clone()];
+        let output = req.output.clone();
+        let settings = storage::load_settings();
+        let app_emit = app.clone();
+        if let Err(e) = plugins::install_ppstructure_with_progress(settings.use_cn_mirror, move |ev| {
+            let _ = app_emit.emit("folio://plugin-progress", ev);
+        }) {
+            let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
+            record_tool_run("pdf-to-docx-pp", "飞桨深度排版恢复", inputs, output, started, &fail, String::new());
+            return fail;
+        }
+        let tier = plugins::resolve_pp_tier(&settings.pp_tier);
+        let tier_cn = if tier == "full" { "全量模型" } else { "轻量模型" };
+        let in_pb = PathBuf::from(&req.input);
+        let out_pb = PathBuf::from(&req.output);
+        let res = match plugins::run_ppstructure_convert(&in_pb, &out_pb, tier, settings.use_cn_mirror) {
+            Ok(()) => {
+                let quality = core_convert::inspect_docx_quality(&in_pb, &out_pb);
+                let size = std::fs::metadata(&out_pb).map(|m| m.len()).unwrap_or(0);
+                IpcResponse::success(core_convert::PdfToDocxResult {
+                    output_path: out_pb,
+                    page_count: quality.page_count_pdf,
+                    paragraph_count: quality.paragraph_count,
+                    images_extracted: quality.image_count,
+                    file_size_bytes: size,
+                    engine_used: format!("飞桨 PP-StructureV3 深度排版恢复（{}）", tier_cn),
+                    quality: Some(quality),
+                })
+            }
+            Err(e) => IpcResponse::fail(e),
+        };
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("深度恢复 {} 页（{}）", r.page_count, r.engine_used))
+            .unwrap_or_default();
+        record_tool_run("pdf-to-docx-pp", "飞桨深度排版恢复", inputs, output, started, &res, summary);
         res
     })
     .await
@@ -1167,6 +1246,7 @@ pub fn run() {
             cmd_check_for_updates,
             cmd_pull_update,
             detect_engines,
+            cmd_get_hardware_profile,
             cmd_plugin_status,
             cmd_verify_plugin,
             cmd_install_plugin,
@@ -1185,6 +1265,7 @@ pub fn run() {
             cmd_repair_docx,
             cmd_pdf_to_markdown,
             cmd_pdf_to_docx,
+            cmd_recover_docx_with_ppstructure,
             cmd_ofd_to_pdf,
             cmd_preview_batch_rename,
             cmd_execute_batch_rename

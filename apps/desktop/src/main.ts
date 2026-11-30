@@ -6,6 +6,7 @@ import {
   detectEngines,
   getAppInfo,
   getHistory,
+  getHardwareProfile,
   getPluginStatus,
   getRecentLogs,
   getSettings,
@@ -305,6 +306,27 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
       <div style="color:var(--text-muted);font-size:12px;">${metricsLine}</div>
       ${issuesHtml}
     `;
+    if ((q as Record<string, unknown>).recommend_ocr === true && finalOut) {
+      const recRow = document.createElement("div");
+      recRow.style.cssText = "margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px dashed var(--border);";
+      recRow.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">可启用飞桨 PP-StructureV3（按本机性能自动分档）进行深度版面恢复</span>`;
+      const recBtn = document.createElement("button");
+      recBtn.className = "btn btn-primary btn-sm";
+      recBtn.type = "button";
+      recBtn.textContent = "飞桨深度恢复重转";
+      recBtn.addEventListener("click", async () => {
+        const srcPdf = val("conv-p2w-input");
+        if (!srcPdf) return;
+        recBtn.disabled = true;
+        recBtn.textContent = "深度恢复中…";
+        const r = await runWithProgress("result-convert", "正在通过飞桨 PP-StructureV3 执行深度排版恢复（首次将自动下载插件与模型）…", () =>
+          callIpc("cmd_recover_docx_with_ppstructure", { input: srcPdf, output: finalOut })
+        );
+        showResult("result-convert", r.ok, r.ok ? "飞桨深度排版恢复完成" : (r.error ?? "深度恢复失败"), r.data, finalOut);
+      });
+      recRow.appendChild(recBtn);
+      qCard.appendChild(recRow);
+    }
     box.appendChild(qCard);
   }
 
@@ -778,6 +800,13 @@ async function renderPluginManager() {
 async function loadSettingsUI() {
   currentSettings = await getSettings();
   setVal("set-theme", currentSettings.theme);
+  setVal("set-pp-tier", currentSettings.pp_tier || "auto");
+  void getHardwareProfile().then((hw) => {
+    const badge = document.getElementById("hw-profile-badge");
+    const desc = document.getElementById("hw-profile-desc");
+    if (badge) badge.textContent = `推荐：${hw.recommended_tier === "full" ? "全量档" : "轻量档"}（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB）`;
+    if (desc) desc.textContent = hw.reason;
+  });
   setVal("set-close-action", currentSettings.close_action);
   setVal("set-gitee-repo", currentSettings.gitee_repo);
   setVal("set-plugin-dir", currentSettings.plugin_dir || currentAppInfo?.default_plugin_dir || "");
@@ -1213,6 +1242,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     const enable_splash = ((document.getElementById("set-enable-splash") as HTMLInputElement | null)?.checked ?? true);
     const rawPluginDir = val("set-plugin-dir");
     const plugin_dir = rawPluginDir === (currentAppInfo?.default_plugin_dir || "") ? "" : rawPluginDir;
+    const rawPpTier = val("set-pp-tier") || "auto";
+    const pp_tier = (rawPpTier === "full" ? "full" : rawPpTier === "lite" ? "lite" : "auto") as "auto" | "lite" | "full";
     const rawLogDir = val("set-log-dir");
     const log_dir = rawLogDir === (currentAppInfo?.default_logs_dir || "") || rawLogDir === "<安装目录>\\logs" ? "" : rawLogDir;
 
@@ -1226,6 +1257,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       enable_splash,
       plugin_dir,
       log_dir,
+      pp_tier,
     };
     applyTheme(theme);
     const res = await saveSettings(currentSettings);

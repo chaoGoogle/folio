@@ -274,7 +274,16 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
         valid: false,
         path: "%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",
         size_bytes: 0,
-        approx_size_mb: 46.0,
+        approx_size_mb: 47.5,
+      },
+      {
+        id: "pp-structurev3",
+        name: "飞桨 PaddleOCR PP-StructureV3 深度排版引擎（扫描件 / 复杂表格 / 多栏，自动分档）",
+        installed: false,
+        valid: false,
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\pp-structurev3\\python.exe",
+        size_bytes: 0,
+        approx_size_mb: 280.0,
       },
     ];
   }
@@ -386,4 +395,35 @@ export async function subscribePluginProgress(
     if (e.payload) onProgress(e.payload);
   });
   return unlisten;
+}
+
+export interface HardwareProfile {
+  cpu_cores: number;
+  total_ram_gb: number;
+  has_nvidia_gpu: boolean;
+  gpu_name: string;
+  recommended_tier: "full" | "lite";
+  reason: string;
+}
+
+export async function getHardwareProfile(): Promise<HardwareProfile> {
+  if (!isTauriRuntime()) {
+    return {
+      cpu_cores: 8,
+      total_ram_gb: 16.0,
+      has_nvidia_gpu: false,
+      gpu_name: "",
+      recommended_tier: "full",
+      reason: "检测到 8 核 CPU / 16.0 GB 内存，推荐使用全量模型（最高排版与复杂表格精度）",
+    };
+  }
+  const res = await invoke<IpcResponse<HardwareProfile>>("cmd_get_hardware_profile");
+  return res.data ?? {
+    cpu_cores: 4,
+    total_ram_gb: 8.0,
+    has_nvidia_gpu: false,
+    gpu_name: "",
+    recommended_tier: "lite",
+    reason: "默认推荐轻量模型",
+  };
 }
