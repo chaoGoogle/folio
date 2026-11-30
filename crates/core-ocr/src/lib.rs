@@ -1,4 +1,4 @@
-//! 纯 Rust 原生 ONNX Runtime（DirectML 全显卡加速 / 多核 CPU）OCR 与版面重建引擎。
+//! 纯 Rust ONNX Runtime OCR 与轻量版面重建引擎（DirectML / 多核 CPU）。
 //! - 通过 `ort` 的 `load-dynamic` 按需加载插件目录中的 `onnxruntime.dll`，保持主程序极简体积。
 //! - 完整实现飞桨 PP-OCRv4 DBNet 文本检测、批处理 CTC 文本识别、空间多列/表格聚类与原生 OOXML `.docx` 生成。
 
@@ -73,6 +73,17 @@ pub struct OcrDocxSummary {
     pub page_count: usize,
     pub line_count: usize,
     pub table_count: usize,
+    pub actual_device: String,
+    pub fallback_reason: Option<String>,
+}
+
+/// 单次图像 OCR 输出为 Markdown 的汇总结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrMarkdownSummary {
+    pub page_count: usize,
+    pub line_count: usize,
+    pub char_count: usize,
+    pub markdown: String,
     pub actual_device: String,
     pub fallback_reason: Option<String>,
 }
@@ -355,13 +366,11 @@ impl NativeOcrEngine {
         Ok(results.into_iter().flatten().collect())
     }
 
-    /// 批量识别多页渲染图像并重建为保留段落、标题与表格的可编辑 `.docx` 文档。
-    pub fn ocr_images_to_docx<F>(
+    fn recognize_pages<F>(
         &mut self,
         page_images: &[PathBuf],
-        out_docx: &Path,
         mut on_progress: F,
-    ) -> Result<OcrDocxSummary>
+    ) -> Result<(Vec<Vec<OcrLine>>, usize)>
     where
         F: FnMut(u8, String),
     {
@@ -398,6 +407,26 @@ impl NativeOcrEngine {
             );
         }
 
+        Ok((all_pages, total_lines))
+    }
+
+    /// 批量识别多页渲染图像并重建为可编辑 `.docx` 文档。
+    pub fn ocr_images_to_docx<F>(
+        &mut self,
+        page_images: &[PathBuf],
+        out_docx: &Path,
+        mut on_progress: F,
+    ) -> Result<OcrDocxSummary>
+    where
+        F: FnMut(u8, String),
+    {
+        let (all_pages, total_lines) = self.recognize_pages(page_images, &mut on_progress)?;
+        let total_pages = page_images.len();
+        if total_lines == 0 {
+            return Err(OcrError::InvalidInput(
+                "未识别到可写入 Word 的文本，请检查图像内容与清晰度".to_string(),
+            ));
+        }
         on_progress(94, format!("已识别 {} 页共 {} 行，正在重建 Word 段落与表格…", total_pages, total_lines));
         let table_count = write_ocr_pages_to_docx(&all_pages, out_docx)?;
         on_progress(98, "原生 OCR 排版重建完成，正在执行质量体检…".to_string());
@@ -410,9 +439,41 @@ impl NativeOcrEngine {
             fallback_reason: self.fallback_reason.clone(),
         })
     }
+
+    /// 批量识别图像并输出按页面和阅读顺序整理的 Markdown 文档。
+    pub fn ocr_images_to_markdown<F>(
+        &mut self,
+        page_images: &[PathBuf],
+        out_markdown: &Path,
+        mut on_progress: F,
+    ) -> Result<OcrMarkdownSummary>
+    where
+        F: FnMut(u8, String),
+    {
+        let (all_pages, line_count) = self.recognize_pages(page_images, &mut on_progress)?;
+        let markdown = format_ocr_pages_as_markdown(&all_pages)?;
+        if let Some(parent) = out_markdown.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(out_markdown, &markdown)?;
+        let page_count = page_images.len();
+        let char_count = markdown.chars().count();
+        on_progress(94, format!("已识别 {} 页共 {} 行，正在写入 Markdown…", page_count, line_count));
+        on_progress(98, "原生 OCR Markdown 文档已写入".to_string());
+        Ok(OcrMarkdownSummary {
+            page_count,
+            line_count,
+            char_count,
+            markdown,
+            actual_device: self.actual_device.clone(),
+            fallback_reason: self.fallback_reason.clone(),
+        })
+    }
 }
 
-/// 构建优先启用 DirectML（通吃 NVIDIA/AMD/Intel 独显与核显）的 ONNX Runtime 会话。
+/// 构建优先启用 DirectML 的 ONNX Runtime 会话。
 fn build_directml_session(env: &Environment, model_path: &Path, threads: usize) -> Result<Session> {
     #[cfg(target_os = "windows")]
     {
@@ -614,6 +675,51 @@ fn group_lines_into_rows(lines: &[OcrLine]) -> Vec<Vec<&OcrLine>> {
     rows
 }
 
+/// 将 OCR 页面按纵向阅读顺序和视觉行整理为 Markdown 文本。
+pub fn format_ocr_pages_as_markdown(pages: &[Vec<OcrLine>]) -> Result<String> {
+    if pages.is_empty() || pages.iter().all(Vec::is_empty) {
+        return Err(OcrError::InvalidInput(
+            "未识别到可写入 Markdown 的文本，请检查图像内容与清晰度".to_string(),
+        ));
+    }
+
+    let mut markdown = String::new();
+    for (page_idx, lines) in pages.iter().enumerate() {
+        if page_idx > 0 {
+            markdown.push_str("\n---\n\n");
+        }
+        markdown.push_str(&format!("## Page {}\n\n", page_idx + 1));
+        if lines.is_empty() {
+            markdown.push_str("*此页未识别到文本。*\n");
+            continue;
+        }
+
+        let mut heights: Vec<u32> = lines.iter().map(|line| line.y1.saturating_sub(line.y0).max(1)).collect();
+        heights.sort_unstable();
+        let median_height = heights[heights.len() / 2] as f32;
+        for row in group_lines_into_rows(lines) {
+            let text = row.iter().map(|line| line.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" | ");
+            if text.is_empty() {
+                continue;
+            }
+            let average_height = row
+                .iter()
+                .map(|line| line.y1.saturating_sub(line.y0) as f32)
+                .sum::<f32>()
+                / row.len().max(1) as f32;
+            if row.len() == 1 && average_height >= median_height * 1.28 && text.chars().count() <= 60 {
+                markdown.push_str("### ");
+                markdown.push_str(&text);
+            } else {
+                markdown.push_str(&text);
+            }
+            markdown.push_str("  \n");
+        }
+        markdown.push('\n');
+    }
+    Ok(markdown)
+}
+
 /// 将多页 OCR 识别结果按空间排版与表格结构聚类，写出标准可编辑 `.docx` 归档，并返回检出的表格数。
 pub fn write_ocr_pages_to_docx(pages: &[Vec<OcrLine>], out_docx: &Path) -> Result<usize> {
     if let Some(parent) = out_docx.parent() {
@@ -778,6 +884,29 @@ mod tests {
         let (text, score) = ctc_greedy_decode(&logits, 4, 4, &dict);
         assert_eq!(text, "轻笺");
         assert!(score > 0.85);
+    }
+
+    #[test]
+    fn markdown_export_preserves_page_boundaries_and_visual_rows() {
+        let pages = vec![
+            vec![
+                OcrLine { x0: 20, y0: 20, x1: 260, y1: 58, text: "扫描件标题".into(), score: 0.99 },
+                OcrLine { x0: 20, y0: 90, x1: 160, y1: 112, text: "字段".into(), score: 0.98 },
+                OcrLine { x0: 280, y0: 90, x1: 400, y1: 112, text: "内容".into(), score: 0.98 },
+            ],
+            vec![OcrLine { x0: 20, y0: 24, x1: 240, y1: 46, text: "第二页文字".into(), score: 0.97 }],
+        ];
+        let markdown = format_ocr_pages_as_markdown(&pages).expect("format Markdown");
+        assert!(markdown.contains("## Page 1"));
+        assert!(markdown.contains("### 扫描件标题"));
+        assert!(markdown.contains("字段 | 内容"));
+        assert!(markdown.contains("---\n\n## Page 2"));
+        assert!(markdown.contains("第二页文字"));
+    }
+
+    #[test]
+    fn markdown_export_rejects_documents_without_recognized_text() {
+        assert!(format_ocr_pages_as_markdown(&[Vec::new()]).is_err());
     }
 
     #[test]

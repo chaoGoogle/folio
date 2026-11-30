@@ -1,5 +1,5 @@
 //! Folio 轻笺桌面端主入口与 Tauri IPC 命令层：
-//! - 负责本地配置/历史/日志读写、静默热替换自动更新、按需插件管理（ONLYOFFICE x2t 与飞桨 PP-StructureV3）
+//! - 负责本地配置/历史/日志读写、静默热替换自动更新、按需插件管理（ONLYOFFICE x2t 与本地 ONNX OCR）
 //! - 所有耗时文档处理均通过 spawn_blocking 在后台线程执行，不阻塞 UI 主线程
 
 mod plugins;
@@ -865,7 +865,7 @@ async fn cmd_get_system_usage() -> IpcResponse<plugins::SystemUsage> {
     blocking(|| IpcResponse::success(plugins::get_system_usage())).await
 }
 
-/// IPC 接口：返回本机硬件画像及推荐的飞桨模型档位。
+/// IPC 接口：返回本机 CPU、内存及本地 OCR 插件状态。
 #[tauri::command]
 async fn cmd_get_hardware_profile() -> IpcResponse<plugins::HardwareProfile> {
     blocking(|| IpcResponse::success(plugins::detect_hardware_profile())).await
@@ -1118,61 +1118,204 @@ async fn cmd_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairRepor
     .await
 }
 
-/// IPC 接口：将 PDF 转换为结构化 Markdown 并自动提取内嵌图片。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfToMarkdownCmdReq {
+    pub input: String,
+    pub output: String,
+    #[serde(default)]
+    pub use_native_ocr: bool,
+    #[serde(default, alias = "pp_device")]
+    pub ocr_device: Option<String>,
+}
+
+fn ensure_native_ocr_plugin(app: &tauri::AppHandle, use_cn_mirror: bool) -> Result<(), String> {
+    if plugins::verify_native_ocr().is_ok() {
+        return Ok(());
+    }
+    let app_emit = app.clone();
+    plugins::install_native_ocr_with_progress(use_cn_mirror, move |ev| {
+        let _ = app_emit.emit("folio://plugin-progress", ev);
+    })?;
+    Ok(())
+}
+
+/// IPC 接口：将 PDF 转换为结构化 Markdown；扫描件可按需启用原生 OCR。
 #[tauri::command]
-async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
+async fn cmd_pdf_to_markdown(
+    app: tauri::AppHandle,
+    req: PdfToMarkdownCmdReq,
+) -> IpcResponse<core_convert::PdfToMarkdownResult> {
     blocking(move || {
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
-            match core_convert::x2t_pdf_to_markdown(
-                &x2t_bin,
-                &PathBuf::from(&req.input),
-                &PathBuf::from(&req.output),
-            ) {
-                Ok(r) => Some(r),
-                Err(e) => {
-                    storage::log_line("WARN", "convert", &format!("x2t PDF 转 Markdown 失败，回退纯 Rust: {}", e));
-                    None
+        let settings = storage::load_settings();
+        let input_path = PathBuf::from(&req.input);
+        let output_path = PathBuf::from(&req.output);
+        let scan_check = if req.use_native_ocr {
+            core_convert::is_likely_scanned_pdf(&input_path)
+        } else {
+            Ok(false)
+        };
+        let scanned = scan_check.as_ref().copied().unwrap_or(false);
+        let res = if let Err(e) = scan_check {
+            IpcResponse::fail(e.to_string())
+        } else if scanned {
+            let _ = app.emit(
+                "folio://convert-progress",
+                serde_json::json!({ "percent": 5, "message": "检测到扫描页，准备启用本地 OCR…" }),
+            );
+            match ensure_native_ocr_plugin(&app, settings.use_cn_mirror) {
+                Err(e) => IpcResponse::fail(e),
+                Ok(()) => {
+                    let device_mode = req.ocr_device.as_deref().unwrap_or(&settings.ocr_device);
+                    let app_prog = app.clone();
+                    match plugins::run_native_ocr_pdf_to_markdown(
+                        &input_path,
+                        &output_path,
+                        device_mode,
+                        settings.use_cn_mirror,
+                        move |percent, message| {
+                            let _ = app_prog.emit(
+                                "folio://convert-progress",
+                                serde_json::json!({ "percent": percent, "message": message }),
+                            );
+                        },
+                    ) {
+                        Ok(summary) => match summary.markdown {
+                            Some(markdown) => IpcResponse::success(core_convert::PdfToMarkdownResult {
+                                markdown,
+                                total_pages: summary.page_count,
+                                extracted_pages: summary.page_count,
+                                char_count: summary.char_count,
+                            }),
+                            None => IpcResponse::fail("OCR 未生成 Markdown 内容".to_string()),
+                        },
+                        Err(e) => IpcResponse::fail(e),
+                    }
                 }
             }
         } else {
-            None
-        };
-        let res = match x2t_res {
-            Some(r) => IpcResponse::success(r),
-            None => ipc_pdf_to_markdown(req),
+            let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
+                match core_convert::x2t_pdf_to_markdown(&x2t_bin, &input_path, &output_path) {
+                    Ok(r) => Some(r),
+                    Err(e) => {
+                        storage::log_line("WARN", "convert", &format!("x2t PDF 转 Markdown 失败，回退纯 Rust: {}", e));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            match x2t_res {
+                Some(r) => IpcResponse::success(r),
+                None => ipc_pdf_to_markdown(PathPairReq {
+                    input: req.input,
+                    output: req.output,
+                }),
+            }
         };
         let summary = res
             .data
             .as_ref()
-            .map(|r| format!("提取 {} 页 Markdown（{} 字）", r.extracted_pages, r.char_count))
+            .map(|r| format!("提取 {} 页 Markdown（{} 字{}）", r.extracted_pages, r.char_count, if scanned { " · 原生 OCR" } else { "" }))
             .unwrap_or_default();
-        record_tool_run("pdf-to-md", "PDF 转 Markdown", inputs, output, started, &res, summary);
+        let label = if scanned { "PDF 转 Markdown（原生 OCR）" } else { "PDF 转 Markdown" };
+        record_tool_run("pdf-to-md", label, inputs, output, started, &res, summary);
         res
     })
     .await
 }
 
-/// PDF 转 Word 命令请求参数（支持开始前直接选择是否开启飞桨全流程深度恢复）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImagesOcrReq {
+    pub inputs: Vec<String>,
+    pub output: String,
+    pub output_format: String,
+    #[serde(default, alias = "pp_device")]
+    pub ocr_device: Option<String>,
+}
+
+/// IPC 接口：批量识别图片中的文字，按需导出为 Word 或 Markdown。
+#[tauri::command]
+async fn cmd_ocr_images(
+    app: tauri::AppHandle,
+    req: ImagesOcrReq,
+) -> IpcResponse<plugins::NativeOcrRunSummary> {
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = req.inputs.clone();
+        let output = req.output.clone();
+        let settings = storage::load_settings();
+        let expected_ext = match req.output_format.as_str() {
+            "docx" => "docx",
+            "md" | "markdown" => "md",
+            _ => "",
+        };
+        let output_ext = PathBuf::from(&req.output)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let res = if expected_ext.is_empty() {
+            IpcResponse::fail("OCR 输出格式仅支持 DOCX 或 Markdown".to_string())
+        } else if output_ext != expected_ext {
+            IpcResponse::fail(format!("输出文件扩展名必须为 .{}", expected_ext))
+        } else {
+            match ensure_native_ocr_plugin(&app, settings.use_cn_mirror) {
+                Err(e) => IpcResponse::fail(e),
+                Ok(()) => {
+                    let app_prog = app.clone();
+                    let paths = req.inputs.iter().map(PathBuf::from).collect::<Vec<_>>();
+                    let device_mode = req.ocr_device.as_deref().unwrap_or(&settings.ocr_device);
+                    match plugins::run_native_ocr_images_to_output(
+                        &paths,
+                        &PathBuf::from(&req.output),
+                        &req.output_format,
+                        device_mode,
+                        move |percent, message| {
+                            let _ = app_prog.emit(
+                                "folio://convert-progress",
+                                serde_json::json!({ "percent": percent, "message": message }),
+                            );
+                        },
+                    ) {
+                        Ok(summary) => IpcResponse::success(summary),
+                        Err(e) => IpcResponse::fail(e),
+                    }
+                }
+            }
+        };
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("识别 {} 张图片，共 {} 行（{}）", r.page_count, r.line_count, r.actual_device))
+            .unwrap_or_default();
+        record_tool_run("image-ocr", "图片 OCR", inputs, output, started, &res, summary);
+        res
+    })
+    .await
+}
+
+/// PDF 转 Word 命令请求参数（扫描件可按需启用原生 OCR）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfToDocxCmdReq {
     pub input: String,
     pub output: String,
     #[serde(default)]
     pub engine: Option<String>,
-    /// 为 true 时直接全程启用飞桨 PP-StructureV3 深度排版与 OCR 恢复；否则使用 ONLYOFFICE x2t
-    #[serde(default)]
-    pub use_ppstructure: bool,
-    /// 推理计算设备偏好："auto"（优先 NVIDIA GPU）| "gpu"（强制 NVIDIA CUDA）| "cpu"（仅 CPU）
-    #[serde(default)]
-    pub pp_device: Option<String>,
+    /// 为 true 时检测扫描件并启用原生 OCR；数字 PDF 仍使用 x2t。
+    #[serde(default, alias = "use_ppstructure")]
+    pub use_native_ocr: bool,
+    /// OCR 计算设备偏好："auto"（优先 DirectML）| "gpu"（强制 DirectML）| "cpu"（仅 CPU）。
+    #[serde(default, alias = "pp_device")]
+    pub ocr_device: Option<String>,
 }
 
 /// PDF 转 Word 统一入口：
-/// - 若用户开启了「飞桨 PP-StructureV3 深度排版」，则直接全程走飞桨（按硬件自动分档：轻量/全量模型）
-/// - 若未开启，则走 ONLYOFFICE x2t 主引擎极速转换（离线时回退 Word / LibreOffice / 纯 Rust）
+/// - 扫描件且启用 OCR 时走本机 PP-OCRv4；数字 PDF 保持 x2t 高保真路径。
+/// - OCR 未启用时使用 ONLYOFFICE x2t（离线时回退 Word / LibreOffice / 纯 Rust）。
 /// - 两条路径完成后均自动执行纯 Rust Folio 质量体检
 #[tauri::command]
 async fn cmd_pdf_to_docx(
@@ -1186,24 +1329,31 @@ async fn cmd_pdf_to_docx(
         let settings = storage::load_settings();
         let in_pb = PathBuf::from(&req.input);
         let out_pb = PathBuf::from(&req.output);
-
-        // 路径 A：用户开启深度 OCR -> 直接走纯 Rust + ONNX Runtime (DirectML/CPU) 原生离线引擎
-        if req.use_ppstructure {
-            if plugins::verify_native_ocr().is_err() {
-                let app_emit = app.clone();
-                if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
-                    let _ = app_emit.emit("folio://plugin-progress", ev);
-                }) {
-                    let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
-                    record_tool_run("pdf-to-docx", "PDF 转 Word（原生 OCR）", inputs, output, started, &fail, String::new());
+        let use_native_ocr = if req.use_native_ocr {
+            match core_convert::is_likely_scanned_pdf(&in_pb) {
+                Ok(scanned) => scanned,
+                Err(e) => {
+                    let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e.to_string());
+                    record_tool_run("pdf-to-docx", "PDF 转 Word", inputs, output, started, &fail, String::new());
                     return fail;
                 }
             }
+        } else {
+            false
+        };
+
+        // 扫描件走原生 ONNX OCR；数字 PDF 无需下载模型，继续走高保真文本转换。
+        if use_native_ocr {
+            if let Err(e) = ensure_native_ocr_plugin(&app, settings.use_cn_mirror) {
+                let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
+                record_tool_run("pdf-to-docx", "PDF 转 Word（原生 OCR）", inputs, output, started, &fail, String::new());
+                return fail;
+            }
             let device_mode = req
-                .pp_device
+                .ocr_device
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(settings.pp_device.as_str());
+                .unwrap_or(settings.ocr_device.as_str());
             let _ = app.emit(
                 "folio://convert-progress",
                 serde_json::json!({ "percent": 6, "message": "原生 ONNX OCR 引擎已就绪（零 Python），准备渲染页面…" }),
@@ -1231,7 +1381,7 @@ async fn cmd_pdf_to_docx(
                         paragraph_count: quality.paragraph_count,
                         images_extracted: quality.image_count,
                         file_size_bytes: size,
-                        engine_used: format!("原生 ONNX PP-OCRv4 深度恢复（{} · 零 Python）", actual_tag),
+                        engine_used: format!("本地 ONNX PP-OCRv4 文字识别与版面重建（{}）", actual_tag),
                         quality: Some(quality),
                     })
                 }
@@ -1246,7 +1396,7 @@ async fn cmd_pdf_to_docx(
             return res;
         }
 
-        // 路径 B：默认走 ONLYOFFICE x2t 主转换引擎 + Folio 质量体检
+        // 数字 PDF 或关闭 OCR 时，走 ONLYOFFICE x2t 主转换引擎 + Folio 质量体检。
         let x2t_bin = plugins::ensure_x2t(settings.use_cn_mirror).ok();
         let req_engine = req.engine.as_deref().unwrap_or("auto");
         let res = match core_convert::pdf_to_docx_with_engine(
@@ -1446,6 +1596,7 @@ pub fn run() {
             cmd_slim_docx,
             cmd_repair_docx,
             cmd_pdf_to_markdown,
+            cmd_ocr_images,
             cmd_pdf_to_docx,
             cmd_ofd_to_pdf,
             cmd_preview_batch_rename,

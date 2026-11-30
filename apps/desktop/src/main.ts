@@ -144,6 +144,10 @@ function autoFillOutputForInput(inputId: string, selectedPath: string) {
     "conv-p2w-input": () => setVal("conv-p2w-output", deriveOutputPath(selectedPath, "", "docx")),
     "conv-p2i-input": () => setVal("conv-p2i-outdir", deriveParentDir(selectedPath)),
     "conv-p2m-input": () => setVal("conv-p2m-output", deriveOutputPath(selectedPath, "", "md")),
+    "ocr-images-input": () => {
+      const format = val("ocr-image-format") || "docx";
+      setVal("ocr-images-output", deriveOutputPath(selectedPath, "_ocr", format));
+    },
     "conv-ofd-input": () => setVal("conv-ofd-output", deriveOutputPath(selectedPath, "", "pdf")),
   };
   map[inputId]?.();
@@ -362,7 +366,7 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
     if ((q as Record<string, unknown>).recommend_ocr === true) {
       const tip = document.createElement("div");
       tip.style.cssText = "margin-top:6px;font-size:12px;color:var(--text-muted);";
-      tip.textContent = "提示：检测到疑似扫描件或复杂版面，可开启上方「飞桨 PP-StructureV3 深度排版」开关后重新转换。";
+      tip.textContent = "提示：若此 PDF 是扫描件，请确认已开启本地 OCR 后重新转换。";
       qCard.appendChild(tip);
     }
     box.appendChild(qCard);
@@ -452,6 +456,8 @@ function applyDroppedPaths(paths: string[]) {
       switchSection("word", "docx-replace");
     } else if (first.endsWith(".ofd")) {
       switchSection("convert", "ofd-to-pdf");
+    } else if (/\.(png|jpe?g)$/.test(first)) {
+      switchSection("convert", "image-ocr");
     } else if (first.endsWith(".pdf")) {
       switchSection("pdf", paths.length > 1 ? "pdf-merge" : "pdf-compress");
     } else {
@@ -471,6 +477,7 @@ function applyDroppedPaths(paths: string[]) {
     "pdf-to-docx": { id: "conv-p2w-input" },
     "pdf-to-images": { id: "conv-p2i-input" },
     "pdf-to-md": { id: "conv-p2m-input" },
+    "image-ocr": { id: "ocr-images-input", multi: true },
     "ofd-to-pdf": { id: "conv-ofd-input" },
     "batch-rename": { id: "rename-dir" },
   };
@@ -989,19 +996,14 @@ async function renderPluginManager() {
 async function loadSettingsUI() {
   currentSettings = await getSettings();
   setVal("set-theme", currentSettings.theme);
-  setVal("set-pp-tier", currentSettings.pp_tier || "auto");
-  setVal("set-pp-device", currentSettings.pp_device || "auto");
-  setVal("conv-p2w-pp-device", currentSettings.pp_device || "auto");
+  setVal("set-ocr-device", currentSettings.ocr_device || "auto");
   void getHardwareProfile().then((hw) => {
     const badge = document.getElementById("hw-profile-badge");
     const desc = document.getElementById("hw-profile-desc");
     if (badge) {
-      const gpuBadge = hw.has_nvidia_gpu
-        ? (hw.paddle_cuda_enabled ? " · DirectML GPU ✓" : " · DirectML GPU ✓")
-        : " · CPU 优化";
-      badge.textContent = `推荐：${hw.recommended_tier === "full" ? "全量档" : "轻量档"}（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB${gpuBadge}）`;
+      badge.textContent = hw.native_ocr_installed ? "OCR 引擎已就绪" : "首次使用时按需安装";
     }
-    if (desc) desc.textContent = hw.reason;
+    if (desc) desc.textContent = `${hw.cpu_cores} 核 · ${hw.total_ram_gb.toFixed(1)} GB RAM。${hw.reason}`;
   });
   setVal("set-close-action", currentSettings.close_action);
   setVal("set-gitee-repo", currentSettings.gitee_repo);
@@ -1021,18 +1023,50 @@ async function loadSettingsUI() {
 async function runWithProgress<T>(
   boxId: string,
   runningLabel: string,
-  fn: () => Promise<IpcResponse<T>>
+  fn: () => Promise<IpcResponse<T>>,
+  ocrPluginId?: string
 ): Promise<IpcResponse<T>> {
-  showTaskProgress(boxId, runningLabel, 25, "running");
-  let pct = 25;
-  const iv = window.setInterval(() => {
-    pct = Math.min(88, pct + 14);
-    showTaskProgress(boxId, runningLabel, pct, "running");
-  }, 180);
+  showTaskProgress(boxId, runningLabel, ocrPluginId ? 5 : 25, "running");
+  let pct = ocrPluginId ? 5 : 25;
+  let unlistenPlugin: (() => void) | null = null;
+  let unlistenConvert: (() => void) | null = null;
+  let iv: number | null = null;
   try {
+    if (ocrPluginId) {
+      let lastProgressAt = Date.now();
+      unlistenPlugin = await subscribePluginProgress((ev) => {
+        if (ev.id !== ocrPluginId) return;
+        lastProgressAt = Date.now();
+        const message = ev.phase === "done"
+          ? "OCR 引擎已就绪，准备识别…"
+          : ev.phase === "extracting"
+            ? `正在安装 OCR 引擎 (${ev.percent}%)…`
+            : `正在下载 OCR 引擎 (${ev.percent}%)…`;
+        pct = Math.max(pct, ev.phase === "done" ? 38 : Math.min(35, 5 + Math.round(ev.percent * 0.3)));
+        showTaskProgress(boxId, message, pct, "running");
+      });
+      unlistenConvert = await subscribeConvertProgress((ev) => {
+        lastProgressAt = Date.now();
+        pct = Math.max(pct, Math.min(98, ev.percent));
+        showTaskProgress(boxId, ev.message || runningLabel, pct, "running");
+      });
+      iv = window.setInterval(() => {
+        if (Date.now() - lastProgressAt < 1800) return;
+        lastProgressAt = Date.now();
+        pct = Math.min(88, pct + 2);
+        showTaskProgress(boxId, runningLabel, pct, "running");
+      }, 1000);
+    } else {
+      iv = window.setInterval(() => {
+        pct = Math.min(88, pct + 14);
+        showTaskProgress(boxId, runningLabel, pct, "running");
+      }, 180);
+    }
     return await fn();
   } finally {
-    window.clearInterval(iv);
+    if (iv !== null) window.clearInterval(iv);
+    if (unlistenPlugin) unlistenPlugin();
+    if (unlistenConvert) unlistenConvert();
   }
 }
 
@@ -1118,16 +1152,16 @@ async function runTool(action: string) {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
     if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
-    const use_ppstructure = (document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null)?.checked ?? false;
-    if (!use_ppstructure) {
+    const use_native_ocr = (document.getElementById("conv-p2w-use-ocr") as HTMLInputElement | null)?.checked ?? true;
+    if (!use_native_ocr) {
       const res = await runWithProgress("result-convert", "正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…", () =>
-        callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: false })
+        callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_native_ocr: false })
       );
       return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
     }
 
     let curPct = 4;
-    let curLabel = "正在启动原生 ONNX 深度 OCR 引擎（DirectML 全显卡加速）…";
+    let curLabel = "正在启动本地 ONNX OCR 引擎…";
     let curSysLine = "正在读取本机 CPU / 内存 / GPU 状态…";
     let finished = false;
     let sysInFlight = false;
@@ -1152,8 +1186,8 @@ async function runTool(action: string) {
           ? ` · 显存 ${(u.gpu_vram_used_mb / 1024).toFixed(1)}/${(u.gpu_vram_total_mb / 1024).toFixed(1)} GB`
           : "";
         const gpuStr = u.gpu_percent !== null
-          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}${u.paddle_cuda_enabled ? " (DirectML/GPU)" : " (DirectML 全显卡/CPU)"}`
-          : "无 NVIDIA GPU (多核 CPU 优化)";
+          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}`
+          : "暂无 NVIDIA GPU 遥测数据";
         curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
         renderLiveBox();
       } catch {
@@ -1192,8 +1226,8 @@ async function runTool(action: string) {
         renderLiveBox();
       });
 
-      const pp_device = (val("conv-p2w-pp-device") || currentSettings.pp_device || "auto") as "auto" | "gpu" | "cpu";
-      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: true, pp_device });
+      const ocr_device = currentSettings.ocr_device || "auto";
+      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_native_ocr: true, ocr_device });
       finished = true;
       if (sysTimer !== null) {
         window.clearInterval(sysTimer);
@@ -1202,7 +1236,7 @@ async function runTool(action: string) {
       return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
     } catch (err) {
       finished = true;
-      return showResult("result-convert", false, `飞桨转换调用异常：${err instanceof Error ? err.message : String(err)}`);
+      return showResult("result-convert", false, `本地 OCR 调用异常：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       finished = true;
       if (sysTimer !== null) window.clearInterval(sysTimer);
@@ -1237,8 +1271,30 @@ async function runTool(action: string) {
     const input = val("conv-p2m-input");
     const output = val("conv-p2m-output");
     if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
-    const res = await runWithProgress("result-convert", "正在提取 Markdown 结构文本…", () => callIpc("cmd_pdf_to_markdown", { input, output }));
+    const use_native_ocr = (document.getElementById("conv-p2m-use-ocr") as HTMLInputElement | null)?.checked ?? true;
+    const ocr_device = currentSettings.ocr_device || "auto";
+    const res = await runWithProgress(
+      "result-convert",
+      "正在提取 Markdown 结构文本…",
+      () => callIpc("cmd_pdf_to_markdown", { input, output, use_native_ocr, ocr_device }),
+      use_native_ocr ? "native-ocr" : undefined
+    );
     return showResult("result-convert", res.ok, res.ok ? "Markdown 导出完成" : (res.error ?? "执行失败"), res.data, output);
+  }
+
+  if (action === "image-ocr") {
+    const inputs = val("ocr-images-input").split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
+    const output = val("ocr-images-output");
+    const output_format = val("ocr-image-format") || "docx";
+    if (inputs.length === 0 || !output) return showToast("err", "请先选择图片并确认输出文件");
+    const ocr_device = currentSettings.ocr_device || "auto";
+    const res = await runWithProgress(
+      "result-convert",
+      "正在启动本地 OCR 并识别图片…",
+      () => callIpc("cmd_ocr_images", { inputs, output, output_format, ocr_device }),
+      "native-ocr"
+    );
+    return showResult("result-convert", res.ok, res.ok ? `图片 OCR 完成（${inputs.length} 张）` : (res.error ?? "OCR 失败"), res.data, output);
   }
 
   if (action === "ofd-to-pdf") {
@@ -1324,6 +1380,23 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (targetId === "conv-p2m-input") {
           showToast("info", "已选好 PDF，请点击下方「导出 Markdown」开始转换");
         }
+      }
+    });
+
+    const ocrImageFormat = document.getElementById("ocr-image-format") as HTMLSelectElement | null;
+    ocrImageFormat?.addEventListener("change", () => {
+      const format = ocrImageFormat.value === "md" ? "md" : "docx";
+      const output = val("ocr-images-output");
+      const firstInput = val("ocr-images-input").split(/\r?\n/).find(Boolean);
+      if (output) {
+        setVal("ocr-images-output", deriveOutputPath(output, "", format));
+      } else if (firstInput) {
+        setVal("ocr-images-output", deriveOutputPath(firstInput, "_ocr", format));
+      }
+      const saveButton = document.querySelector<HTMLButtonElement>('[data-save="ocr-images-output"]');
+      if (saveButton) {
+        saveButton.dataset.ext = format;
+        saveButton.dataset.default = format === "md" ? "识别结果.md" : "识别结果.docx";
       }
     });
   });
@@ -1561,26 +1634,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     await loadHistoryUI();
   });
 
-  // Toggle PP-StructureV3 device row visibility on PDF -> Word panel
-  const usePpToggle = document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null;
-  const ppDevRow = document.getElementById("conv-p2w-device-row");
-  if (usePpToggle && ppDevRow) {
-    const syncPpRow = () => {
-      ppDevRow.classList.toggle("hidden", !usePpToggle.checked);
-    };
-    usePpToggle.addEventListener("change", syncPpRow);
-    syncPpRow();
-  }
-  const convPpDeviceSel = document.getElementById("conv-p2w-pp-device") as HTMLSelectElement | null;
-  if (convPpDeviceSel) {
-    convPpDeviceSel.addEventListener("change", () => {
-      const dev = (convPpDeviceSel.value === "gpu" ? "gpu" : convPpDeviceSel.value === "cpu" ? "cpu" : "auto") as "auto" | "gpu" | "cpu";
-      currentSettings = { ...currentSettings, pp_device: dev };
-      setVal("set-pp-device", dev);
-      void saveSettings(currentSettings);
-    });
-  }
-
   // Settings actions (helper + auto-save on dropdown/toggle changes)
   const persistSettingsFromUI = async (silent = false) => {
     const rawTheme = val("set-theme");
@@ -1592,10 +1645,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     const enable_splash = ((document.getElementById("set-enable-splash") as HTMLInputElement | null)?.checked ?? true);
     const rawPluginDir = val("set-plugin-dir");
     const plugin_dir = rawPluginDir === (currentAppInfo?.default_plugin_dir || "") ? "" : rawPluginDir;
-    const rawPpTier = val("set-pp-tier") || "auto";
-    const pp_tier = (rawPpTier === "full" ? "full" : rawPpTier === "lite" ? "lite" : "auto") as "auto" | "lite" | "full";
-    const rawPpDevice = val("set-pp-device") || "auto";
-    const pp_device = (rawPpDevice === "gpu" ? "gpu" : rawPpDevice === "cpu" ? "cpu" : "auto") as "auto" | "gpu" | "cpu";
+    const rawOcrDevice = val("set-ocr-device") || "auto";
+    const ocr_device = (rawOcrDevice === "gpu" ? "gpu" : rawOcrDevice === "cpu" ? "cpu" : "auto") as "auto" | "gpu" | "cpu";
     const rawLogDir = val("set-log-dir");
     const log_dir = rawLogDir === (currentAppInfo?.default_logs_dir || "") || rawLogDir === "<安装目录>\\logs" ? "" : rawLogDir;
 
@@ -1609,10 +1660,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       enable_splash,
       plugin_dir,
       log_dir,
-      pp_tier,
-      pp_device,
+      ocr_device,
     };
-    setVal("conv-p2w-pp-device", pp_device);
     applyTheme(theme);
     const res = await saveSettings(currentSettings);
     const activeLogDir = log_dir || currentAppInfo?.default_logs_dir || "<安装目录>\\logs";
@@ -1623,7 +1672,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
 
   $("btn-save-settings").addEventListener("click", () => void persistSettingsFromUI(false));
-  for (const id of ["set-theme", "set-close-action", "set-pp-tier", "set-pp-device", "set-enable-splash", "set-auto-update", "set-cn-mirror"]) {
+  for (const id of ["set-theme", "set-close-action", "set-ocr-device", "set-enable-splash", "set-auto-update", "set-cn-mirror"]) {
     document.getElementById(id)?.addEventListener("change", () => void persistSettingsFromUI(true));
   }
 

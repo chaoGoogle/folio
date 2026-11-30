@@ -35,8 +35,7 @@ export interface AppSettings {
   plugin_dir: string;
   log_dir: string;
   onboarding_completed: boolean;
-  pp_tier: "auto" | "lite" | "full";
-  pp_device: "auto" | "gpu" | "cpu";
+  ocr_device: "auto" | "gpu" | "cpu";
 }
 
 export interface ConversionRecord {
@@ -97,8 +96,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   plugin_dir: "",
   log_dir: "",
   onboarding_completed: false,
-  pp_tier: "auto",
-  pp_device: "auto",
+  ocr_device: "auto",
 };
 
 /** 执行 `isTauriRuntime` 内部处理逻辑（所属模块：`tauriBridge`）。 */
@@ -299,13 +297,13 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
         approx_size_mb: 47.5,
       },
       {
-        id: "pp-structurev3",
-        name: "飞桨 PaddleOCR PP-StructureV3 深度排版引擎（扫描件 / 复杂表格 / 多栏，自动分档）",
+        id: "native-ocr",
+        name: "本地 ONNX OCR 引擎（DirectML / CPU · 离线 PP-OCRv4）",
         installed: false,
         valid: false,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\pp-structurev3\\python.exe",
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\native-ocr",
         size_bytes: 0,
-        approx_size_mb: 280.0,
+        approx_size_mb: 26.5,
       },
     ];
   }
@@ -316,16 +314,19 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
 /** 校验指定按需插件的核心文件与模型权重完整性。 */
 export async function verifyPlugin(id: string): Promise<IpcResponse<PluginStatus>> {
   if (!isTauriRuntime()) {
+    const ocrPlugin = id === "native-ocr";
     return {
       ok: true,
       data: {
         id,
-        name: "ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）",
+        name: ocrPlugin
+          ? "本地 ONNX OCR 引擎（DirectML / CPU · 离线 PP-OCRv4）"
+          : "ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）",
         installed: false,
         valid: false,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",
+        path: ocrPlugin ? "%LOCALAPPDATA%\\Folio\\plugins\\native-ocr" : "%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",
         size_bytes: 0,
-        approx_size_mb: 46.0,
+        approx_size_mb: ocrPlugin ? 26.5 : 46.0,
       },
       error: null,
     };
@@ -428,38 +429,26 @@ export async function subscribePluginProgress(
 export interface HardwareProfile {
   cpu_cores: number;
   total_ram_gb: number;
-  has_nvidia_gpu: boolean;
-  gpu_name: string;
-  nvidia_cuda_version?: string;
-  paddle_cuda_enabled?: boolean;
-  recommended_tier: "full" | "lite";
+  native_ocr_installed: boolean;
   reason: string;
 }
 
-/** 获取本机 CPU 核数、物理内存与 NVIDIA GPU 硬件画像。 */
+/** 获取本机 CPU、内存与 OCR 插件就绪状态。 */
 export async function getHardwareProfile(): Promise<HardwareProfile> {
   if (!isTauriRuntime()) {
     return {
       cpu_cores: 8,
       total_ram_gb: 16.0,
-      has_nvidia_gpu: true,
-      gpu_name: "NVIDIA GeForce RTX（演示）",
-      nvidia_cuda_version: "12.6",
-      paddle_cuda_enabled: false,
-      recommended_tier: "full",
-      reason: "检测到 8 核 CPU / 16.0 GB 内存 · 检测到 NVIDIA 独显（可在设置页一键开启 NVIDIA GPU 加速），推荐使用全量模型",
+      native_ocr_installed: false,
+      reason: "DirectML / CPU 会在 OCR 运行时按设备情况选择",
     };
   }
   const res = await invoke<IpcResponse<HardwareProfile>>("cmd_get_hardware_profile");
   return res.data ?? {
     cpu_cores: 4,
     total_ram_gb: 8.0,
-    has_nvidia_gpu: false,
-    gpu_name: "",
-    nvidia_cuda_version: "",
-    paddle_cuda_enabled: false,
-    recommended_tier: "lite",
-    reason: "默认推荐轻量模型",
+    native_ocr_installed: false,
+    reason: "DirectML / CPU 会在 OCR 运行时按设备情况选择",
   };
 }
 
@@ -471,10 +460,9 @@ export interface SystemUsage {
   gpu_vram_used_mb: number | null;
   gpu_vram_total_mb: number | null;
   gpu_name: string;
-  paddle_cuda_enabled: boolean;
 }
 
-/** 实时采样本机 CPU、内存与 NVIDIA GPU 算力及显存占用。 */
+/** 实时采样 CPU、内存与 NVIDIA GPU 算力及显存占用。 */
 export async function getSystemUsage(): Promise<SystemUsage> {
   if (!isTauriRuntime()) {
     return {
@@ -485,7 +473,6 @@ export async function getSystemUsage(): Promise<SystemUsage> {
       gpu_vram_used_mb: 512,
       gpu_vram_total_mb: 8192,
       gpu_name: "NVIDIA GeForce RTX（演示）",
-      paddle_cuda_enabled: false,
     };
   }
   const res = await invoke<IpcResponse<SystemUsage>>("cmd_get_system_usage");
@@ -497,11 +484,10 @@ export async function getSystemUsage(): Promise<SystemUsage> {
     gpu_vram_used_mb: null,
     gpu_vram_total_mb: null,
     gpu_name: "",
-    paddle_cuda_enabled: false,
   };
 }
 
-/** 订阅后端推送的飞桨深度排版转换实时进度事件。 */
+/** 订阅后端推送的本地转换与 OCR 实时进度事件。 */
 export async function subscribeConvertProgress(
   onProgress: (ev: { percent: number; message: string }) => void
 ): Promise<() => void> {

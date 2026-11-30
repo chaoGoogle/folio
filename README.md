@@ -5,9 +5,9 @@
 ## 核心架构与特性（v0.7.0）
 
 - **极简微内核安装包（~2.8 MB）**：主程序安装包绝不捆绑重型外部引擎，0ms 异步秒开；所有重型转换引擎均在启动后按需下载至可自定义的插件目录（默认 `%LOCALAPPDATA%\Folio\plugins`），支持按钮内嵌实时字节进度条。
-- **三层文档转换与质检体系**：
+- **文档转换、OCR 与质检体系**：
   1. **主转换引擎 — ONLYOFFICE `x2t`（按需插件，~47.5 MB）**：原生 C++ 转换核心，支持高保真 `PDF → Word (.docx)`、国标 `OFD → PDF`、`PDF → 高清图片/长图`，以及 `PDF → Markdown`（自动保留标题、GFM 表格、列表，并将内嵌图片提取保存至同目录 `<文件名>_assets/`）。
-  2. **专业排版与 OCR 恢复 — 飞桨 PaddleOCR `PP-StructureV3`（按需便携插件）**：在 `PDF → Word` 开始前提供「开启飞桨深度排版恢复」开关，开启后直接全程走飞桨进行扫描件 OCR、复杂表格与多栏版面重建；内置纯 Rust 硬件画像，按本机 CPU 核数 / 内存 / NVIDIA 独显自动分档（**轻量模型档** / **全量模型档**），并带版本校验标记自动淘汰旧包。
+  2. **本地 OCR — Rust + ONNX Runtime（按需插件，约 26 MB）**：离线 PP-OCRv4 用于扫描 PDF 转 Word / Markdown，以及批量图片 OCR 导出 Word / Markdown。数字 PDF 继续沿用高保真文本路径；Windows 自动模式优先尝试 DirectML，不可用时使用 CPU。
   3. **Folio 转换质量体检（纯 Rust 零依赖，<50 ms）**：每次 `PDF → Word` 完成后自动检测字体与乱码、段落与浮空文本框占比、表格/图片超宽页面溢出及文本保留率，在结果卡片直接输出质量评分与问题明细。
 - **纯 Rust 零依赖文档处理**：PDF 合并、按页码拆分、图片降采样深度压缩、防篡改中文水印（Type0 CIDFont）、Word 无损替换、脱敏清理、图片瘦身、损坏修复、批量重命名预检与执行，全部纯本地离线运行。
 - **无感免点击自动更新**：
@@ -28,12 +28,10 @@ local-doc-toolkit/
 │   ├── core-pdf/              # 纯 Rust PDF 合并、拆分、压缩、中文水印
 │   ├── core-docx/             # 纯 Rust DOCX 无损替换、脱敏、瘦身、修复
 │   ├── core-convert/          # x2t 适配、纯 Rust 转换、Markdown 提图与质量体检
+│   ├── core-ocr/              # 本地 PP-OCRv4 检测、识别与 Word / Markdown 导出
 │   ├── core-batch/            # 批量重命名预检与安全执行
 │   ├── core-ipc/              # 统一 IPC 请求/响应契约与自动化测试套件
 │   └── cli/                   # 命令行工具
-├── scripts/
-│   ├── pp_structure_worker.py # 飞桨 PP-StructureV3 轻量/全量双档位转换脚本
-│   └── test_ppstructure_e2e.py# Windows CI 飞桨真实扫描件表格 PDF 端到端测试
 └── .github/workflows/         # Windows x64 全自动测试、双插件打包与签名发布
 ```
 
@@ -47,4 +45,4 @@ cargo test --workspace
 cd apps/desktop && bun install && bun ./scripts/build.ts
 ```
 
-> **CI 推送后必检规范**：每次推送 `main` 后，必须主动跟踪 GitHub Actions（`gh run watch` / `gh run view`）直至 `build-matrix`、`build-x2t-plugin`、`build-ppstructure-plugin` 与 `publish-release` 全部变绿成功；若任一任务失败，必须第一时间读取失败日志并修复重推，严禁将未通过的构建交给用户排查。
+> **CI 推送后必检规范**：每次推送 `main` 后，必须主动跟踪 GitHub Actions（`gh run watch` / `gh run view`）直至 `build-matrix`、`build-x2t-plugin`、`build-ocr-plugin` 与 `publish-release` 全部变绿成功；若任一任务失败，必须第一时间读取失败日志并修复重推，严禁将未通过的构建交给用户排查。

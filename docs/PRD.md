@@ -20,17 +20,12 @@ Folio 轻笺是一款面向 Windows 64-bit 用户的**纯本地离线 Word（`.d
   - **PDF → 高清图片 / 长图**：通过 `<TaskQueueDataConvert>` XML 一次性渲染多页并自动解包或纵向拼接。
   - **PDF → Markdown (.md)**：走 `PDF → x2t 中间态 DOCX → 纯 Rust OOXML 解析`，保留标题层级、GFM 表格、列表、粗斜体，并自动将内嵌图片提取保存至同目录 `<文件名>_assets/img_001.png`。
 
-### 第二层：原生深度 OCR 与版面恢复 — 纯 Rust + ONNX Runtime DirectML（按需插件，~26.5 MB，零 Python）
-- **交互入口**：在「格式转换 → PDF 转 Word」面板提供转换前开关 **「开启飞桨 PP-StructureV3 深度排版与 OCR 恢复」**。开启后直接全程走飞桨转换，无需先转完再二次选择。
-- **硬件自适应分档（纯 Rust 自动画像）**：
-  - 自动检测 CPU 逻辑核数、总物理内存与 NVIDIA 独显：
-    - **全量模型档（`full`）**：内存 `>= 16 GB` 且（有 NVIDIA 独显或 `>= 8` 核），启用 `PP-DocLayout_plus-L` + `PP-OCRv5_server` + `SLANeXt` 表格 + 公式 + 印章。
-    - **轻量模型档（`lite`）**：其他普通办公本自动推荐，启用 `PP-DocLayout-M` + `PP-OCRv5_mobile` + 基础表格识别，省内存且响应快。
-  - 设置页展示本机硬件画像，同时允许手动覆盖为「自动分档 / 强制轻量 / 强制全量」。
-- **便携运行时与自动版本校验**：
-  - 基于 Python 3.11.9 Windows 嵌入式环境打包 `paddlepaddle` + `paddleocr[doc-parser]` + `pypdfium2` + `python-docx` + `beautifulsoup4`（`folio-ppstructurev3-win-x64.zip`），强制关闭 Windows PIR oneDNN 异常路径（`enable_mkldnn=False`）。
-  - 写入 `.folio_pp_ver` 版本标记，自动识别并淘汰旧版缺依赖缓存包。
-  - 模型权重按当前档位通过飞桨国内源（`PADDLE_PDX_MODEL_SOURCE=BOS`）按需缓存在 `plugin_dir/pp-structurev3/models/`。
+### 第二层：本地 OCR — Rust + ONNX Runtime（按需插件，约 26 MB）
+- 使用离线 PP-OCRv4 检测与识别模型，可独立用于**扫描 PDF 转 Word、扫描 PDF 转 Markdown、批量图片转 Word / Markdown**；不把 OCR 扩展成通用语义问答或任意文档操作。
+- 扫描 PDF 转换会根据可提取文本层判断是否像扫描件。数字 PDF 继续通过 x2t 和现有文本提取路径处理，避免对清晰矢量文本重复 OCR；用户可关闭自动 OCR。
+- 图片 OCR 通过本地文件输入，按选择顺序逐张识别并保留页面分隔。识别结果可导出为可编辑 Word 或结构化 Markdown；没有识别到文字时明确报错，不生成空白输出。
+- Windows 上自动模式优先尝试 ONNX Runtime DirectML；不可用时使用多核 CPU。用户也可设置强制 DirectML 或仅 CPU。实际设备与回退原因由 OCR 运行结果提供，不由 NVIDIA 硬件探测推断。
+- 插件包含 ONNX Runtime DirectML 运行时及中英文 PP-OCRv4 模型，首次调用时按需下载并校验；识别过程在本机运行，不上传图片或文档内容。
 
 ### 第三层：Folio 转换质量体检（纯 Rust 零依赖，<50 ms）
 - 每次 `PDF → Word` 完成后自动对输出 `.docx` 与源 `.pdf` 执行四维体检：
@@ -58,8 +53,8 @@ Folio 轻笺是一款面向 Windows 64-bit 用户的**纯本地离线 Word（`.d
 每次推送 `main` 必须同时通过三项 Windows x64 真机门禁方可发布 Release：
 1. `build-matrix`：46+ 项 Rust 核心单测 + Bun 前端构建 + Tauri 2.0 签名打包（输出 NSIS 安装包 + `folio-update-win-x64.zip`）。
 2. `build-x2t-plugin`：Windows 真机实测 `x2t.exe` 执行 `PDF → DOCX`、`OFD → PDF`、`2 页 PDF → PNG`。
-3. `build-ocr-plugin`：Windows 真机打包微软官方 `ONNX Runtime DirectML 1.24.4` + 离线 PP-OCRv4 ONNX 模型（`folio-ocr-win-x64.zip`，~26 MB），并运行纯 Rust `core-ocr` 真实扫描件端到端识别生成 `.docx` 测试。
+3. `build-ocr-plugin`：Windows 真机打包微软官方 `ONNX Runtime DirectML 1.24.4` + 离线 PP-OCRv4 ONNX 模型（`folio-ocr-win-x64.zip`，约 26 MB），并运行纯 Rust `core-ocr` 扫描件端到端识别生成 `.docx` 测试。
 
 ### 推送后 CI 自动巡检与修复规范（开发铁律）
-- **禁止“推完即不管”**：每次 `git push origin main` 后，开发者/AI 代理**必须主动追踪 GitHub Actions 构建流水线**（`gh run watch` / `gh run view`），直至 `build-matrix`、`build-x2t-plugin`、`build-ppstructure-plugin` 与 `publish-release` **全部任务状态为 `success`**，严禁把失败日志或排查工作留给用户。
+- **禁止“推完即不管”**：每次 `git push origin main` 后，开发者/AI 代理**必须主动追踪 GitHub Actions 构建流水线**（`gh run watch` / `gh run view`），直至 `build-matrix`、`build-x2t-plugin`、`build-ocr-plugin` 与 `publish-release` **全部任务状态为 `success`**，严禁把失败日志或排查工作留给用户。
 - **失败即闭环修复**：只要任一 CI 任务出现编译错误、编码异常、单测或端到端冒烟失败，必须立即拉取失败日志定位根因、在本地修复并补齐验证后重新推送，直到整条 Release 流水线全绿发布。

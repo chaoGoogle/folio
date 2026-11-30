@@ -24,8 +24,8 @@ pub struct AppSettings {
     pub plugin_dir: String,
     pub log_dir: String,
     pub onboarding_completed: bool,
-    pub pp_tier: String,
-    pub pp_device: String,
+    #[serde(alias = "pp_device")]
+    pub ocr_device: String,
 }
 
 impl Default for AppSettings {
@@ -41,8 +41,7 @@ impl Default for AppSettings {
             plugin_dir: String::new(),
             log_dir: String::new(),
             onboarding_completed: false,
-            pp_tier: "auto".to_string(),
-            pp_device: "auto".to_string(),
+            ocr_device: "auto".to_string(),
         }
     }
 }
@@ -269,5 +268,22 @@ pub fn read_recent_logs(max_lines: usize) -> String {
             lines[start..].join("\n")
         }
         Err(e) => format!("读取日志失败: {}", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppSettings;
+
+    #[test]
+    fn legacy_ocr_settings_load_and_save_with_current_names() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"pp_device":"gpu","pp_tier":"full"}"#).expect("load legacy settings");
+        assert_eq!(settings.ocr_device, "gpu");
+
+        let serialized = serde_json::to_value(settings).expect("serialize migrated settings");
+        assert_eq!(serialized["ocr_device"], "gpu");
+        assert!(serialized.get("pp_device").is_none());
+        assert!(serialized.get("pp_tier").is_none());
     }
 }

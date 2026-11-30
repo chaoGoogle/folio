@@ -52,6 +52,24 @@ pub fn extract_pdf_pages(input: &Path) -> Result<Vec<ExtractedPdfPage>, ConvertE
     Ok(result)
 }
 
+/// 判定 PDF 是否主要由缺少可提取文本层的扫描页组成。
+pub fn is_likely_scanned_pdf(input: &Path) -> Result<bool, ConvertError> {
+    let pages = extract_pdf_pages(input)?;
+    Ok(is_likely_scanned_pages(&pages))
+}
+
+/// 对已提取的页面文本作扫描件启发式判定，避免为少数空白页误启动 OCR。
+pub fn is_likely_scanned_pages(pages: &[ExtractedPdfPage]) -> bool {
+    if pages.is_empty() {
+        return false;
+    }
+    let sparse_pages = pages
+        .iter()
+        .filter(|page| page.text.chars().filter(|ch| !ch.is_whitespace()).count() < 20)
+        .count();
+    sparse_pages * 5 >= pages.len() * 3
+}
+
 /// 检测是否存在 `tounicode fonts`（所属模块：`pdf_text`）。
 fn has_tounicode_fonts(doc: &Document, page_id: lopdf::ObjectId) -> bool {
     let fonts = match doc.get_page_fonts(page_id) {
@@ -244,4 +262,31 @@ pub(crate) fn create_sample_pdf(path: &Path, pages_lines: &[Vec<&str>]) {
     doc.trailer.set("Root", catalog_id);
     doc.compress();
     doc.save(path).expect("failed to save sample pdf");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(page_number: u32, text: &str) -> ExtractedPdfPage {
+        ExtractedPdfPage {
+            page_number,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn scanned_detection_requires_sparse_text_on_most_pages() {
+        assert!(is_likely_scanned_pages(&[
+            page(1, ""),
+            page(2, "short title"),
+            page(3, ""),
+        ]));
+        assert!(!is_likely_scanned_pages(&[
+            page(1, ""),
+            page(2, "This page contains enough selectable text to avoid OCR."),
+            page(3, "This page also has enough selectable text to remain digital."),
+        ]));
+        assert!(!is_likely_scanned_pages(&[]));
+    }
 }

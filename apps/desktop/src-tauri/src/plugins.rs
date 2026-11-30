@@ -1,7 +1,7 @@
 //! 按需下载插件管理与本机硬件画像模块：
-//! - 支持 ONLYOFFICE x2t 与飞桨 PaddleOCR PP-StructureV3 的并发流式下载、解压、版本校验与清理
+//! - 支持 ONLYOFFICE x2t 与本地 ONNX OCR 引擎的并发流式下载、解压、版本校验与清理
 //! - 维护全局活跃下载状态（ACTIVE_DOWNLOADS），防止同插件重复下载并支持 UI 切换后实时恢复进度条
-//! - 自动检测 CPU / 内存 / GPU，为飞桨推荐「轻量模型」或「全量模型」档位
+//! - 检测 CPU / 内存与 OCR 插件就绪状态
 
 use crate::storage;
 use serde::{Deserialize, Serialize};
@@ -18,10 +18,8 @@ const MIN_X2T_BIN_BYTES: u64 = 5 * 1024 * 1024;
 const MIN_X2T_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 const MIN_OCR_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 const GITHUB_REPO: &str = "chaoGoogle/folio";
-const EMBEDDED_PP_WORKER_PY: &str = include_str!("../../../../scripts/pp_structure_worker.py");
-
 static ACTIVE_DOWNLOADS: OnceLock<Mutex<HashMap<String, PluginProgressEvent>>> = OnceLock::new();
-static ACTIVE_PP_CONVERTS: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_OCR_RUNS: AtomicUsize = AtomicUsize::new(0);
 static NVIDIA_GPU_CACHE: OnceLock<(bool, String, String)> = OnceLock::new();
 static TOTAL_RAM_CACHE: OnceLock<f64> = OnceLock::new();
 static PROBE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -49,18 +47,18 @@ fn download_agent() -> &'static ureq::Agent {
     })
 }
 
-struct ActiveConvertGuard;
-impl ActiveConvertGuard {
+struct ActiveOcrGuard;
+impl ActiveOcrGuard {
     /// 执行 `enter` 内部处理逻辑（所属模块：`plugins`）。
     fn enter() -> Self {
-        ACTIVE_PP_CONVERTS.fetch_add(1, Ordering::SeqCst);
+        ACTIVE_OCR_RUNS.fetch_add(1, Ordering::SeqCst);
         Self
     }
 }
-impl Drop for ActiveConvertGuard {
+impl Drop for ActiveOcrGuard {
     /// 对象析构时自动释放 `plugins` 占用的锁或系统资源。
     fn drop(&mut self) {
-        ACTIVE_PP_CONVERTS.fetch_sub(1, Ordering::SeqCst);
+        ACTIVE_OCR_RUNS.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -174,14 +172,7 @@ pub struct PluginProgressEvent {
 pub struct HardwareProfile {
     pub cpu_cores: usize,
     pub total_ram_gb: f64,
-    pub has_nvidia_gpu: bool,
-    pub gpu_name: String,
-    #[serde(default)]
-    pub nvidia_cuda_version: String,
-    #[serde(default)]
-    pub paddle_cuda_enabled: bool,
-    /// Recommended PP-StructureV3 tier: "full" | "lite"
-    pub recommended_tier: String,
+    pub native_ocr_installed: bool,
     pub reason: String,
 }
 
@@ -192,60 +183,18 @@ pub fn detect_hardware_profile() -> HardwareProfile {
         .unwrap_or(4);
 
     let total_ram_gb = detect_total_ram_gb();
-    let (has_nvidia_gpu, gpu_name, nvidia_cuda_version) = detect_nvidia_gpu();
-    let paddle_cuda_enabled = is_paddle_cuda_installed();
-    let gpu_note = if has_nvidia_gpu {
-        if paddle_cuda_enabled {
-            format!(" · NVIDIA 独显 {}（CUDA {} GPU 加速已就绪，优先使用独显推理）", gpu_name, nvidia_cuda_version)
-        } else {
-            format!(" · 检测到 NVIDIA 独显 {}（驱动支持 CUDA {}，当前为 CPU 便携版，可在设置页一键开启 NVIDIA GPU 加速）", gpu_name, nvidia_cuda_version)
-        }
+    let native_ocr_installed = is_native_ocr_installed();
+    let reason = if native_ocr_installed {
+        "OCR 引擎已安装；自动模式会在运行时优先尝试 DirectML，不可用时使用 CPU".to_string()
     } else {
-        " · 未检测到 NVIDIA 独显，自动回退多核 CPU 优化推理".to_string()
-    };
-
-    let (recommended_tier, reason) = if total_ram_gb >= 15.5 && (has_nvidia_gpu || cpu_cores >= 8) {
-        (
-            "full".to_string(),
-            format!(
-                "检测到 {} 核 CPU / {:.1} GB 内存{}，推荐使用全量模型（最高排版与复杂表格精度）",
-                cpu_cores, total_ram_gb, gpu_note
-            ),
-        )
-    } else {
-        (
-            "lite".to_string(),
-            format!(
-                "检测到 {} 核 CPU / {:.1} GB 内存{}，自动推荐轻量模型（PP-DocLayout-M + PP-OCRv5_mobile，省内存且响应快）",
-                cpu_cores, total_ram_gb, gpu_note
-            ),
-        )
+        "OCR 引擎尚未安装；首次 OCR 时按需下载，自动模式会在运行时选择 DirectML 或 CPU".to_string()
     };
 
     HardwareProfile {
         cpu_cores,
         total_ram_gb: (total_ram_gb * 10.0).round() / 10.0,
-        has_nvidia_gpu,
-        gpu_name,
-        nvidia_cuda_version,
-        paddle_cuda_enabled,
-        recommended_tier,
+        native_ocr_installed,
         reason,
-    }
-}
-
-/// 解析确定 `pp tier`（所属模块：`plugins`）。
-pub fn resolve_pp_tier(setting_tier: &str) -> &'static str {
-    match setting_tier.trim().to_ascii_lowercase().as_str() {
-        "full" => "full",
-        "lite" => "lite",
-        _ => {
-            if detect_hardware_profile().recommended_tier == "full" {
-                "full"
-            } else {
-                "lite"
-            }
-        }
     }
 }
 
@@ -391,11 +340,6 @@ fn find_nvidia_smi() -> PathBuf {
     PathBuf::from("nvidia-smi")
 }
 
-/// 检测是否存在 `nvidia gpu`（所属模块：`plugins`）。
-pub fn has_nvidia_gpu() -> bool {
-    detect_nvidia_gpu().0
-}
-
 /// 检测 `nvidia gpu`（所属模块：`plugins`）。
 fn detect_nvidia_gpu() -> (bool, String, String) {
     NVIDIA_GPU_CACHE
@@ -458,16 +402,16 @@ pub struct SystemUsage {
     pub gpu_vram_used_mb: Option<u64>,
     pub gpu_vram_total_mb: Option<u64>,
     pub gpu_name: String,
-    pub paddle_cuda_enabled: bool,
 }
 
-/// 判断原生 ONNX Runtime DirectML 显卡加速引擎是否已安装就绪。
-pub fn is_paddle_cuda_installed() -> bool {
+/// 判断原生 ONNX Runtime OCR 引擎是否已安装就绪。
+pub fn is_native_ocr_installed() -> bool {
     cfg!(target_os = "windows") && verify_native_ocr().is_ok()
 }
 
 /// 获取 `system usage`（所属模块：`plugins`）。
 pub fn get_system_usage() -> SystemUsage {
+    #[allow(unused_mut)]
     let mut cpu_percent = 0.0f32;
     let mut ram_total_gb = detect_total_ram_gb();
     let mut ram_used_gb = 0.0f64;
@@ -537,7 +481,6 @@ pub fn get_system_usage() -> SystemUsage {
         gpu_vram_used_mb,
         gpu_vram_total_mb,
         gpu_name,
-        paddle_cuda_enabled: is_paddle_cuda_installed(),
     }
 }
 
@@ -1003,6 +946,85 @@ fn native_ocr_cache() -> &'static Mutex<Option<(String, core_ocr::NativeOcrEngin
     NATIVE_OCR_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeOcrRunSummary {
+    pub page_count: usize,
+    pub line_count: usize,
+    pub table_count: usize,
+    pub char_count: usize,
+    pub actual_device: String,
+    pub fallback_reason: Option<String>,
+    pub markdown: Option<String>,
+}
+
+fn with_cached_native_ocr_engine<T>(
+    cfg: &core_ocr::OcrEngineConfig,
+    run: impl FnOnce(&mut core_ocr::NativeOcrEngine) -> Result<T, String>,
+) -> Result<(T, String, Option<String>), String> {
+    let mut guard = native_ocr_cache()
+        .lock()
+        .map_err(|_| "原生 OCR 引擎锁异常".to_string())?;
+    let need_load = match guard.as_ref() {
+        Some((cached_mode, _)) => cached_mode != &cfg.device_mode,
+        None => true,
+    };
+    if need_load {
+        let engine = core_ocr::NativeOcrEngine::load(cfg).map_err(|e| e.to_string())?;
+        *guard = Some((cfg.device_mode.clone(), engine));
+    }
+
+    let engine = &mut guard
+        .as_mut()
+        .ok_or_else(|| "原生 OCR 引擎未就绪".to_string())?
+        .1;
+    let result = run(engine)?;
+    Ok((
+        result,
+        engine.actual_device().to_string(),
+        engine.fallback_reason().map(str::to_string),
+    ))
+}
+
+fn render_pdf_pages_to_images<F>(
+    input: &Path,
+    use_cn_mirror: bool,
+    on_progress: &mut F,
+) -> Result<(TempPathGuard, Vec<PathBuf>), String>
+where
+    F: FnMut(u8, String),
+{
+    on_progress(5, "正在检查 PDF 页面渲染引擎…".to_string());
+    let x2t_bin = match verify_x2t() {
+        Ok(path) => path,
+        Err(_) => install_x2t_with_progress(use_cn_mirror, |event| {
+            let pct = (5 + usize::from(event.percent) * 20 / 100).min(25) as u8;
+            let phase = match event.phase.as_str() {
+                "extracting" => "正在安装页面渲染引擎",
+                "done" => "页面渲染引擎已就绪",
+                _ => "正在下载页面渲染引擎",
+            };
+            on_progress(pct, format!("{}（{}%）…", phase, event.percent));
+        })?,
+    };
+    on_progress(26, "正在通过 ONLYOFFICE x2t 渲染 PDF 页面…".to_string());
+    let render_dir = std::env::temp_dir().join(format!(
+        "folio_ocr_pages_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    fs::create_dir_all(&render_dir).map_err(|e| format!("创建 OCR 临时目录失败: {}", e))?;
+    let guard = TempPathGuard::new(vec![render_dir.clone()]);
+    let page_images = core_convert::x2t_pdf_to_images(&x2t_bin, input, &render_dir, "png", 150, false)
+        .map_err(|e| format!("渲染 PDF 页面图像失败: {}", e))?;
+    if page_images.is_empty() {
+        return Err("未能从 PDF 渲染出可识别页面图像".to_string());
+    }
+    Ok((guard, page_images))
+}
+
 /// 释放进程内热缓存的原生 OCR 引擎以解除模型与 DLL 文件占用。
 pub fn release_native_ocr_engine() {
     if let Ok(mut guard) = native_ocr_cache().lock() {
@@ -1118,7 +1140,7 @@ pub fn run_native_ocr_pdf_to_docx<F>(
 where
     F: FnMut(u8, String),
 {
-    let _active = ActiveConvertGuard::enter();
+    let _active = ActiveOcrGuard::enter();
     let mut cfg = verify_native_ocr()?;
     let eff_mode = match device_mode.trim().to_ascii_lowercase().as_str() {
         "gpu" => "gpu",
@@ -1127,59 +1149,136 @@ where
     };
     cfg.device_mode = eff_mode.to_string();
 
-    on_progress(12, "正在通过 ONLYOFFICE x2t 将 PDF 渲染为高清页面图像…".to_string());
-    let x2t_bin = ensure_x2t(use_cn_mirror)?;
-    let render_dir = std::env::temp_dir().join(format!(
-        "folio_ocr_pages_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    let _render_guard = TempPathGuard::new(render_dir.clone());
-    let _ = fs::create_dir_all(&render_dir);
-
-    let page_images = core_convert::pdf_to_images_with_x2t(&x2t_bin, input, &render_dir, 150, "png", false)
-        .map_err(|e| format!("渲染 PDF 页面图像失败: {}", e))?;
-    if page_images.is_empty() {
-        return Err("未能从 PDF 渲染出可识别页面图像".to_string());
-    }
-
+    let (_render_guard, page_images) = render_pdf_pages_to_images(input, use_cn_mirror, &mut on_progress)?;
     on_progress(
         32,
         format!("已渲染 {} 页，正在初始化原生 ONNX Runtime 引擎（零 Python）…", page_images.len()),
     );
 
-    let mut guard = native_ocr_cache()
-        .lock()
-        .map_err(|_| "原生 OCR 引擎锁异常".to_string())?;
-    let need_load = match guard.as_ref() {
-        Some((cached_mode, _)) => cached_mode != eff_mode,
-        None => true,
-    };
-    if need_load {
-        let engine = core_ocr::NativeOcrEngine::load(&cfg).map_err(|e| e.to_string())?;
-        *guard = Some((eff_mode.to_string(), engine));
-    }
+    let (_summary, actual_device, fallback_reason) = with_cached_native_ocr_engine(&cfg, |engine| {
+        if let Some(reason) = engine.fallback_reason() {
+            on_progress(38, format!("DirectML GPU 不可用（{}），已自动切换多核 CPU 原生推理…", reason));
+        } else if engine.actual_device() == "directml" {
+            on_progress(40, "DirectML GPU 推理已就绪，开始逐页批量识别…".to_string());
+        } else {
+            on_progress(40, "多核 CPU 原生推理已就绪，开始逐页识别…".to_string());
+        }
 
-    let (_, engine) = guard.as_mut().ok_or_else(|| "原生 OCR 引擎未就绪".to_string())?;
-    if let Some(reason) = engine.fallback_reason() {
-        on_progress(38, format!("DirectML GPU 不可用（{}），已自动切换多核 CPU 原生推理…", reason));
-    } else if engine.actual_device() == "directml" {
-        on_progress(40, "DirectML 全显卡加速已就绪，开始逐页批处理识别…".to_string());
-    } else {
-        on_progress(40, "多核 CPU 原生推理已就绪，开始逐页识别…".to_string());
-    }
-
-    let summary = engine
-        .ocr_images_to_docx(&page_images, output, &mut on_progress)
-        .map_err(|e| format!("原生 ONNX OCR 转换失败: {}", e))?;
+        engine
+            .ocr_images_to_docx(&page_images, output, &mut on_progress)
+            .map_err(|e| format!("原生 ONNX OCR 转换失败: {}", e))
+    })?;
 
     if !core_convert::is_valid_docx_archive(output) {
         return Err("原生 ONNX OCR 生成的 Word 文档不完整".to_string());
     }
-    Ok((summary.actual_device, summary.fallback_reason))
+    Ok((actual_device, fallback_reason))
+}
+
+/// 将扫描 PDF 中的文字层稀疏页面通过 OCR 导出为结构化 Markdown。
+pub fn run_native_ocr_pdf_to_markdown<F>(
+    input: &Path,
+    output: &Path,
+    device_mode: &str,
+    use_cn_mirror: bool,
+    mut on_progress: F,
+) -> Result<NativeOcrRunSummary, String>
+where
+    F: FnMut(u8, String),
+{
+    let _active = ActiveOcrGuard::enter();
+    let mut cfg = verify_native_ocr()?;
+    cfg.device_mode = match device_mode.trim().to_ascii_lowercase().as_str() {
+        "gpu" => "gpu",
+        "cpu" => "cpu",
+        _ => "auto",
+    }
+    .to_string();
+
+    let (_render_guard, page_images) = render_pdf_pages_to_images(input, use_cn_mirror, &mut on_progress)?;
+    on_progress(32, format!("已渲染 {} 页，正在初始化 OCR 引擎…", page_images.len()));
+    let (summary, actual_device, fallback_reason) = with_cached_native_ocr_engine(&cfg, |engine| {
+        if let Some(reason) = engine.fallback_reason() {
+            on_progress(38, format!("DirectML 不可用（{}），正在使用 CPU OCR…", reason));
+        }
+        engine
+            .ocr_images_to_markdown(&page_images, output, &mut on_progress)
+            .map_err(|e| format!("原生 OCR Markdown 导出失败: {}", e))
+    })?;
+
+    Ok(NativeOcrRunSummary {
+        page_count: summary.page_count,
+        line_count: summary.line_count,
+        table_count: 0,
+        char_count: summary.char_count,
+        actual_device,
+        fallback_reason,
+        markdown: Some(summary.markdown),
+    })
+}
+
+/// 使用原生 OCR 将多个本地图像导出为 Word 或 Markdown。
+pub fn run_native_ocr_images_to_output<F>(
+    inputs: &[PathBuf],
+    output: &Path,
+    output_format: &str,
+    device_mode: &str,
+    on_progress: F,
+) -> Result<NativeOcrRunSummary, String>
+where
+    F: FnMut(u8, String),
+{
+    let _active = ActiveOcrGuard::enter();
+    if inputs.is_empty() {
+        return Err("请至少选择一张图片".to_string());
+    }
+    let mut cfg = verify_native_ocr()?;
+    cfg.device_mode = match device_mode.trim().to_ascii_lowercase().as_str() {
+        "gpu" => "gpu",
+        "cpu" => "cpu",
+        _ => "auto",
+    }
+    .to_string();
+    let format = output_format.trim().to_ascii_lowercase();
+
+    let (summary, actual_device, fallback_reason) =
+        with_cached_native_ocr_engine(&cfg, |engine| match format.as_str() {
+            "docx" => {
+                let result = engine
+                    .ocr_images_to_docx(inputs, output, on_progress)
+                    .map_err(|e| format!("图片 OCR 转 Word 失败: {}", e))?;
+                Ok(NativeOcrRunSummary {
+                    page_count: result.page_count,
+                    line_count: result.line_count,
+                    table_count: result.table_count,
+                    char_count: 0,
+                    actual_device: result.actual_device,
+                    fallback_reason: result.fallback_reason,
+                    markdown: None,
+                })
+            }
+            "md" | "markdown" => {
+                let result = engine
+                    .ocr_images_to_markdown(inputs, output, on_progress)
+                    .map_err(|e| format!("图片 OCR 导出 Markdown 失败: {}", e))?;
+                Ok(NativeOcrRunSummary {
+                    page_count: result.page_count,
+                    line_count: result.line_count,
+                    table_count: 0,
+                    char_count: result.char_count,
+                    actual_device: result.actual_device,
+                    fallback_reason: result.fallback_reason,
+                    markdown: None,
+                })
+            }
+            _ => Err("OCR 输出格式仅支持 DOCX 或 Markdown".to_string()),
+        })?;
+
+    Ok(NativeOcrRunSummary {
+        actual_device,
+        fallback_reason,
+        ..summary
+    })
 }
 
 /// 汇总返回所有按需扩展插件（ONLYOFFICE x2t 与原生 ONNX OCR）的当前状态。
@@ -1204,9 +1303,9 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
     let o_dl = active_snapshot.get("native-ocr");
 
     let ocr_detail = if o_valid {
-        "已校验：ONNX Runtime DirectML（通吃 NVIDIA/AMD/Intel 显卡）+ 离线 PP-OCRv4 模型就绪".to_string()
+        "已校验：ONNX Runtime DirectML / CPU + 离线 PP-OCRv4 模型就绪".to_string()
     } else {
-        "未安装（含 DirectML GPU 加速动态库 + 离线中英文 PP-OCRv4 模型，零 Python）".to_string()
+        "未安装（包含 DirectML 运行时及离线中英文 PP-OCRv4 模型）".to_string()
     };
 
     vec![
@@ -1225,7 +1324,7 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
         },
         PluginStatus {
             id: "native-ocr".to_string(),
-            name: "原生 ONNX 深度 OCR 引擎（DirectML 全显卡加速 · 离线 PP-OCRv4 · 零 Python）".to_string(),
+            name: "本地 ONNX OCR 引擎（DirectML / CPU · 离线 PP-OCRv4）".to_string(),
             installed: o_installed,
             valid: o_valid,
             path: o_dll.to_string_lossy().to_string(),

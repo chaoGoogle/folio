@@ -6,6 +6,7 @@ pub mod pdf_to_docx;
 pub mod pdf_to_md;
 pub mod quality;
 
+pub use pdf_text::{is_likely_scanned_pages, is_likely_scanned_pdf, ExtractedPdfPage};
 pub use engine::{
     build_windows_com_powershell_script, detect_available_engines, word_to_pdf, ConvertEngine,
     EngineInfo, WordToPdfOptions, WordToPdfResult,
