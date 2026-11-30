@@ -1102,16 +1102,25 @@ document.addEventListener("DOMContentLoaded", async () => {
       fill.style.width = `${pct}%`;
       pctEl.textContent = `${pct}%`;
     }, 240);
-    const res = await installPlugin("pdfium");
+    labelEl.textContent = "正在按需下载 Pdfium 渲染插件 (1/2)…";
+    const res1 = await installPlugin("pdfium");
+    let res = res1;
+    if (res1.ok) {
+      pct = Math.max(pct, 55);
+      fill.style.width = `${pct}%`;
+      pctEl.textContent = `${pct}%`;
+      labelEl.textContent = "正在按需下载 pdf2docx 高保真排版引擎 (2/2)…";
+      res = await installPlugin("pdf2docx");
+    }
     window.clearInterval(timer);
-    if (res.ok) {
+    if (res1.ok && res.ok) {
       fill.style.width = "100%";
       fill.classList.add("done");
       pctEl.textContent = "100%";
-      labelEl.textContent = "Pdfium 插件下载并校验完成！";
+      labelEl.textContent = "Pdfium 与 pdf2docx 按需插件全部下载完成！";
       $("onboarding-step-plugin").classList.remove("active");
       $("onboarding-step-plugin").classList.add("done");
-      $("onboarding-plugin-desc").textContent = "已就绪！PDF 转高清图片功能已永久解锁。";
+      $("onboarding-plugin-desc").textContent = "已就绪！PDF 转高清图片与高保真 PDF 转 Word 均已永久离线解锁。";
       dlBtn.classList.add("hidden");
       finBtn.classList.remove("hidden");
       renderEngineCards(cachedExternalEngines, true);
