@@ -215,6 +215,9 @@ function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: stri
     }
     if (typeof obj.replacements === "number") chips.push(`替换处数：${obj.replacements} 处`);
     if (typeof obj.pages_processed === "number") chips.push(`处理页数：${obj.pages_processed} 页`);
+    if (typeof obj.page_count === "number") chips.push(`总页数：${obj.page_count} 页`);
+    if (typeof obj.images_extracted === "number" && obj.images_extracted > 0) chips.push(`保留图片：${obj.images_extracted} 张`);
+    if (typeof obj.engine_used === "string" && obj.engine_used.trim()) chips.push(`引擎：${obj.engine_used}`);
     if (typeof obj.paragraphs === "number") chips.push(`提取段落：${obj.paragraphs} 段`);
     if (typeof obj.images_compressed === "number") chips.push(`优化图片：${obj.images_compressed} 张`);
     if (typeof obj.removed_comments === "number") chips.push(`清除批注：${obj.removed_comments} 条`);

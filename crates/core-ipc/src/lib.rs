@@ -225,12 +225,18 @@ pub fn ipc_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToM
 }
 
 pub fn ipc_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxResult> {
-    match core_convert::pdf_to_docx(
-        &PathBuf::from(req.input),
-        &PathBuf::from(req.output),
-        &core_convert::PdfToDocxOptions::default(),
+    match core_convert::pdf_to_docx_high_fidelity(
+        &PathBuf::from(&req.input),
+        &PathBuf::from(&req.output),
     ) {
-        Ok(res) => IpcResponse::success(res),
+        Ok(hf) => IpcResponse::success(core_convert::PdfToDocxResult {
+            output_path: hf.output_path,
+            page_count: hf.page_count,
+            paragraph_count: 0,
+            images_extracted: hf.images_extracted,
+            file_size_bytes: hf.file_size_bytes,
+            engine_used: hf.engine_used.display_label().to_string(),
+        }),
         Err(e) => IpcResponse::fail(e),
     }
 }

@@ -1,14 +1,17 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
+use image::codecs::png::PngEncoder;
+use image::{ColorType, ImageEncoder};
+use lopdf::{Document, Object, ObjectId, Stream};
 use quick_xml::escape::escape;
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::error::ConvertError;
-use crate::pdf_text::extract_pdf_pages;
 
 /// PDF 转 DOCX 选项
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,9 +20,9 @@ pub struct PdfToDocxOptions {
     pub title: Option<String>,
     /// 是否在不同 PDF 页面之间插入 Word 分页符
     pub insert_page_breaks: bool,
-    /// 默认字体名称
+    /// 默认字体名称（当 PDF 字体无法识别时回退）
     pub font_name: String,
-    /// 字号（OOXML 半磅单位，例如 22 = 11pt）
+    /// 默认字号（OOXML 半磅单位，例如 22 = 11pt）
     pub font_size_half_pts: u32,
 }
 
@@ -28,7 +31,7 @@ impl Default for PdfToDocxOptions {
         Self {
             title: None,
             insert_page_breaks: true,
-            font_name: "Calibri".to_string(),
+            font_name: "Microsoft YaHei".to_string(),
             font_size_half_pts: 22,
         }
     }
@@ -40,16 +43,154 @@ pub struct PdfToDocxResult {
     pub output_path: PathBuf,
     pub page_count: usize,
     pub paragraph_count: usize,
+    #[serde(default)]
+    pub images_extracted: usize,
     pub file_size_bytes: u64,
+    #[serde(default)]
+    pub engine_used: String,
 }
 
-/// 将文本型 PDF 内容提取并生成标准可打开的 OOXML `.docx` 文件
+#[derive(Debug, Clone)]
+struct FontMeta {
+    family: String,
+    bold: bool,
+    italic: bool,
+    is_utf16: bool,
+    to_unicode: HashMap<u32, String>,
+    code_byte_len: usize,
+}
+
+#[derive(Debug, Clone)]
+struct StyledSpan {
+    x: f32,
+    y: f32,
+    width_est: f32,
+    text: String,
+    font_family: String,
+    font_size_pt: f32,
+    bold: bool,
+    italic: bool,
+    color_hex: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ExtractedImage {
+    x: f32,
+    y_top: f32,
+    width_pt: f32,
+    height_pt: f32,
+    ext: &'static str,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+enum PageElement {
+    Line {
+        y: f32,
+        x_min: f32,
+        x_max: f32,
+        max_font_pt: f32,
+        spans: Vec<StyledSpan>,
+    },
+    Image(ExtractedImage),
+}
+
+impl PageElement {
+    fn sort_y(&self) -> f32 {
+        match self {
+            PageElement::Line { y, .. } => *y,
+            PageElement::Image(img) => img.y_top,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Matrix {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    e: f32,
+    f: f32,
+}
+
+impl Matrix {
+    fn identity() -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    fn multiply(&self, other: &Matrix) -> Matrix {
+        Matrix {
+            a: other.a * self.a + other.b * self.c,
+            b: other.a * self.b + other.b * self.d,
+            c: other.c * self.a + other.d * self.c,
+            d: other.c * self.b + other.d * self.d,
+            e: other.e * self.a + other.f * self.c + self.e,
+            f: other.e * self.b + other.f * self.d + self.f,
+        }
+    }
+
+    fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+
+    fn scale_y(&self) -> f32 {
+        let sy = (self.c * self.c + self.d * self.d).sqrt();
+        if sy > 0.001 {
+            sy
+        } else {
+            let sx = (self.a * self.a + self.b * self.b).sqrt();
+            if sx > 0.001 { sx } else { 1.0 }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct GraphicsState {
+    ctm: Matrix,
+    font_name: Vec<u8>,
+    font_size: f32,
+    fill_rgb: (u8, u8, u8),
+}
+
+impl Default for GraphicsState {
+    fn default() -> Self {
+        Self {
+            ctm: Matrix::identity(),
+            font_name: Vec::new(),
+            font_size: 11.0,
+            fill_rgb: (0, 0, 0),
+        }
+    }
+}
+
+/// 纯 Rust 自研布局感知 PDF 转 DOCX 引擎：
+/// - 提取真实页面尺寸（MediaBox）
+/// - 保留文字字号、粗体/斜体、字体颜色、对齐方式与段间距
+/// - 提取并内嵌 PDF 中的图片（JPEG/PNG/FlateDecode/SMask），按真实纵向阅读顺序还原
 pub fn pdf_to_docx(
     input: &Path,
     output: &Path,
     options: &PdfToDocxOptions,
 ) -> Result<PdfToDocxResult, ConvertError> {
-    let pages = extract_pdf_pages(input)?;
+    if !input.is_file() {
+        return Err(ConvertError::InputNotFound(input.to_path_buf()));
+    }
+
+    let doc = Document::load(input).map_err(|e| ConvertError::PdfError(e.to_string()))?;
+    let pages_map = doc.get_pages();
+    let mut page_nums: Vec<u32> = pages_map.keys().copied().collect();
+    page_nums.sort_unstable();
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
@@ -57,12 +198,106 @@ pub fn pdf_to_docx(
         }
     }
 
+    let mut page_width_pt = 595.28_f32;
+    let mut page_height_pt = 841.89_f32;
+    if let Some(&first_pid) = page_nums.first().and_then(|n| pages_map.get(n)) {
+        let (w, h) = get_page_media_box(&doc, first_pid);
+        page_width_pt = w;
+        page_height_pt = h;
+    }
+
+    let mut all_pages_elements: Vec<(f32, f32, Vec<PageElement>)> = Vec::with_capacity(page_nums.len());
+    let mut font_sizes_sample: Vec<f32> = Vec::new();
+
+    for &page_num in &page_nums {
+        let page_id = pages_map[&page_num];
+        let (pw, ph) = get_page_media_box(&doc, page_id);
+        let fonts = collect_page_fonts(&doc, page_id);
+        let xobjects = collect_page_xobjects(&doc, page_id);
+
+        let mut spans: Vec<StyledSpan> = Vec::new();
+        let mut images: Vec<ExtractedImage> = Vec::new();
+        let content_bytes = doc.get_page_content(page_id);
+        let mut visited_forms = HashSet::new();
+
+        parse_content_stream(
+            &doc,
+            &content_bytes,
+            &fonts,
+            &xobjects,
+            &options.font_name,
+            &mut GraphicsState::default(),
+            &mut spans,
+            &mut images,
+            &mut visited_forms,
+            0,
+        );
+
+        // If custom stream decoding produced no usable text (e.g. exotic font encoding), fallback to lopdf extract_text
+        let has_readable_text = spans.iter().any(|s| !s.text.trim().is_empty() && !s.text.contains('\u{FFFD}'));
+        if !has_readable_text {
+            if let Ok(fallback_text) = doc.extract_text(&[page_num]) {
+                let fallback_lines: Vec<&str> = fallback_text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if !fallback_lines.is_empty() {
+                    spans.clear();
+                    let mut y = ph - 72.0;
+                    for line in fallback_lines {
+                        spans.push(StyledSpan {
+                            x: 72.0,
+                            y,
+                            width_est: estimate_text_width(line, 11.0),
+                            text: line.to_string(),
+                            font_family: options.font_name.clone(),
+                            font_size_pt: 11.0,
+                            bold: false,
+                            italic: false,
+                            color_hex: None,
+                        });
+                        y -= 16.0;
+                    }
+                }
+            }
+        }
+
+        // Also check if page has image XObjects that were not triggered via Do (rare, skip duplicates)
+        let mut elements = group_spans_into_lines(spans);
+        for el in &elements {
+            if let PageElement::Line { max_font_pt, .. } = el {
+                font_sizes_sample.push(*max_font_pt);
+            }
+        }
+        for img in images {
+            elements.push(PageElement::Image(img));
+        }
+
+        // Sort top-to-bottom (higher PDF y = closer to top of page)
+        elements.sort_by(|a, b| {
+            b.sort_y()
+                .partial_cmp(&a.sort_y())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        all_pages_elements.push((pw, ph, elements));
+    }
+
+    // Compute median body font size to infer headings automatically
+    let median_font_pt = compute_median(&mut font_sizes_sample).unwrap_or(11.0);
+
     let mut body_xml = String::new();
     let mut paragraph_count = 0usize;
+    let mut media_files: Vec<(String, &'static str, Vec<u8>)> = Vec::new();
+    let mut rels_entries: Vec<(String, String)> = Vec::new();
+    let mut used_image_exts: HashSet<&'static str> = HashSet::new();
+    let mut next_rid = 2usize; // rId1 is styles.xml
+    let mut next_docpr_id = 1usize;
 
     if let Some(title) = &options.title {
         if !title.trim().is_empty() {
-            body_xml.push_str(&render_paragraph(
+            body_xml.push_str(&render_simple_paragraph(
                 title.trim(),
                 Some("Heading1"),
                 &options.font_name,
@@ -72,38 +307,116 @@ pub fn pdf_to_docx(
         }
     }
 
-    for (idx, page) in pages.iter().enumerate() {
+    let printable_width_pt = (page_width_pt - 144.0).max(240.0);
+
+    for (idx, (pw, _ph, elements)) in all_pages_elements.iter().enumerate() {
         if idx > 0 && options.insert_page_breaks {
             body_xml.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
         }
 
-        let lines: Vec<&str> = page
-            .text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-
-        if lines.is_empty() {
-            body_xml.push_str(&render_paragraph(
+        if elements.is_empty() {
+            body_xml.push_str(&render_simple_paragraph(
                 "",
                 None,
                 &options.font_name,
                 options.font_size_half_pts,
             ));
             paragraph_count += 1;
-        } else {
-            for line in lines {
-                body_xml.push_str(&render_paragraph(
-                    line,
-                    None,
-                    &options.font_name,
-                    options.font_size_half_pts,
-                ));
-                paragraph_count += 1;
+            continue;
+        }
+
+        let mut prev_y: Option<f32> = None;
+
+        for elem in elements {
+            match elem {
+                PageElement::Line {
+                    y,
+                    x_min,
+                    x_max,
+                    max_font_pt,
+                    spans,
+                } => {
+                    let space_before_twips = if let Some(py) = prev_y {
+                        let gap = (py - *y - *max_font_pt * 1.15).max(0.0);
+                        ((gap * 20.0) as u32).min(480)
+                    } else {
+                        0
+                    };
+                    prev_y = Some(*y);
+
+                    // Infer alignment from horizontal bounds
+                    let align = infer_alignment(*x_min, *x_max, *pw);
+
+                    // Infer Heading style if significantly larger than body font
+                    let heading_style = if *max_font_pt >= median_font_pt * 1.45 && *max_font_pt >= 15.0 {
+                        Some("Heading1")
+                    } else if *max_font_pt >= median_font_pt * 1.22 && *max_font_pt >= 13.0 {
+                        Some("Heading2")
+                    } else {
+                        None
+                    };
+
+                    body_xml.push_str(&render_styled_paragraph(
+                        spans,
+                        heading_style,
+                        align,
+                        space_before_twips,
+                    ));
+                    paragraph_count += 1;
+                }
+                PageElement::Image(img) => {
+                    let img_idx = media_files.len() + 1;
+                    let filename = format!("image{img_idx}.{}", img.ext);
+                    let rid = format!("rId{next_rid}");
+                    next_rid += 1;
+                    let docpr_id = next_docpr_id;
+                    next_docpr_id += 1;
+
+                    used_image_exts.insert(img.ext);
+                    rels_entries.push((rid.clone(), format!("media/{filename}")));
+                    media_files.push((filename.clone(), img.ext, img.bytes.clone()));
+
+                    // Scale proportionally if image exceeds printable page width
+                    let mut draw_w = img.width_pt.max(24.0);
+                    let mut draw_h = img.height_pt.max(24.0);
+                    if draw_w > printable_width_pt {
+                        let ratio = printable_width_pt / draw_w;
+                        draw_w = printable_width_pt;
+                        draw_h *= ratio;
+                    }
+                    let max_h = (page_height_pt - 144.0).max(200.0);
+                    if draw_h > max_h {
+                        let ratio = max_h / draw_h;
+                        draw_h = max_h;
+                        draw_w *= ratio;
+                    }
+
+                    let cx_emu = (draw_w as f64 * 12700.0).round() as u64;
+                    let cy_emu = (draw_h as f64 * 12700.0).round() as u64;
+                    let align = infer_alignment(img.x, img.x + img.width_pt, *pw);
+                    let jc = match align {
+                        "center" => r#"<w:jc w:val="center"/>"#,
+                        "right" => r#"<w:jc w:val="right"/>"#,
+                        _ => "",
+                    };
+
+                    body_xml.push_str(&format!(
+                        r#"<w:p><w:pPr>{jc}<w:spacing w:before="80" w:after="120"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx_emu}" cy="{cy_emu}"/><wp:docPr id="{docpr_id}" name="Picture {docpr_id}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{docpr_id}" name="{filename}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx_emu}" cy="{cy_emu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+                    ));
+                    prev_y = Some(img.y_top - img.height_pt);
+                    paragraph_count += 1;
+                }
             }
         }
     }
+
+    let pg_w_twips = (page_width_pt * 20.0).round() as u32;
+    let pg_h_twips = (page_height_pt * 20.0).round() as u32;
+    let orient_attr = if pg_w_twips > pg_h_twips {
+        r#" w:orient="landscape""#
+    } else {
+        ""
+    };
 
     let document_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -112,11 +425,46 @@ pub fn pdf_to_docx(
   <w:body>
     {body_xml}
     <w:sectPr>
-      <w:pgSz w:w="11906" w:h="16838"/>
-      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>
+      <w:pgSz w:w="{pg_w_twips}" w:h="{pg_h_twips}"{orient_attr}/>
+      <w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/>
     </w:sectPr>
   </w:body>
 </w:document>"#
+    );
+
+    let mut ct_media = String::new();
+    for ext in &used_image_exts {
+        let mime = match *ext {
+            "jpg" | "jpeg" => "image/jpeg",
+            _ => "image/png",
+        };
+        ct_media.push_str(&format!(
+            r#"  <Default Extension="{ext}" ContentType="{mime}"/>"#
+        ));
+        ct_media.push('\n');
+    }
+    let content_types_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+{ct_media}  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"#
+    );
+
+    let mut doc_rels_extra = String::new();
+    for (rid, target) in &rels_entries {
+        doc_rels_extra.push_str(&format!(
+            r#"  <Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{target}"/>"#
+        ));
+        doc_rels_extra.push('\n');
+    }
+    let doc_rels_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+{doc_rels_extra}</Relationships>"#
     );
 
     let file = File::create(output)?;
@@ -124,13 +472,13 @@ pub fn pdf_to_docx(
     let zip_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     zip.start_file("[Content_Types].xml", zip_opts)?;
-    zip.write_all(CONTENT_TYPES_XML.as_bytes())?;
+    zip.write_all(content_types_xml.as_bytes())?;
 
     zip.start_file("_rels/.rels", zip_opts)?;
     zip.write_all(ROOT_RELS_XML.as_bytes())?;
 
     zip.start_file("word/_rels/document.xml.rels", zip_opts)?;
-    zip.write_all(DOC_RELS_XML.as_bytes())?;
+    zip.write_all(doc_rels_xml.as_bytes())?;
 
     zip.start_file("word/styles.xml", zip_opts)?;
     zip.write_all(styles_xml(&options.font_name, options.font_size_half_pts).as_bytes())?;
@@ -138,26 +486,1088 @@ pub fn pdf_to_docx(
     zip.start_file("word/document.xml", zip_opts)?;
     zip.write_all(document_xml.as_bytes())?;
 
+    for (filename, _ext, bytes) in &media_files {
+        zip.start_file(format!("word/media/{filename}"), zip_opts)?;
+        zip.write_all(bytes)?;
+    }
+
     zip.finish()?;
 
     let meta = std::fs::metadata(output)?;
     Ok(PdfToDocxResult {
         output_path: output.to_path_buf(),
-        page_count: pages.len(),
+        page_count: page_nums.len(),
         paragraph_count,
+        images_extracted: media_files.len(),
         file_size_bytes: meta.len(),
+        engine_used: "Folio 内置排版引擎（纯 Rust 保留图文样式）".to_string(),
     })
+}
+
+fn get_page_media_box(doc: &Document, page_id: ObjectId) -> (f32, f32) {
+    let mut cur = Some(page_id);
+    while let Some(id) = cur {
+        if let Ok(dict) = doc.get_dictionary(id) {
+            if let Ok(mb) = dict.get(b"MediaBox").and_then(|o| doc.dereference(o)).map(|(_, o)| o) {
+                if let Ok(arr) = mb.as_array() {
+                    if arr.len() >= 4 {
+                        let x0 = obj_f32(&arr[0]).unwrap_or(0.0);
+                        let y0 = obj_f32(&arr[1]).unwrap_or(0.0);
+                        let x1 = obj_f32(&arr[2]).unwrap_or(595.28);
+                        let y1 = obj_f32(&arr[3]).unwrap_or(841.89);
+                        let w = (x1 - x0).abs();
+                        let h = (y1 - y0).abs();
+                        if w > 50.0 && h > 50.0 {
+                            return (w, h);
+                        }
+                    }
+                }
+            }
+            cur = dict.get(b"Parent").and_then(|o| o.as_reference()).ok();
+        } else {
+            break;
+        }
+    }
+    (595.28, 841.89)
+}
+
+fn collect_page_fonts(doc: &Document, page_id: ObjectId) -> HashMap<Vec<u8>, FontMeta> {
+    let mut out = HashMap::new();
+    let Ok(fonts) = doc.get_page_fonts(page_id) else {
+        return out;
+    };
+    for (name, font_dict) in fonts {
+        let meta = parse_font_meta(doc, font_dict);
+        out.insert(name, meta);
+    }
+    out
+}
+
+fn parse_font_meta(doc: &Document, font_dict: &lopdf::Dictionary) -> FontMeta {
+    let base_font_raw = font_dict
+        .get(b"BaseFont")
+        .and_then(|o| o.as_name())
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_else(|_| "Microsoft YaHei".to_string());
+
+    // Strip subset prefix like "ABCDEF+SimHei"
+    let clean_name = base_font_raw
+        .split_once('+')
+        .map(|(_, rest)| rest)
+        .unwrap_or(&base_font_raw);
+
+    let lower = clean_name.to_ascii_lowercase();
+    let mut bold = lower.contains("bold")
+        || lower.contains("heavy")
+        || lower.contains("black")
+        || lower.contains("demi")
+        || lower.contains("semibold")
+        || lower.contains("simhei")
+        || lower.contains("heiti");
+    let mut italic = lower.contains("italic") || lower.contains("oblique");
+
+    // Inspect FontDescriptor (or descendant CIDFont's FontDescriptor) for flags/weight
+    let desc_dict = font_dict
+        .get(b"FontDescriptor")
+        .and_then(|o| doc.dereference(o))
+        .ok()
+        .and_then(|(_, o)| o.as_dict().ok())
+        .or_else(|| {
+            font_dict
+                .get(b"DescendantFonts")
+                .and_then(|o| doc.dereference(o))
+                .ok()
+                .and_then(|(_, o)| o.as_array().ok())
+                .and_then(|arr| arr.first())
+                .and_then(|o| doc.dereference(o).ok())
+                .and_then(|(_, o)| o.as_dict().ok())
+                .and_then(|cid| cid.get(b"FontDescriptor").ok())
+                .and_then(|o| doc.dereference(o).ok())
+                .and_then(|(_, o)| o.as_dict().ok())
+        });
+
+    if let Some(desc) = desc_dict {
+        if let Ok(flags) = desc.get(b"Flags").and_then(|o| o.as_i64()) {
+            if (flags & (1 << 6)) != 0 {
+                italic = true;
+            }
+            if (flags & (1 << 18)) != 0 {
+                bold = true;
+            }
+        }
+        if let Ok(weight) = desc.get(b"FontWeight").and_then(|o| o.as_i64()) {
+            if weight >= 600 {
+                bold = true;
+            }
+        }
+    }
+
+    let is_utf16 = font_dict
+        .get(b"Encoding")
+        .and_then(|o| o.as_name())
+        .map(|enc| {
+            let s = String::from_utf8_lossy(enc);
+            s.contains("UTF16") || s.contains("UCS2")
+        })
+        .unwrap_or(false);
+
+    let mut to_unicode = HashMap::new();
+    let mut code_byte_len = if is_utf16 { 2 } else { 1 };
+    if let Ok(tu_obj) = font_dict.get(b"ToUnicode") {
+        if let Ok((_, Object::Stream(stream))) = doc.dereference(tu_obj) {
+            let mut s_clone = stream.clone();
+            let _ = s_clone.decompress();
+            let (map, blen) = parse_tounicode_cmap(&s_clone.content);
+            if !map.is_empty() {
+                to_unicode = map;
+                code_byte_len = blen;
+            }
+        }
+    }
+
+    let family = map_pdf_font_family(clean_name);
+
+    FontMeta {
+        family,
+        bold,
+        italic,
+        is_utf16,
+        to_unicode,
+        code_byte_len,
+    }
+}
+
+fn map_pdf_font_family(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("yahei") {
+        "Microsoft YaHei".to_string()
+    } else if lower.contains("simsun") || lower.contains("song") || lower.contains("stsong") {
+        "SimSun".to_string()
+    } else if lower.contains("simhei") || lower.contains("heiti") {
+        "SimHei".to_string()
+    } else if lower.contains("kaiti") || lower.contains("simkai") {
+        "KaiTi".to_string()
+    } else if lower.contains("fangsong") {
+        "FangSong".to_string()
+    } else if lower.contains("noto") && lower.contains("cjk") {
+        "Microsoft YaHei".to_string()
+    } else if lower.contains("times") {
+        "Times New Roman".to_string()
+    } else if lower.contains("arial") || lower.contains("helvetica") || lower.contains("liberation") {
+        "Arial".to_string()
+    } else if lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") {
+        "Consolas".to_string()
+    } else {
+        // Strip style suffixes like -Bold, ,Italic
+        let base = raw
+            .split(&['-', ','][..])
+            .next()
+            .unwrap_or(raw)
+            .trim();
+        if base.is_empty() {
+            "Microsoft YaHei".to_string()
+        } else {
+            base.to_string()
+        }
+    }
+}
+
+fn parse_tounicode_cmap(data: &[u8]) -> (HashMap<u32, String>, usize) {
+    let text = String::from_utf8_lossy(data);
+    let mut map = HashMap::new();
+    let mut code_byte_len = 1usize;
+
+    // Extract hex tokens like <0041>
+    let lines: Vec<&str> = text.lines().collect();
+    let mut mode = 0u8; // 1 = bfchar, 2 = bfrange
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.contains("beginbfchar") {
+            mode = 1;
+            continue;
+        } else if trimmed.contains("endbfchar") {
+            mode = 0;
+            continue;
+        } else if trimmed.contains("beginbfrange") {
+            mode = 2;
+            continue;
+        } else if trimmed.contains("endbfrange") {
+            mode = 0;
+            continue;
+        }
+
+        if mode == 1 {
+            let toks = extract_hex_tokens(trimmed);
+            if toks.len() >= 2 {
+                if toks[0].len() >= 4 {
+                    code_byte_len = 2;
+                }
+                if let Ok(code) = u32::from_str_radix(&toks[0], 16) {
+                    let unicode = decode_utf16be_hex(&toks[1]);
+                    if !unicode.is_empty() {
+                        map.insert(code, unicode);
+                    }
+                }
+            }
+        } else if mode == 2 {
+            let toks = extract_hex_tokens(trimmed);
+            if toks.len() >= 3 {
+                if toks[0].len() >= 4 {
+                    code_byte_len = 2;
+                }
+                if let (Ok(start), Ok(end)) = (
+                    u32::from_str_radix(&toks[0], 16),
+                    u32::from_str_radix(&toks[1], 16),
+                ) {
+                    if end >= start && (end - start) <= 4096 {
+                        if trimmed.contains('[') {
+                            // Array mapping: <start> <end> [<u1> <u2> ...]
+                            for (i, dst_hex) in toks[2..].iter().enumerate() {
+                                let code = start + i as u32;
+                                if code > end {
+                                    break;
+                                }
+                                let u = decode_utf16be_hex(dst_hex);
+                                if !u.is_empty() {
+                                    map.insert(code, u);
+                                }
+                            }
+                        } else if let Ok(base_u) = u32::from_str_radix(&toks[2], 16) {
+                            for offset in 0..=(end - start) {
+                                if let Some(ch) = char::from_u32(base_u + offset) {
+                                    map.insert(start + offset, ch.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (map, code_byte_len)
+}
+
+fn extract_hex_tokens(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(start) = rest.find('<') {
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('>') {
+            let token = after[..end].trim();
+            if !token.is_empty() && token.chars().all(|c| c.is_ascii_hexdigit()) {
+                out.push(token.to_string());
+            }
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn decode_utf16be_hex(hex: &str) -> String {
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    let chars: Vec<char> = hex.chars().collect();
+    let mut i = 0;
+    while i + 1 < chars.len() {
+        if let Ok(b) = u8::from_str_radix(&format!("{}{}", chars[i], chars[i + 1]), 16) {
+            bytes.push(b);
+        }
+        i += 2;
+    }
+    if bytes.len() >= 2 && bytes.len() % 2 == 0 {
+        let u16s: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else if bytes.len() == 1 {
+        (bytes[0] as char).to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn collect_page_xobjects(doc: &Document, page_id: ObjectId) -> HashMap<Vec<u8>, ObjectId> {
+    let mut map = HashMap::new();
+    let Ok((res_opt, res_ids)) = doc.get_page_resources(page_id) else {
+        return map;
+    };
+    if let Some(res) = res_opt {
+        collect_xobjects_from_resources(doc, res, &mut map);
+    }
+    for rid in res_ids {
+        if let Ok(res_dict) = doc.get_dictionary(rid) {
+            collect_xobjects_from_resources(doc, res_dict, &mut map);
+        }
+    }
+    map
+}
+
+fn collect_xobjects_from_resources(
+    doc: &Document,
+    res: &lopdf::Dictionary,
+    map: &mut HashMap<Vec<u8>, ObjectId>,
+) {
+    if let Ok(xobj) = res.get(b"XObject") {
+        if let Ok((_, Object::Dictionary(dict))) = doc.dereference(xobj) {
+            for (name, val) in dict.iter() {
+                if let Ok(id) = val.as_reference() {
+                    map.insert(name.clone(), id);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_content_stream(
+    doc: &Document,
+    content_bytes: &[u8],
+    fonts: &HashMap<Vec<u8>, FontMeta>,
+    xobjects: &HashMap<Vec<u8>, ObjectId>,
+    default_font: &str,
+    state: &mut GraphicsState,
+    spans: &mut Vec<StyledSpan>,
+    images: &mut Vec<ExtractedImage>,
+    visited_forms: &mut HashSet<ObjectId>,
+    depth: usize,
+) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(content) = lopdf::content::Content::decode(content_bytes) else {
+        return;
+    };
+
+    let mut stack: Vec<GraphicsState> = Vec::new();
+    let mut tm = Matrix::identity();
+    let mut tlm = Matrix::identity();
+    let mut leading: f32 = 0.0;
+
+    for op in content.operations {
+        match op.operator.as_str() {
+            "q" => stack.push(state.clone()),
+            "Q" => {
+                if let Some(prev) = stack.pop() {
+                    *state = prev;
+                }
+            }
+            "cm" => {
+                if op.operands.len() >= 6 {
+                    let m = Matrix {
+                        a: obj_f32(&op.operands[0]).unwrap_or(1.0),
+                        b: obj_f32(&op.operands[1]).unwrap_or(0.0),
+                        c: obj_f32(&op.operands[2]).unwrap_or(0.0),
+                        d: obj_f32(&op.operands[3]).unwrap_or(1.0),
+                        e: obj_f32(&op.operands[4]).unwrap_or(0.0),
+                        f: obj_f32(&op.operands[5]).unwrap_or(0.0),
+                    };
+                    state.ctm = state.ctm.multiply(&m);
+                }
+            }
+            "rg" => {
+                if op.operands.len() >= 3 {
+                    let r = (obj_f32(&op.operands[0]).unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let g = (obj_f32(&op.operands[1]).unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let b = (obj_f32(&op.operands[2]).unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    state.fill_rgb = (r, g, b);
+                }
+            }
+            "g" => {
+                if let Some(gray) = op.operands.first().and_then(obj_f32) {
+                    let v = (gray.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    state.fill_rgb = (v, v, v);
+                }
+            }
+            "k" => {
+                if op.operands.len() >= 4 {
+                    let c = obj_f32(&op.operands[0]).unwrap_or(0.0).clamp(0.0, 1.0);
+                    let m = obj_f32(&op.operands[1]).unwrap_or(0.0).clamp(0.0, 1.0);
+                    let y = obj_f32(&op.operands[2]).unwrap_or(0.0).clamp(0.0, 1.0);
+                    let k = obj_f32(&op.operands[3]).unwrap_or(0.0).clamp(0.0, 1.0);
+                    let r = ((1.0 - c) * (1.0 - k) * 255.0).round() as u8;
+                    let g = ((1.0 - m) * (1.0 - k) * 255.0).round() as u8;
+                    let b = ((1.0 - y) * (1.0 - k) * 255.0).round() as u8;
+                    state.fill_rgb = (r, g, b);
+                }
+            }
+            "BT" => {
+                tm = Matrix::identity();
+                tlm = Matrix::identity();
+            }
+            "Tf" => {
+                if let Some(Object::Name(fname)) = op.operands.first() {
+                    state.font_name = fname.clone();
+                }
+                if let Some(sz) = op.operands.get(1).and_then(obj_f32) {
+                    state.font_size = sz.abs().max(1.0);
+                }
+            }
+            "TL" => {
+                if let Some(tl) = op.operands.first().and_then(obj_f32) {
+                    leading = tl;
+                }
+            }
+            "Tm" => {
+                if op.operands.len() >= 6 {
+                    let m = Matrix {
+                        a: obj_f32(&op.operands[0]).unwrap_or(1.0),
+                        b: obj_f32(&op.operands[1]).unwrap_or(0.0),
+                        c: obj_f32(&op.operands[2]).unwrap_or(0.0),
+                        d: obj_f32(&op.operands[3]).unwrap_or(1.0),
+                        e: obj_f32(&op.operands[4]).unwrap_or(0.0),
+                        f: obj_f32(&op.operands[5]).unwrap_or(0.0),
+                    };
+                    tm = m;
+                    tlm = m;
+                }
+            }
+            "Td" | "TD" => {
+                let tx = op.operands.first().and_then(obj_f32).unwrap_or(0.0);
+                let ty = op.operands.get(1).and_then(obj_f32).unwrap_or(0.0);
+                if op.operator == "TD" {
+                    leading = -ty;
+                }
+                let trans = Matrix {
+                    a: 1.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 1.0,
+                    e: tx,
+                    f: ty,
+                };
+                tlm = tlm.multiply(&trans);
+                tm = tlm;
+            }
+            "T*" => {
+                let trans = Matrix {
+                    a: 1.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 1.0,
+                    e: 0.0,
+                    f: -leading,
+                };
+                tlm = tlm.multiply(&trans);
+                tm = tlm;
+            }
+            "Tj" | "'" | "\"" => {
+                if op.operator == "'" || op.operator == "\"" {
+                    let trans = Matrix {
+                        a: 1.0,
+                        b: 0.0,
+                        c: 0.0,
+                        d: 1.0,
+                        e: 0.0,
+                        f: -leading,
+                    };
+                    tlm = tlm.multiply(&trans);
+                    tm = tlm;
+                }
+                let str_op = if op.operator == "\"" {
+                    op.operands.get(2)
+                } else {
+                    op.operands.first()
+                };
+                if let Some(Object::String(bytes, _)) = str_op {
+                    emit_text_span(bytes, fonts, default_font, state, &mut tm, spans);
+                }
+            }
+            "TJ" => {
+                if let Some(Object::Array(items)) = op.operands.first() {
+                    let mut combined = String::new();
+                    let font_meta = fonts.get(&state.font_name);
+                    let eff_matrix = state.ctm.multiply(&tm);
+                    let (x, y) = eff_matrix.transform_point(0.0, 0.0);
+                    let eff_size = (state.font_size * eff_matrix.scale_y()).clamp(6.0, 72.0);
+
+                    for item in items {
+                        match item {
+                            Object::String(bytes, _) => {
+                                combined.push_str(&decode_bytes_with_font(bytes, font_meta));
+                            }
+                            Object::Integer(kerning) if *kerning < -180 => {
+                                combined.push(' ');
+                            }
+                            Object::Real(kerning) if *kerning < -180.0 => {
+                                combined.push(' ');
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !combined.is_empty() {
+                        let w = estimate_text_width(&combined, eff_size);
+                        spans.push(StyledSpan {
+                            x,
+                            y,
+                            width_est: w,
+                            text: combined,
+                            font_family: font_meta
+                                .map(|f| f.family.clone())
+                                .unwrap_or_else(|| default_font.to_string()),
+                            font_size_pt: eff_size,
+                            bold: font_meta.map(|f| f.bold).unwrap_or(false),
+                            italic: font_meta.map(|f| f.italic).unwrap_or(false),
+                            color_hex: rgb_to_optional_hex(state.fill_rgb),
+                        });
+                        tm.e += w / state.ctm.scale_y().max(0.01);
+                    }
+                }
+            }
+            "Do" => {
+                if let Some(Object::Name(xname)) = op.operands.first() {
+                    if let Some(&xobj_id) = xobjects.get(xname) {
+                        if let Ok(Object::Stream(stream)) = doc.get_object(xobj_id) {
+                            let subtype = stream
+                                .dict
+                                .get(b"Subtype")
+                                .and_then(|o| o.as_name())
+                                .ok();
+                            match subtype {
+                                Some(b"Image") => {
+                                    if let Some(img) = extract_image_xobject(doc, stream, &state.ctm) {
+                                        images.push(img);
+                                    }
+                                }
+                                Some(b"Form") => {
+                                    if visited_forms.insert(xobj_id) {
+                                        let mut form_stream = stream.clone();
+                                        let _ = form_stream.decompress();
+                                        let mut sub_fonts = fonts.clone();
+                                        let mut sub_xobjs = xobjects.clone();
+                                        if let Ok(res_obj) = form_stream.dict.get(b"Resources") {
+                                            if let Ok((_, Object::Dictionary(res_dict))) =
+                                                doc.dereference(res_obj)
+                                            {
+                                                if let Ok(f_obj) = res_dict.get(b"Font") {
+                                                    if let Ok((_, Object::Dictionary(fd))) =
+                                                        doc.dereference(f_obj)
+                                                    {
+                                                        for (fn_name, fv) in fd.iter() {
+                                                            if let Ok((_, Object::Dictionary(fdict))) =
+                                                                doc.dereference(fv)
+                                                            {
+                                                                sub_fonts.insert(
+                                                                    fn_name.clone(),
+                                                                    parse_font_meta(doc, fdict),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                collect_xobjects_from_resources(
+                                                    doc,
+                                                    res_dict,
+                                                    &mut sub_xobjs,
+                                                );
+                                            }
+                                        }
+                                        let mut sub_state = state.clone();
+                                        if let Ok(mat_obj) = form_stream.dict.get(b"Matrix") {
+                                            if let Ok(arr) = mat_obj.as_array() {
+                                                if arr.len() >= 6 {
+                                                    let fm = Matrix {
+                                                        a: obj_f32(&arr[0]).unwrap_or(1.0),
+                                                        b: obj_f32(&arr[1]).unwrap_or(0.0),
+                                                        c: obj_f32(&arr[2]).unwrap_or(0.0),
+                                                        d: obj_f32(&arr[3]).unwrap_or(1.0),
+                                                        e: obj_f32(&arr[4]).unwrap_or(0.0),
+                                                        f: obj_f32(&arr[5]).unwrap_or(0.0),
+                                                    };
+                                                    sub_state.ctm = sub_state.ctm.multiply(&fm);
+                                                }
+                                            }
+                                        }
+                                        parse_content_stream(
+                                            doc,
+                                            &form_stream.content,
+                                            &sub_fonts,
+                                            &sub_xobjs,
+                                            default_font,
+                                            &mut sub_state,
+                                            spans,
+                                            images,
+                                            visited_forms,
+                                            depth + 1,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn emit_text_span(
+    bytes: &[u8],
+    fonts: &HashMap<Vec<u8>, FontMeta>,
+    default_font: &str,
+    state: &GraphicsState,
+    tm: &mut Matrix,
+    spans: &mut Vec<StyledSpan>,
+) {
+    let font_meta = fonts.get(&state.font_name);
+    let text = decode_bytes_with_font(bytes, font_meta);
+    if text.is_empty() {
+        return;
+    }
+    let eff_matrix = state.ctm.multiply(tm);
+    let (x, y) = eff_matrix.transform_point(0.0, 0.0);
+    let eff_size = (state.font_size * eff_matrix.scale_y()).clamp(6.0, 72.0);
+    let w = estimate_text_width(&text, eff_size);
+    spans.push(StyledSpan {
+        x,
+        y,
+        width_est: w,
+        text,
+        font_family: font_meta
+            .map(|f| f.family.clone())
+            .unwrap_or_else(|| default_font.to_string()),
+        font_size_pt: eff_size,
+        bold: font_meta.map(|f| f.bold).unwrap_or(false),
+        italic: font_meta.map(|f| f.italic).unwrap_or(false),
+        color_hex: rgb_to_optional_hex(state.fill_rgb),
+    });
+    tm.e += w / state.ctm.scale_y().max(0.01);
+}
+
+fn decode_bytes_with_font(bytes: &[u8], font_meta: Option<&FontMeta>) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&u16s);
+    }
+
+    if let Some(meta) = font_meta {
+        if !meta.to_unicode.is_empty() {
+            let mut out = String::new();
+            let step = meta.code_byte_len;
+            if step == 2 && bytes.len() >= 2 {
+                let mut i = 0;
+                while i + 1 < bytes.len() {
+                    let code = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as u32;
+                    if let Some(s) = meta.to_unicode.get(&code) {
+                        out.push_str(s);
+                    } else if let Some(s1) = meta.to_unicode.get(&(bytes[i] as u32)) {
+                        out.push_str(s1);
+                        i += 1;
+                        continue;
+                    }
+                    i += 2;
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            } else {
+                for &b in bytes {
+                    if let Some(s) = meta.to_unicode.get(&(b as u32)) {
+                        out.push_str(s);
+                    } else if (0x20..=0x7E).contains(&b) {
+                        out.push(b as char);
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+        if meta.is_utf16 && bytes.len() >= 2 && bytes.len() % 2 == 0 {
+            let u16s: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
+            return String::from_utf16_lossy(&u16s);
+        }
+    }
+
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn extract_image_xobject(
+    doc: &Document,
+    stream: &Stream,
+    ctm: &Matrix,
+) -> Option<ExtractedImage> {
+    let px_w = stream.dict.get(b"Width").and_then(|o| o.as_i64()).ok()? as u32;
+    let px_h = stream.dict.get(b"Height").and_then(|o| o.as_i64()).ok()? as u32;
+    if px_w == 0 || px_h == 0 || px_w > 12000 || px_h > 12000 {
+        return None;
+    }
+
+    let draw_w = (ctm.a * ctm.a + ctm.b * ctm.b).sqrt().max(px_w as f32 * 0.5);
+    let draw_h = (ctm.c * ctm.c + ctm.d * ctm.d).sqrt().max(px_h as f32 * 0.5);
+    let (x0, y0) = ctm.transform_point(0.0, 0.0);
+    let (_x1, y1) = ctm.transform_point(0.0, 1.0);
+    let y_top = y0.max(y1);
+
+    let filter = get_primary_filter(doc, &stream.dict);
+
+    // 1. Direct JPEG (DCTDecode)
+    if filter.as_deref() == Some("DCTDecode") {
+        if stream.content.len() > 2 && stream.content[0] == 0xFF && stream.content[1] == 0xD8 {
+            return Some(ExtractedImage {
+                x: x0,
+                y_top,
+                width_pt: draw_w,
+                height_pt: draw_h,
+                ext: "jpg",
+                bytes: stream.content.clone(),
+            });
+        }
+    }
+
+    // 2. Decompress raw pixel data (FlateDecode or uncompressed) and encode to PNG
+    let mut s_clone = stream.clone();
+    if filter.as_deref() == Some("FlateDecode") {
+        if s_clone.decompress().is_err() {
+            return None;
+        }
+    } else if filter.is_some() {
+        return None;
+    }
+
+    let bpc = stream
+        .dict
+        .get(b"BitsPerComponent")
+        .and_then(|o| o.as_i64())
+        .unwrap_or(8);
+    if bpc != 8 {
+        return None;
+    }
+
+    let cs = get_color_space_name(doc, &stream.dict);
+    let raw = &s_clone.content;
+    let pixel_count = (px_w as usize) * (px_h as usize);
+
+    // Optional SMask alpha channel
+    let smask_alpha: Option<Vec<u8>> = stream
+        .dict
+        .get(b"SMask")
+        .and_then(|o| doc.dereference(o))
+        .ok()
+        .and_then(|(_, o)| o.as_stream().ok())
+        .and_then(|sm| {
+            let mut sm_c = sm.clone();
+            let _ = sm_c.decompress();
+            if sm_c.content.len() >= pixel_count {
+                Some(sm_c.content[..pixel_count].to_vec())
+            } else {
+                None
+            }
+        });
+
+    let mut png_buf = Vec::new();
+    let encoder = PngEncoder::new(Cursor::new(&mut png_buf));
+
+    match cs.as_deref() {
+        Some("DeviceRGB") if raw.len() >= pixel_count * 3 => {
+            if let Some(alpha) = smask_alpha {
+                let mut rgba = Vec::with_capacity(pixel_count * 4);
+                for i in 0..pixel_count {
+                    rgba.push(raw[i * 3]);
+                    rgba.push(raw[i * 3 + 1]);
+                    rgba.push(raw[i * 3 + 2]);
+                    rgba.push(alpha[i]);
+                }
+                encoder
+                    .write_image(&rgba, px_w, px_h, ColorType::Rgba8.into())
+                    .ok()?;
+            } else {
+                encoder
+                    .write_image(&raw[..pixel_count * 3], px_w, px_h, ColorType::Rgb8.into())
+                    .ok()?;
+            }
+        }
+        Some("DeviceGray") if raw.len() >= pixel_count => {
+            encoder
+                .write_image(&raw[..pixel_count], px_w, px_h, ColorType::L8.into())
+                .ok()?;
+        }
+        Some("DeviceCMYK") if raw.len() >= pixel_count * 4 => {
+            let mut rgb = Vec::with_capacity(pixel_count * 3);
+            for i in 0..pixel_count {
+                let c = raw[i * 4] as f32 / 255.0;
+                let m = raw[i * 4 + 1] as f32 / 255.0;
+                let y = raw[i * 4 + 2] as f32 / 255.0;
+                let k = raw[i * 4 + 3] as f32 / 255.0;
+                rgb.push(((1.0 - c) * (1.0 - k) * 255.0).round() as u8);
+                rgb.push(((1.0 - m) * (1.0 - k) * 255.0).round() as u8);
+                rgb.push(((1.0 - y) * (1.0 - k) * 255.0).round() as u8);
+            }
+            encoder
+                .write_image(&rgb, px_w, px_h, ColorType::Rgb8.into())
+                .ok()?;
+        }
+        _ => return None,
+    }
+
+    Some(ExtractedImage {
+        x: x0,
+        y_top,
+        width_pt: draw_w,
+        height_pt: draw_h,
+        ext: "png",
+        bytes: png_buf,
+    })
+}
+
+fn get_primary_filter(doc: &Document, dict: &lopdf::Dictionary) -> Option<String> {
+    let obj = dict.get(b"Filter").ok()?;
+    let (_, resolved) = doc.dereference(obj).ok()?;
+    match resolved {
+        Object::Name(n) => Some(String::from_utf8_lossy(n).into_owned()),
+        Object::Array(arr) => arr
+            .first()
+            .and_then(|o| o.as_name().ok())
+            .map(|n| String::from_utf8_lossy(n).into_owned()),
+        _ => None,
+    }
+}
+
+fn get_color_space_name(doc: &Document, dict: &lopdf::Dictionary) -> Option<String> {
+    let obj = dict.get(b"ColorSpace").ok()?;
+    let (_, resolved) = doc.dereference(obj).ok()?;
+    match resolved {
+        Object::Name(n) => Some(String::from_utf8_lossy(n).into_owned()),
+        Object::Array(arr) => {
+            let first = arr.first()?.as_name().ok()?;
+            let name = String::from_utf8_lossy(first);
+            if name == "ICCBased" {
+                if let Some(icc_obj) = arr.get(1) {
+                    if let Ok((_, Object::Stream(icc))) = doc.dereference(icc_obj) {
+                        if let Ok(n) = icc.dict.get(b"N").and_then(|o| o.as_i64()) {
+                            return match n {
+                                1 => Some("DeviceGray".to_string()),
+                                3 => Some("DeviceRGB".to_string()),
+                                4 => Some("DeviceCMYK".to_string()),
+                                _ => None,
+                            };
+                        }
+                    }
+                }
+            }
+            Some(name.into_owned())
+        }
+        _ => None,
+    }
+}
+
+fn group_spans_into_lines(mut spans: Vec<StyledSpan>) -> Vec<PageElement> {
+    spans.retain(|s| !s.text.is_empty());
+    if spans.is_empty() {
+        return Vec::new();
+    }
+
+    // Sort top-to-bottom (y desc), then left-to-right (x asc)
+    spans.sort_by(|a, b| {
+        b.y.partial_cmp(&a.y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    let mut lines: Vec<Vec<StyledSpan>> = Vec::new();
+    for span in spans {
+        let tol = (span.font_size_pt * 0.38).max(2.5);
+        if let Some(last_line) = lines.last_mut() {
+            if let Some(first) = last_line.first() {
+                if (first.y - span.y).abs() <= tol {
+                    last_line.push(span);
+                    continue;
+                }
+            }
+        }
+        lines.push(vec![span]);
+    }
+
+    let mut out = Vec::with_capacity(lines.len());
+    for mut line in lines {
+        line.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+        let combined_non_empty = line.iter().any(|s| !s.text.trim().is_empty());
+        if !combined_non_empty {
+            continue;
+        }
+        let y = line[0].y;
+        let x_min = line.first().map(|s| s.x).unwrap_or(0.0);
+        let x_max = line
+            .iter()
+            .map(|s| s.x + s.width_est)
+            .fold(x_min, f32::max);
+        let max_font_pt = line
+            .iter()
+            .map(|s| s.font_size_pt)
+            .fold(10.0_f32, f32::max);
+
+        // Merge adjacent spans with identical styles and insert space if there is a visible horizontal gap
+        let mut merged: Vec<StyledSpan> = Vec::new();
+        for sp in line {
+            if let Some(prev) = merged.last_mut() {
+                let gap = sp.x - (prev.x + prev.width_est);
+                let needs_space = gap > prev.font_size_pt * 0.28
+                    && !prev.text.ends_with(' ')
+                    && !sp.text.starts_with(' ');
+                let same_style = prev.font_family == sp.font_family
+                    && (prev.font_size_pt - sp.font_size_pt).abs() < 0.6
+                    && prev.bold == sp.bold
+                    && prev.italic == sp.italic
+                    && prev.color_hex == sp.color_hex;
+                if same_style {
+                    if needs_space {
+                        prev.text.push(' ');
+                    }
+                    prev.text.push_str(&sp.text);
+                    prev.width_est = (sp.x + sp.width_est - prev.x).max(prev.width_est);
+                    continue;
+                } else if needs_space {
+                    prev.text.push(' ');
+                }
+            }
+            merged.push(sp);
+        }
+
+        out.push(PageElement::Line {
+            y,
+            x_min,
+            x_max,
+            max_font_pt,
+            spans: merged,
+        });
+    }
+    out
+}
+
+fn infer_alignment(x_min: f32, x_max: f32, page_width: f32) -> &'static str {
+    if page_width <= 100.0 {
+        return "left";
+    }
+    let left_margin = x_min.max(0.0);
+    let right_margin = (page_width - x_max).max(0.0);
+    let line_width = (x_max - x_min).max(1.0);
+    if line_width < page_width * 0.72 {
+        if (left_margin - right_margin).abs() < 28.0 && left_margin > 95.0 {
+            return "center";
+        }
+        if left_margin > page_width * 0.45 && right_margin < 110.0 {
+            return "right";
+        }
+    }
+    "left"
+}
+
+fn estimate_text_width(text: &str, font_size_pt: f32) -> f32 {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii() {
+                font_size_pt * 0.52
+            } else {
+                font_size_pt * 1.0
+            }
+        })
+        .sum()
+}
+
+fn compute_median(vals: &mut [f32]) -> Option<f32> {
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Some(vals[vals.len() / 2])
+}
+
+fn rgb_to_optional_hex((r, g, b): (u8, u8, u8)) -> Option<String> {
+    if r == 0 && g == 0 && b == 0 {
+        None
+    } else {
+        Some(format!("{r:02X}{g:02X}{b:02X}"))
+    }
+}
+
+fn obj_f32(obj: &Object) -> Option<f32> {
+    match obj {
+        Object::Real(v) => Some(*v),
+        Object::Integer(v) => Some(*v as f32),
+        _ => None,
+    }
 }
 
 fn sanitize_xml_1_0(text: &str) -> String {
     text.chars()
         .filter(|&c| {
-            matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+            matches!(
+                c,
+                '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
+            )
         })
         .collect()
 }
 
-fn render_paragraph(text: &str, style: Option<&str>, font_name: &str, size_half_pts: u32) -> String {
+fn render_styled_paragraph(
+    spans: &[StyledSpan],
+    style: Option<&str>,
+    align: &str,
+    space_before_twips: u32,
+) -> String {
+    let mut p_pr = String::new();
+    if let Some(s) = style {
+        p_pr.push_str(&format!(r#"<w:pStyle w:val="{}"/>"#, escape(s)));
+    }
+    if align == "center" || align == "right" {
+        p_pr.push_str(&format!(r#"<w:jc w:val="{align}"/>"#));
+    }
+    if space_before_twips > 20 {
+        p_pr.push_str(&format!(
+            r#"<w:spacing w:before="{space_before_twips}" w:after="60"/>"#
+        ));
+    } else {
+        p_pr.push_str(r#"<w:spacing w:after="60"/>"#);
+    }
+
+    let mut runs = String::new();
+    for sp in spans {
+        let clean = sanitize_xml_1_0(&sp.text);
+        if clean.is_empty() {
+            continue;
+        }
+        let escaped_text = escape(&clean);
+        let escaped_font = escape(&sp.font_family);
+        let half_pts = (sp.font_size_pt * 2.0).round().clamp(12.0, 144.0) as u32;
+
+        let mut r_pr = format!(
+            r#"<w:rFonts w:ascii="{escaped_font}" w:hAnsi="{escaped_font}" w:eastAsia="{escaped_font}"/><w:sz w:val="{half_pts}"/><w:szCs w:val="{half_pts}"/>"#
+        );
+        if sp.bold {
+            r_pr.push_str("<w:b/><w:bCs/>");
+        }
+        if sp.italic {
+            r_pr.push_str("<w:i/><w:iCs/>");
+        }
+        if let Some(hex) = &sp.color_hex {
+            r_pr.push_str(&format!(r#"<w:color w:val="{hex}"/>"#));
+        }
+
+        runs.push_str(&format!(
+            r#"<w:r><w:rPr>{r_pr}</w:rPr><w:t xml:space="preserve">{escaped_text}</w:t></w:r>"#
+        ));
+    }
+
+    format!(r#"<w:p><w:pPr>{p_pr}</w:pPr>{runs}</w:p>"#)
+}
+
+fn render_simple_paragraph(
+    text: &str,
+    style: Option<&str>,
+    font_name: &str,
+    size_half_pts: u32,
+) -> String {
     let clean_text = sanitize_xml_1_0(text);
     let escaped_text = escape(&clean_text);
     let escaped_font = escape(font_name);
@@ -192,31 +1602,28 @@ fn styles_xml(font_name: &str, size_half_pts: u32) -> String {
       <w:szCs w:val="32"/>
     </w:rPr>
   </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2">
+    <w:name w:val="heading 2"/>
+    <w:basedOn w:val="Normal"/>
+    <w:rPr>
+      <w:b/>
+      <w:sz w:val="26"/>
+      <w:szCs w:val="26"/>
+    </w:rPr>
+  </w:style>
 </w:styles>"#
     )
 }
-
-const CONTENT_TYPES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-</Types>"#;
 
 const ROOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#;
 
-const DOC_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>"#;
-
 #[cfg(test)]
 mod tests {
     use std::io::Read;
+    use lopdf::{dictionary, Document, Object, Stream};
     use zip::ZipArchive;
 
     use super::*;
@@ -246,7 +1653,6 @@ mod tests {
         assert!(res.paragraph_count >= 4);
         assert!(res.file_size_bytes > 0);
 
-        // 验证生成的 .docx 为标准 ZIP 且包含所有 OOXML 必要部件
         let file = File::open(&docx_path).unwrap();
         let mut archive = ZipArchive::new(file).unwrap();
         for required in [
@@ -273,7 +1679,6 @@ mod tests {
         assert!(doc_xml.contains("Page 2 content"));
         assert!(doc_xml.contains(r#"w:br w:type="page""#));
 
-        // 若本机存在 LibreOffice，顺带端到端验证 word_to_pdf 能将生成的 .docx 重新导出为合法 PDF
         let has_lo = detect_available_engines()
             .iter()
             .any(|e| e.engine == ConvertEngine::LibreOffice && e.available);
@@ -285,5 +1690,91 @@ mod tests {
             let loaded = lopdf::Document::load(&pdf_res.output_path).unwrap();
             assert!(loaded.get_pages().len() >= 2);
         }
+    }
+
+    #[test]
+    fn test_pdf_to_docx_preserves_images_styles_and_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("styled_with_img.pdf");
+        let docx_path = dir.path().join("styled_with_img.docx");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_bold = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica-Bold",
+        });
+        let font_reg = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        // 4x4 RGB uncompressed image
+        let mut rgb = Vec::with_capacity(4 * 4 * 3);
+        for _ in 0..16 {
+            rgb.extend_from_slice(&[37, 99, 235]);
+        }
+        let img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 4,
+                "Height" => 4,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            rgb,
+        ));
+
+        let content = b"BT /F1 20 Tf 0.145 0.388 0.921 rg 1 0 0 1 180 760 Tm (Styled Title) Tj ET\n\
+                        q 160 0 0 100 72 600 cm /Im1 Do Q\n\
+                        BT /F2 11 Tf 0 0 0 rg 1 0 0 1 72 560 Tm (Body paragraph below image) Tj ET"
+            .to_vec();
+        let cid = doc.add_object(Stream::new(dictionary! {}, content));
+        let pid = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font_bold, "F2" => font_reg },
+                "XObject" => dictionary! { "Im1" => img_id },
+            },
+            "Contents" => cid,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![pid.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        doc.save(&pdf_path).unwrap();
+
+        let res = pdf_to_docx(&pdf_path, &docx_path, &PdfToDocxOptions::default()).unwrap();
+        assert_eq!(res.images_extracted, 1);
+
+        let file = File::open(&docx_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("word/media/image1.png").is_ok());
+
+        let mut doc_xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut doc_xml)
+            .unwrap();
+        assert!(doc_xml.contains("<w:b/>"), "missing bold style");
+        assert!(doc_xml.contains("w:val=\"40\""), "missing 20pt (40 half-pt) size");
+        assert!(doc_xml.contains("w:color w:val=\"2563EB\""), "missing RGB color");
+        assert!(doc_xml.contains("<w:drawing>"), "missing embedded image drawing");
+        // Verify reading order: Styled Title -> image drawing -> Body paragraph
+        let pos_title = doc_xml.find("Styled Title").unwrap();
+        let pos_img = doc_xml.find("<w:drawing>").unwrap();
+        let pos_body = doc_xml.find("Body paragraph below image").unwrap();
+        assert!(pos_title < pos_img && pos_img < pos_body, "elements out of reading order");
     }
 }

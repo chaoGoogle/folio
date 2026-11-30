@@ -1,8 +1,9 @@
 //! High-fidelity layout conversion adapter for PDF -> Word (.docx):
 //! Priority order:
-//! 1. Local `pdf2docx` sidecar CLI (best layout/table/image preservation)
-//! 2. Local LibreOffice Writer PDF Import (`--infilter="writer_pdf_import" --convert-to docx`)
-//! 3. Pure-Rust text-level fallback (`crate::pdf_to_docx`)
+//! 1. Local `pdf2docx` sidecar CLI (MIT Python/PyMuPDF layout/table/image engine, if installed)
+//! 2. Windows Microsoft Word COM native PDF reflow (`Word.Application` -> `wdFormatXMLDocument = 16`)
+//! 3. Local LibreOffice Writer PDF Import (`--infilter="writer_pdf_import" --convert-to docx`)
+//! 4. Pure-Rust Layout + Image + Style Engine (`crate::pdf_to_docx`, 100% offline zero-dep)
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,8 +17,20 @@ use crate::pdf_to_docx::{pdf_to_docx, PdfToDocxOptions};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PdfToDocxEngine {
     Pdf2DocxSidecar,
+    WordCom,
     LibreOfficeWriterImport,
     RustTextFallback,
+}
+
+impl PdfToDocxEngine {
+    pub fn display_label(&self) -> &'static str {
+        match self {
+            PdfToDocxEngine::Pdf2DocxSidecar => "pdf2docx 高保真引擎",
+            PdfToDocxEngine::WordCom => "Microsoft Word 原生 PDF 重排引擎",
+            PdfToDocxEngine::LibreOfficeWriterImport => "LibreOffice Writer 排版引擎",
+            PdfToDocxEngine::RustTextFallback => "Folio 内置排版引擎（纯 Rust 图文样式保留）",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,6 +38,10 @@ pub struct HighFidelityDocxResult {
     pub output_path: PathBuf,
     pub engine_used: PdfToDocxEngine,
     pub file_size_bytes: u64,
+    #[serde(default)]
+    pub page_count: usize,
+    #[serde(default)]
+    pub images_extracted: usize,
 }
 
 fn find_soffice() -> Option<PathBuf> {
@@ -61,19 +78,95 @@ fn find_pdf2docx_cli() -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+fn try_word_com_pdf_to_docx(input: &Path, output: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let has_word = crate::engine::detect_available_engines()
+        .iter()
+        .any(|e| e.engine == crate::engine::ConvertEngine::WordCom && e.available);
+    if !has_word {
+        return false;
+    }
+
+    let in_abs = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
+    let in_str = in_abs.to_string_lossy().replace('\'', "''");
+    let out_str = output.to_string_lossy().replace('\'', "''");
+
+    // Word COM native PDF reflow: Open(FileName, ConfirmConversions=false, ReadOnly=true) -> SaveAs2(..., wdFormatXMLDocument=16)
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $word = New-Object -ComObject Word.Application; \
+         $word.Visible = $false; \
+         $word.DisplayAlerts = 0; \
+         try {{ \
+           $doc = $word.Documents.Open('{in_str}', $false, $true); \
+           $doc.SaveAs2('{out_str}', 16); \
+           $doc.Close($false); \
+         }} finally {{ \
+           $word.Quit(); \
+         }}"
+    );
+
+    let status = Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status();
+
+    status.map(|s| s.success()).unwrap_or(false)
+        && output.exists()
+        && fs::metadata(output).map(|m| m.len() > 500).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn try_word_com_pdf_to_docx(_input: &Path, _output: &Path) -> bool {
+    false
+}
+
+fn count_docx_media_images(docx_path: &Path) -> usize {
+    let Ok(f) = fs::File::open(docx_path) else {
+        return 0;
+    };
+    let Ok(mut z) = zip::ZipArchive::new(f) else {
+        return 0;
+    };
+    let mut count = 0;
+    for i in 0..z.len() {
+        if let Ok(entry) = z.by_index(i) {
+            if entry.name().map(|n| n.starts_with("word/media/")).unwrap_or(false) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn count_pdf_pages(pdf_path: &Path) -> usize {
+    lopdf::Document::load(pdf_path)
+        .map(|d| d.get_pages().len())
+        .unwrap_or(1)
+}
+
 /// Convert PDF to Word (.docx) using the highest-fidelity local engine available.
 pub fn pdf_to_docx_high_fidelity(
     input: &Path,
     output: &Path,
 ) -> Result<HighFidelityDocxResult, ConvertError> {
     if !input.exists() {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("file not found: {}", input.display())).into());
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file not found: {}", input.display()),
+        )
+        .into());
     }
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
+
+    let page_count = count_pdf_pages(input);
 
     // 1. Try pdf2docx sidecar first
     if let Some(cli) = find_pdf2docx_cli() {
@@ -88,12 +181,25 @@ pub fn pdf_to_docx_high_fidelity(
                     output_path: output.to_path_buf(),
                     engine_used: PdfToDocxEngine::Pdf2DocxSidecar,
                     file_size_bytes: fs::metadata(output)?.len(),
+                    page_count,
+                    images_extracted: count_docx_media_images(output),
                 });
             }
         }
     }
 
-    // 2. Try LibreOffice Writer PDF Import
+    // 2. Try Microsoft Word COM native PDF reflow on Windows
+    if try_word_com_pdf_to_docx(input, output) {
+        return Ok(HighFidelityDocxResult {
+            output_path: output.to_path_buf(),
+            engine_used: PdfToDocxEngine::WordCom,
+            file_size_bytes: fs::metadata(output)?.len(),
+            page_count,
+            images_extracted: count_docx_media_images(output),
+        });
+    }
+
+    // 3. Try LibreOffice Writer PDF Import
     if let Some(soffice) = find_soffice() {
         let tmp_profile = std::env::temp_dir().join(format!("lo_hf_{}", std::process::id()));
         let tmp_out_dir = std::env::temp_dir().join(format!("lo_hf_out_{}", std::process::id()));
@@ -123,18 +229,22 @@ pub fn pdf_to_docx_high_fidelity(
                 output_path: output.to_path_buf(),
                 engine_used: PdfToDocxEngine::LibreOfficeWriterImport,
                 file_size_bytes: fs::metadata(output)?.len(),
+                page_count,
+                images_extracted: count_docx_media_images(output),
             });
         }
         let _ = fs::remove_dir_all(&tmp_out_dir);
         let _ = fs::remove_dir_all(&tmp_profile);
     }
 
-    // 3. Fallback to pure-Rust text-level reconstruction
+    // 4. Built-in Pure-Rust Layout + Image + Style Engine (100% offline)
     let res = pdf_to_docx(input, output, &PdfToDocxOptions::default())?;
     Ok(HighFidelityDocxResult {
         output_path: res.output_path,
         engine_used: PdfToDocxEngine::RustTextFallback,
         file_size_bytes: res.file_size_bytes,
+        page_count: res.page_count,
+        images_extracted: res.images_extracted,
     })
 }
 
@@ -166,20 +276,25 @@ mod tests {
             "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
             "Contents" => cid,
         });
-        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![pid.into()],
-            "Count" => 1,
-        }));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![pid.into()],
+                "Count" => 1,
+            }),
+        );
         let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
         doc.trailer.set("Root", catalog_id);
         doc.save(&pdf).unwrap();
 
         let res = pdf_to_docx_high_fidelity(&pdf, &out).unwrap();
         assert!(out.exists() && res.file_size_bytes > 500);
-        // Verify valid ZIP/DOCX output
         let archive = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
         assert!(archive.len() > 2);
-        println!("[HF PDF->DOCX] engine_used={:?}, size={}B", res.engine_used, res.file_size_bytes);
+        println!(
+            "[HF PDF->DOCX] engine_used={:?}, size={}B",
+            res.engine_used, res.file_size_bytes
+        );
     }
 }

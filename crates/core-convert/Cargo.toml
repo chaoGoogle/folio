@@ -7,6 +7,7 @@ license.workspace = true
 description = "Core document format conversion module for Folio (Word/PDF/Markdown/DOCX/OFD)."
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 lopdf = "0.47"
 quick-xml = "0.37"
 regex = "1.13"
