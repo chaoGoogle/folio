@@ -266,7 +266,7 @@ pub fn get_system_usage() -> SystemUsage {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$os = Get-CimInstance Win32_OperatingSystem; $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; "$cpu|$($os.TotalVisibleMemorySize)|$($os.FreePhysicalMemory)"",
+                r#"$os = Get-CimInstance Win32_OperatingSystem; $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; "$cpu|$($os.TotalVisibleMemorySize)|$($os.FreePhysicalMemory)""#,
             ])
             .output();
         if let Ok(o) = out {
@@ -923,6 +923,8 @@ where
 
     let mut cmd = Command::new(&py);
     cmd.current_dir(ppstructure_dir())
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
         .arg("-u")
         .arg(&worker)
         .arg("convert")

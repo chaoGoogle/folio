@@ -59,3 +59,7 @@ Folio 轻笺是一款面向 Windows 64-bit 用户的**纯本地离线 Word（`.d
 1. `build-matrix`：46+ 项 Rust 核心单测 + Bun 前端构建 + Tauri 2.0 签名打包（输出 NSIS 安装包 + `folio-update-win-x64.zip`）。
 2. `build-x2t-plugin`：Windows 真机实测 `x2t.exe` 执行 `PDF → DOCX`、`OFD → PDF`、`2 页 PDF → PNG`。
 3. `build-ppstructure-plugin`：Windows 真机运行 `scripts/test_ppstructure_e2e.py`，使用真实扫描件表格 PDF 验证 `PP-StructureV3` 端到端识别与 `.docx` 生成。
+
+### 推送后 CI 自动巡检与修复规范（开发铁律）
+- **禁止“推完即不管”**：每次 `git push origin main` 后，开发者/AI 代理**必须主动追踪 GitHub Actions 构建流水线**（`gh run watch` / `gh run view`），直至 `build-matrix`、`build-x2t-plugin`、`build-ppstructure-plugin` 与 `publish-release` **全部任务状态为 `success`**，严禁把失败日志或排查工作留给用户。
+- **失败即闭环修复**：只要任一 CI 任务出现编译错误、编码异常、单测或端到端冒烟失败，必须立即拉取失败日志定位根因、在本地修复并补齐验证后重新推送，直到整条 Release 流水线全绿发布。

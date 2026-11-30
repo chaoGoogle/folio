@@ -37,12 +37,14 @@ local-doc-toolkit/
 └── .github/workflows/         # Windows x64 全自动测试、双插件打包与签名发布
 ```
 
-## 本地开发与测试
+## 本地开发与 CI 构建规范
 
 ```bash
-# 运行 Rust 全工作区单元测试
-cargo test --workspace -- --skip test_pdfium_high_fidelity_pdf_to_images_and_long_image
+# 运行 Rust 全工作区单元测试（零跳过）
+cargo test --workspace
 
 # 构建桌面端前端
 cd apps/desktop && bun install && bun ./scripts/build.ts
 ```
+
+> **CI 推送后必检规范**：每次推送 `main` 后，必须主动跟踪 GitHub Actions（`gh run watch` / `gh run view`）直至 `build-matrix`、`build-x2t-plugin`、`build-ppstructure-plugin` 与 `publish-release` 全部变绿成功；若任一任务失败，必须第一时间读取失败日志并修复重推，严禁将未通过的构建交给用户排查。

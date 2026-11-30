@@ -15,9 +15,21 @@ import sys
 import tempfile
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 
 def emit_progress(pct: int, msg: str) -> None:
-    print(f"FOLIO_PROGRESS:{max(0, min(100, pct))}:{msg}", flush=True)
+    line = f"FOLIO_PROGRESS:{max(0, min(100, pct))}:{msg}"
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        sys.stdout.buffer.write((line + "\n").encode("utf-8", errors="replace"))
+        sys.stdout.flush()
 
 
 def detect_paddle_cuda() -> bool:

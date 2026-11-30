@@ -68,7 +68,8 @@ def main() -> int:
     e2e_models.mkdir(parents=True, exist_ok=True)
 
     # 1. Self-check
-    r0 = subprocess.run([str(py_exe), str(worker), "--self-check"], cwd=str(stage_dir))
+    utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    r0 = subprocess.run([str(py_exe), str(worker), "--self-check"], cwd=str(stage_dir), env=utf8_env)
     assert r0.returncode == 0, f"self-check failed: {r0.returncode}"
 
     # 2. Generate realistic scanned test PDF with text + table
@@ -91,6 +92,7 @@ def main() -> int:
             str(e2e_models),
         ],
         cwd=str(stage_dir),
+        env=utf8_env,
     )
     assert r1.returncode == 0, f"Real PP-StructureV3 convert failed: {r1.returncode}"
     assert smoke_docx.is_file() and smoke_docx.stat().st_size > 500, "Output DOCX missing or too small"
