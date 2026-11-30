@@ -1,10 +1,57 @@
 #!/usr/bin/env python3
 """Windows x64 CI Real End-to-End Smoke Test for PaddleOCR PP-StructureV3 Portable Runtime."""
 import os
+import re
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+
+
+def create_scanned_test_pdf(out_pdf: Path) -> None:
+    """Create a realistic scanned-style PDF page with crisp high-contrast text via Pillow."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (1240, 1754), "white")
+    draw = ImageDraw.Draw(img)
+    font_big = None
+    font_body = None
+    for cand in [
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\calibri.ttf",
+    ]:
+        if os.path.isfile(cand):
+            font_big = ImageFont.truetype(cand, 46)
+            font_body = ImageFont.truetype(cand, 32)
+            break
+    if font_big is None:
+        font_big = ImageFont.load_default()
+        font_body = font_big
+
+    draw.text((100, 140), "Folio PaddleOCR Report", fill="black", font=font_big)
+    draw.text(
+        (100, 240),
+        "This scanned PDF verifies real Windows x64 PP-StructureV3 conversion.",
+        fill="black",
+        font=font_body,
+    )
+    draw.text(
+        (100, 310),
+        "Layout detection and text recognition must output editable Word text.",
+        fill="black",
+        font=font_body,
+    )
+    # Draw a simple 2x2 table
+    draw.rectangle([100, 420, 900, 560], outline="black", width=3)
+    draw.line([100, 490, 900, 490], fill="black", width=3)
+    draw.line([500, 420, 500, 560], fill="black", width=3)
+    draw.text((130, 438), "Engine", fill="black", font=font_body)
+    draw.text((530, 438), "Status", fill="black", font=font_body)
+    draw.text((130, 508), "PaddleOCR", fill="black", font=font_body)
+    draw.text((530, 508), "PASS", fill="black", font=font_body)
+
+    img.save(str(out_pdf), "PDF", resolution=150.0)
 
 
 def main() -> int:
@@ -24,31 +71,11 @@ def main() -> int:
     r0 = subprocess.run([str(py_exe), str(worker), "--self-check"], cwd=str(stage_dir))
     assert r0.returncode == 0, f"self-check failed: {r0.returncode}"
 
-    # 2. Generate real test PDF
+    # 2. Generate realistic scanned test PDF with text + table
     smoke_pdf = e2e_dir / "smoke_pp.pdf"
     smoke_docx = e2e_dir / "smoke_pp.docx"
-    pdf_bytes = b"""%PDF-1.4
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj
-4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
-5 0 obj << /Length 74 >> stream
-BT /F1 24 Tf 72 720 Td (Folio PaddleOCR Windows E2E Test) Tj ET
-endstream endobj
-xref
-0 6
-0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000241 00000 n 
-0000000309 00000 n 
-trailer << /Size 6 /Root 1 0 R >>
-startxref
-433
-%%EOF
-"""
-    smoke_pdf.write_bytes(pdf_bytes)
+    create_scanned_test_pdf(smoke_pdf)
+    assert smoke_pdf.is_file() and smoke_pdf.stat().st_size > 1000
 
     # 3. Run REAL PP-StructureV3 PDF -> DOCX conversion
     r1 = subprocess.run(
@@ -70,9 +97,16 @@ startxref
 
     with zipfile.ZipFile(smoke_docx) as z:
         xml = z.read("word/document.xml").decode("utf-8", errors="replace")
-        assert "Folio" in xml or "PaddleOCR" in xml, f"Recognized text missing in DOCX: {xml[:400]}"
+        texts = "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", xml))
+        print(f"Extracted DOCX text ({len(texts)} chars): {texts[:300]}", flush=True)
+        assert any(k in texts for k in ("Folio", "PaddleOCR", "Report", "Engine")), (
+            f"Recognized text missing in DOCX: {texts[:300]}"
+        )
 
-    print(f"Windows x64 REAL PP-StructureV3 PDF->DOCX E2E: PASS ({smoke_docx.stat().st_size} bytes)", flush=True)
+    print(
+        f"Windows x64 REAL PP-StructureV3 PDF->DOCX E2E: PASS ({smoke_docx.stat().st_size} bytes)",
+        flush=True,
+    )
     return 0
 
 
