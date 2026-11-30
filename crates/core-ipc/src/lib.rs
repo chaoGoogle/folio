@@ -229,14 +229,19 @@ pub fn ipc_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxR
         &PathBuf::from(&req.input),
         &PathBuf::from(&req.output),
     ) {
-        Ok(hf) => IpcResponse::success(core_convert::PdfToDocxResult {
-            output_path: hf.output_path,
-            page_count: hf.page_count,
-            paragraph_count: 0,
-            images_extracted: hf.images_extracted,
-            file_size_bytes: hf.file_size_bytes,
-            engine_used: hf.engine_used.display_label().to_string(),
-        }),
+        Ok(hf) => {
+            let quality = core_convert::inspect_docx_quality(&PathBuf::from(&req.input), &hf.output_path);
+            let para_count = quality.paragraph_count;
+            IpcResponse::success(core_convert::PdfToDocxResult {
+                output_path: hf.output_path,
+                page_count: hf.page_count,
+                paragraph_count: para_count,
+                images_extracted: hf.images_extracted,
+                file_size_bytes: hf.file_size_bytes,
+                engine_used: hf.engine_used.display_label().to_string(),
+                quality: Some(quality),
+            })
+        }
         Err(e) => IpcResponse::fail(e),
     }
 }

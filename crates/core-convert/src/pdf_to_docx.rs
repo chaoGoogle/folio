@@ -48,6 +48,8 @@ pub struct PdfToDocxResult {
     pub file_size_bytes: u64,
     #[serde(default)]
     pub engine_used: String,
+    #[serde(default)]
+    pub quality: Option<crate::quality::DocxQualityReport>,
 }
 
 #[derive(Debug, Clone)]
@@ -651,6 +653,7 @@ pub fn pdf_to_docx(
         images_extracted: media_files.len(),
         file_size_bytes: meta.len(),
         engine_used: "Folio 内置排版引擎（纯 Rust 保留图文样式）".to_string(),
+        quality: None,
     })
 }
 

@@ -368,3 +368,22 @@ export async function callIpc<T>(
   }
   return invoke<IpcResponse<T>>(cmd, { req });
 }
+
+export interface PluginProgressEvent {
+  id: string;
+  phase: "connecting" | "downloading" | "extracting" | "done";
+  percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+}
+
+export async function subscribePluginProgress(
+  onProgress: (ev: PluginProgressEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  const unlisten = await listen<PluginProgressEvent>("folio://plugin-progress", (e) => {
+    if (e.payload) onProgress(e.payload);
+  });
+  return unlisten;
+}

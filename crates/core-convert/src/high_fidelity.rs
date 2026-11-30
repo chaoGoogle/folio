@@ -710,6 +710,251 @@ pub fn x2t_pdf_to_images(
     Ok(page_files)
 }
 
+
+/// Pure-Rust OOXML (.docx) -> GitHub-Flavored Markdown converter (preserves headings,
+/// GFM tables, bullet lists, bold/italic emphasis, and page breaks).
+pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let file = fs::File::open(docx_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| ConvertError::PdfError(format!("读取中间态 DOCX 失败: {e}")))?;
+    let mut doc_xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .map_err(|e| ConvertError::PdfError(format!("缺少 word/document.xml: {e}")))?
+        .read_to_string(&mut doc_xml)?;
+
+    let mut reader = Reader::from_str(&doc_xml);
+    let mut buf = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
+
+    let mut in_tbl = false;
+    let mut tbl_rows: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut in_tc = false;
+    let mut cur_cell_parts: Vec<String> = Vec::new();
+
+    let mut in_p = false;
+    let mut p_heading: usize = 0;
+    let mut p_is_list = false;
+    let mut p_text = String::new();
+
+    let mut in_r = false;
+    let mut r_bold = false;
+    let mut r_italic = false;
+    let mut r_text = String::new();
+    let mut in_t = false;
+
+    let flush_run = |r_text: &mut String, r_bold: bool, r_italic: bool, p_text: &mut String| {
+        if r_text.is_empty() {
+            return;
+        }
+        let content = std::mem::take(r_text);
+        if content.trim().is_empty() {
+            p_text.push_str(&content);
+        } else if r_bold && r_italic {
+            p_text.push_str(&format!("***{}***", content.trim()));
+        } else if r_bold {
+            p_text.push_str(&format!("**{}**", content.trim()));
+        } else if r_italic {
+            p_text.push_str(&format!("*{}*", content.trim()));
+        } else {
+            p_text.push_str(&content);
+        }
+    };
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = e.name();
+                let n = name.as_ref();
+                if n == b"w:tbl" || n.ends_with(b":tbl") {
+                    in_tbl = true;
+                    tbl_rows.clear();
+                } else if in_tbl && (n == b"w:tr" || n.ends_with(b":tr")) {
+                    cur_row.clear();
+                } else if in_tbl && (n == b"w:tc" || n.ends_with(b":tc")) {
+                    in_tc = true;
+                    cur_cell_parts.clear();
+                } else if n == b"w:p" || n.ends_with(b":p") {
+                    in_p = true;
+                    p_heading = 0;
+                    p_is_list = false;
+                    p_text.clear();
+                } else if in_p && n.ends_with(b"numPr") {
+                    p_is_list = true;
+                } else if in_p && (n == b"w:r" || n.ends_with(b":r")) {
+                    in_r = true;
+                    r_bold = false;
+                    r_italic = false;
+                    r_text.clear();
+                } else if in_r && (n == b"w:t" || n.ends_with(b":t")) {
+                    in_t = true;
+                } else if in_r && (n == b"w:b" || n.ends_with(b":b")) {
+                    r_bold = true;
+                } else if in_r && (n == b"w:i" || n.ends_with(b":i")) {
+                    r_italic = true;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let name = e.name();
+                let n = name.as_ref();
+                if in_p && n.ends_with(b"pStyle") {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref().ends_with(b"val") {
+                            if let Ok(v) = std::str::from_utf8(attr.value.as_ref()) {
+                                let low = v.to_ascii_lowercase();
+                                if let Some(rest) = low.strip_prefix("heading") {
+                                    if let Ok(lvl) = rest.trim().parse::<usize>() {
+                                        p_heading = lvl.clamp(1, 6);
+                                    }
+                                } else if low.starts_with("title") {
+                                    p_heading = 1;
+                                }
+                            }
+                        }
+                    }
+                } else if in_r && (n == b"w:b" || n.ends_with(b":b")) {
+                    let is_off = e.attributes().flatten().any(|a| {
+                        a.key.as_ref().ends_with(b"val")
+                            && matches!(a.value.as_ref(), b"0" | b"false")
+                    });
+                    if !is_off {
+                        r_bold = true;
+                    }
+                } else if in_r && (n == b"w:i" || n.ends_with(b":i")) {
+                    let is_off = e.attributes().flatten().any(|a| {
+                        a.key.as_ref().ends_with(b"val")
+                            && matches!(a.value.as_ref(), b"0" | b"false")
+                    });
+                    if !is_off {
+                        r_italic = true;
+                    }
+                } else if in_r && (n == b"w:br" || n.ends_with(b":br")) {
+                    let is_page = e
+                        .attributes()
+                        .flatten()
+                        .any(|a| a.key.as_ref().ends_with(b"type") && a.value.as_ref() == b"page");
+                    if is_page && !in_tbl {
+                        flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
+                        p_text.push_str("\n\n---\n\n");
+                    } else {
+                        r_text.push(' ');
+                    }
+                } else if in_r && (n == b"w:tab" || n.ends_with(b":tab")) {
+                    r_text.push(' ');
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if in_t {
+                    if let Ok(text) = t.unescape() {
+                        r_text.push_str(&text);
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name();
+                let n = name.as_ref();
+                if n == b"w:t" || n.ends_with(b":t") {
+                    in_t = false;
+                } else if in_r && (n == b"w:r" || n.ends_with(b":r")) {
+                    flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
+                    in_r = false;
+                } else if in_p && (n == b"w:p" || n.ends_with(b":p")) {
+                    let trimmed = p_text.trim().to_string();
+                    if !trimmed.is_empty() {
+                        if in_tc {
+                            cur_cell_parts.push(trimmed.replace('|', "\\|").replace('\n', " "));
+                        } else if p_heading > 0 {
+                            let clean = trimmed.replace("**", "");
+                            blocks.push(format!("{} {}", "#".repeat(p_heading), clean));
+                        } else if p_is_list {
+                            blocks.push(format!("- {trimmed}"));
+                        } else {
+                            blocks.push(trimmed);
+                        }
+                    }
+                    in_p = false;
+                } else if in_tc && (n == b"w:tc" || n.ends_with(b":tc")) {
+                    cur_row.push(cur_cell_parts.join(" "));
+                    in_tc = false;
+                } else if in_tbl && (n == b"w:tr" || n.ends_with(b":tr")) {
+                    if !cur_row.is_empty() {
+                        tbl_rows.push(std::mem::take(&mut cur_row));
+                    }
+                } else if in_tbl && (n == b"w:tbl" || n.ends_with(b":tbl")) {
+                    if !tbl_rows.is_empty() {
+                        let cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(1);
+                        let mut md_tbl = Vec::new();
+                        for (idx, row) in tbl_rows.iter().enumerate() {
+                            let mut padded = row.clone();
+                            padded.resize(cols, String::new());
+                            md_tbl.push(format!("| {} |", padded.join(" | ")));
+                            if idx == 0 {
+                                let sep = vec!["---"; cols].join(" | ");
+                                md_tbl.push(format!("| {sep} |"));
+                            }
+                        }
+                        blocks.push(md_tbl.join("\n"));
+                    }
+                    tbl_rows.clear();
+                    in_tbl = false;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    Ok(blocks.join("\n\n"))
+}
+
+/// Convert PDF -> structured Markdown via ONLYOFFICE `x2t` (PDF -> DOCX -> pure-Rust GFM Markdown).
+pub fn x2t_pdf_to_markdown(
+    x2t_bin: &Path,
+    input: &Path,
+    output: &Path,
+) -> Result<crate::pdf_to_md::PdfToMarkdownResult, ConvertError> {
+    if !input.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file not found: {}", input.display()),
+        )
+        .into());
+    }
+    let total_pages = count_pdf_pages(input);
+    let tmp = tempfile::tempdir()?;
+    let tmp_docx = tmp.path().join("x2t_mid.docx");
+    run_x2t_pair(x2t_bin, input, &tmp_docx)?;
+    if !is_valid_docx_archive(&tmp_docx) {
+        return Err(ConvertError::PdfError(
+            "ONLYOFFICE x2t 中间态 DOCX 校验失败".to_string(),
+        ));
+    }
+    let markdown = docx_to_markdown(&tmp_docx)?;
+    if markdown.trim().is_empty() {
+        return Err(ConvertError::PdfError(
+            "ONLYOFFICE x2t 未提取到有效文本内容".to_string(),
+        ));
+    }
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    fs::write(output, &markdown)?;
+    let char_count = markdown.chars().count();
+    Ok(crate::pdf_to_md::PdfToMarkdownResult {
+        markdown,
+        total_pages,
+        extracted_pages: total_pages,
+        char_count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +1061,33 @@ mod tests {
         assert_eq!(r_ofd.page_count, 1);
         assert!(r_ofd.file_size_bytes > 500);
         println!("[X2T E2E] PDF->DOCX, PDF->PNG(2p), PDF->LongPNG, OFD->PDF: ALL PASS");
+    }
+
+    #[test]
+    fn test_docx_to_markdown_extracts_headings_tables_and_lists() {
+        let dir = tempdir().unwrap();
+        let docx = dir.path().join("sample.docx");
+        {
+            let f = fs::File::create(&docx).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("[Content_Types].xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, b"<Types/>").unwrap();
+            z.start_file("word/document.xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+              <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Folio Report</w:t></w:r></w:p>
+              <w:p><w:r><w:b/><w:t>Summary</w:t></w:r><w:r><w:t>: works great.</w:t></w:r></w:p>
+              <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>
+              <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Col A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Col B</w:t></w:r></w:p></w:tc></w:tr>
+              <w:tr><w:tc><w:p><w:r><w:t>100</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>PASS</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            </w:body></w:document>"#).unwrap();
+            z.finish().unwrap();
+        }
+        let md = docx_to_markdown(&docx).unwrap();
+        assert!(md.contains("# Folio Report"));
+        assert!(md.contains("**Summary**"));
+        assert!(md.contains("- First item"));
+        assert!(md.contains("| Col A | Col B |"));
+        assert!(md.contains("| 100 | PASS |"));
     }
 }

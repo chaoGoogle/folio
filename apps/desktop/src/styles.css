@@ -1727,3 +1727,62 @@ input[type="number"] {
   from { opacity: 1; transform: translateY(0) scale(1); }
   to { opacity: 0; transform: translateY(-10px) scale(0.97); }
 }
+
+/* Embedded progress bar inside plugin download button */
+.btn-prog {
+  position: relative;
+  overflow: hidden;
+  min-width: 112px;
+  isolation: isolate;
+}
+.btn-prog .btn-prog-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.28);
+  transition: width 0.16s ease-out;
+  z-index: 0;
+  pointer-events: none;
+}
+.btn-prog .btn-prog-label {
+  position: relative;
+  z-index: 1;
+}
+
+/* Folio Quality Inspection Card inside result box */
+.quality-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.quality-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.quality-score {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.quality-score.good { background: rgba(16, 185, 129, 0.14); color: var(--success); }
+.quality-score.warn { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.quality-score.bad  { background: rgba(239, 68, 68, 0.15); color: var(--danger); }
+.quality-issues {
+  margin: 6px 0 0 0;
+  padding-left: 16px;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+.quality-ok-note {
+  margin-top: 4px;
+  color: var(--success);
+  font-size: 12px;
+}

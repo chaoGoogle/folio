@@ -1,9 +1,9 @@
 use crate::storage;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::copy;
+use std::io::{copy, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MIN_X2T_BIN_BYTES: u64 = 5 * 1024 * 1024;
 const MIN_X2T_ZIP_BYTES: u64 = 10 * 1024 * 1024;
@@ -18,6 +18,15 @@ pub struct PluginStatus {
     pub path: String,
     pub size_bytes: u64,
     pub approx_size_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginProgressEvent {
+    pub id: String,
+    pub phase: String,
+    pub percent: u8,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
 }
 
 pub fn plugins_dir() -> PathBuf {
@@ -93,7 +102,6 @@ pub fn verify_x2t() -> Result<PathBuf, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::io::Read;
         let mut magic = [0u8; 2];
         let valid_pe = File::open(&target)
             .and_then(|mut f| f.read_exact(&mut magic))
@@ -137,16 +145,34 @@ pub fn ensure_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
     if let Ok(p) = verify_x2t() {
         return Ok(p);
     }
-    install_x2t(use_cn_mirror)
+    install_x2t_with_progress(use_cn_mirror, |_| {})
 }
 
-pub fn install_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
+pub fn install_x2t_with_progress<F>(use_cn_mirror: bool, mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(PluginProgressEvent),
+{
     let base_dir = plugins_dir();
     fs::create_dir_all(&base_dir)
         .map_err(|e| format!("创建插件目录失败 ({}): {}", base_dir.display(), e))?;
     if let Ok(p) = verify_x2t() {
+        on_progress(PluginProgressEvent {
+            id: "x2t".to_string(),
+            phase: "done".to_string(),
+            percent: 100,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+        });
         return Ok(p);
     }
+
+    on_progress(PluginProgressEvent {
+        id: "x2t".to_string(),
+        phase: "connecting".to_string(),
+        percent: 2,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+    });
 
     let settings = storage::load_settings();
     let archive_name = x2t_archive_filename();
@@ -206,12 +232,45 @@ pub fn install_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
     let resp = resp_opt
         .ok_or_else(|| format!("下载 ONLYOFFICE x2t 全能引擎失败（请检查网络）: {}", last_err))?;
 
+    let total_bytes: u64 = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(50 * 1024 * 1024);
+
     let part_zip = base_dir.join("folio-x2t.zip.part");
     {
         let mut out =
             File::create(&part_zip).map_err(|e| format!("创建临时插件压缩包失败: {}", e))?;
         let mut reader = resp.into_body().into_reader();
-        copy(&mut reader, &mut out).map_err(|e| format!("写入 x2t 插件压缩包失败: {}", e))?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut downloaded: u64 = 0;
+        let mut last_pct: u8 = 2;
+        let mut last_emit = Instant::now();
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("读取 x2t 插件下载流失败: {}", e))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])
+                .map_err(|e| format!("写入 x2t 插件压缩包失败: {}", e))?;
+            downloaded = downloaded.saturating_add(n as u64);
+            let pct = (((downloaded as f64 / total_bytes.max(1) as f64) * 82.0) as u8).clamp(3, 85);
+            if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(150) {
+                last_pct = pct;
+                last_emit = Instant::now();
+                on_progress(PluginProgressEvent {
+                    id: "x2t".to_string(),
+                    phase: "downloading".to_string(),
+                    percent: pct,
+                    downloaded_bytes: downloaded,
+                    total_bytes,
+                });
+            }
+        }
     }
 
     let zip_size = fs::metadata(&part_zip).map(|m| m.len()).unwrap_or(0);
@@ -222,6 +281,14 @@ pub fn install_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
             zip_size
         ));
     }
+
+    on_progress(PluginProgressEvent {
+        id: "x2t".to_string(),
+        phase: "extracting".to_string(),
+        percent: 87,
+        downloaded_bytes: zip_size,
+        total_bytes: zip_size,
+    });
 
     let staging_dir = base_dir.join("x2t.staging");
     if staging_dir.exists() {
@@ -234,6 +301,7 @@ pub fn install_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
         let f = File::open(&part_zip).map_err(|e| format!("打开 x2t 压缩包失败: {}", e))?;
         let mut archive = zip::ZipArchive::new(f)
             .map_err(|e| format!("解析 x2t 压缩包失败: {}", e))?;
+        let total_entries = archive.len().max(1);
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
@@ -263,6 +331,16 @@ pub fn install_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
                 copy(&mut entry, &mut out_file)
                     .map_err(|e| format!("写入解压文件失败 ({}): {}", trimmed, e))?;
             }
+            if i % 4 == 0 {
+                let epct = 87 + (((i + 1) as f64 / total_entries as f64) * 10.0) as u8;
+                on_progress(PluginProgressEvent {
+                    id: "x2t".to_string(),
+                    phase: "extracting".to_string(),
+                    percent: epct.clamp(87, 97),
+                    downloaded_bytes: zip_size,
+                    total_bytes: zip_size,
+                });
+            }
         }
     }
     let _ = fs::remove_file(&part_zip);
@@ -275,14 +353,21 @@ pub fn install_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
         .map_err(|e| format!("安装 x2t 插件目录失败: {}", e))?;
 
     let verified = verify_x2t()?;
-    let total_bytes = dir_size_bytes(&final_dir);
+    let total_bytes_dir = dir_size_bytes(&final_dir);
+    on_progress(PluginProgressEvent {
+        id: "x2t".to_string(),
+        phase: "done".to_string(),
+        percent: 100,
+        downloaded_bytes: zip_size,
+        total_bytes: zip_size,
+    });
     storage::log_line(
         "INFO",
         "plugins",
         &format!(
             "ONLYOFFICE x2t 插件安装完成: {} (共 {} bytes)",
             verified.display(),
-            total_bytes
+            total_bytes_dir
         ),
     );
     Ok(verified)
@@ -297,11 +382,11 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
 
     vec![PluginStatus {
         id: "x2t".to_string(),
-        name: "ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）".to_string(),
+        name: "ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片 / Markdown）".to_string(),
         installed,
         valid,
         path: bin.to_string_lossy().to_string(),
         size_bytes,
-        approx_size_mb: 46.0,
+        approx_size_mb: 47.5,
     }]
 }

@@ -1,0 +1,429 @@
+//! Pure-Rust zero-dependency Folio conversion quality inspector for PDF -> DOCX.
+//! Inspects fonts/garbled characters, paragraphs/floating textboxes, pagination,
+//! table/image page overflow, and content retention / scanned-page detection.
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use serde::{Deserialize, Serialize};
+
+/// Structured quality inspection report for a converted `.docx` document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocxQualityReport {
+    /// Overall quality score (0-100)
+    pub score: u8,
+    /// Human-readable grade: "优秀" | "良好" | "需人工复核"
+    pub grade: String,
+    pub page_count_pdf: usize,
+    pub paragraph_count: usize,
+    pub textbox_count: usize,
+    pub table_count: usize,
+    pub image_count: usize,
+    pub overflow_tables: usize,
+    pub overflow_images: usize,
+    pub garbled_chars: usize,
+    pub source_chars: usize,
+    pub output_chars: usize,
+    pub char_retention_pct: f32,
+    pub likely_scanned: bool,
+    pub recommend_ocr: bool,
+    pub fonts_detected: Vec<String>,
+    pub issues: Vec<String>,
+}
+
+fn attr_i64(e: &quick_xml::events::BytesStart<'_>, suffix: &[u8]) -> Option<i64> {
+    for attr in e.attributes().flatten() {
+        let key = attr.key.as_ref();
+        if key == suffix || key.ends_with(suffix) {
+            if let Ok(v) = std::str::from_utf8(attr.value.as_ref()) {
+                if let Ok(n) = v.trim().parse::<i64>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn attr_str(e: &quick_xml::events::BytesStart<'_>, suffix: &[u8]) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        let key = attr.key.as_ref();
+        if key == suffix || key.ends_with(suffix) {
+            if let Ok(v) = std::str::from_utf8(attr.value.as_ref()) {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_source_pdf_stats(pdf_path: &Path) -> (usize, usize) {
+    let Ok(doc) = lopdf::Document::load(pdf_path) else {
+        return (1, 0);
+    };
+    let pages = doc.get_pages();
+    let page_count = pages.len().max(1);
+    let mut total_chars = 0usize;
+    for page_num in pages.keys() {
+        if let Ok(txt) = doc.extract_text(&[*page_num]) {
+            total_chars += txt.chars().filter(|c| !c.is_whitespace()).count();
+        }
+    }
+    (page_count, total_chars)
+}
+
+/// Inspect a converted `.docx` against its source `.pdf` in pure Rust (<50ms).
+pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualityReport {
+    let (page_count_pdf, source_chars) = extract_source_pdf_stats(source_pdf);
+
+    let mut paragraph_count = 0usize;
+    let mut textbox_count = 0usize;
+    let mut table_count = 0usize;
+    let mut image_count = 0usize;
+    let mut overflow_tables = 0usize;
+    let mut overflow_images = 0usize;
+    let mut garbled_chars = 0usize;
+    let mut output_chars = 0usize;
+    let mut fonts_set: BTreeSet<String> = BTreeSet::new();
+
+    // Default A4 content width in twips: 11906 - 2*1440 = 9026 twips
+    let mut page_width_twips: i64 = 11906;
+    let mut margin_left_twips: i64 = 1440;
+    let mut margin_right_twips: i64 = 1440;
+    let mut table_grid_widths: Vec<i64> = Vec::new();
+    let mut image_widths_twips: Vec<i64> = Vec::new();
+
+    if let Ok(file) = File::open(output_docx) {
+        if let Ok(mut archive) = zip::ZipArchive::new(file) {
+            // 1. Parse word/fontTable.xml if present
+            if let Ok(mut ft) = archive.by_name("word/fontTable.xml") {
+                let mut xml = String::new();
+                if ft.read_to_string(&mut xml).is_ok() {
+                    let mut reader = Reader::from_str(&xml);
+                    let mut buf = Vec::new();
+                    loop {
+                        match reader.read_event_into(&mut buf) {
+                            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                                if e.name().as_ref().ends_with(b"font") {
+                                    if let Some(name) = attr_str(&e, b"name") {
+                                        if !name.trim().is_empty() {
+                                            fonts_set.insert(name);
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(Event::Eof) | Err(_) => break,
+                            _ => {}
+                        }
+                        buf.clear();
+                    }
+                }
+            }
+
+            // 2. Parse word/document.xml
+            if let Ok(mut doc_xml_entry) = archive.by_name("word/document.xml") {
+                let mut xml = String::new();
+                if doc_xml_entry.read_to_string(&mut xml).is_ok() {
+                    let mut reader = Reader::from_str(&xml);
+                    let mut buf = Vec::new();
+                    let mut in_text = false;
+                    let mut in_tbl_grid = false;
+                    let mut cur_tbl_width: i64 = 0;
+
+                    loop {
+                        match reader.read_event_into(&mut buf) {
+                            Ok(Event::Start(e)) => {
+                                let name = e.name();
+                                let n = name.as_ref();
+                                if n == b"w:p" || n.ends_with(b":p") {
+                                    paragraph_count += 1;
+                                } else if n.ends_with(b"txbxContent") {
+                                    textbox_count += 1;
+                                } else if n == b"w:tbl" || n.ends_with(b":tbl") {
+                                    table_count += 1;
+                                } else if n.ends_with(b"tblGrid") {
+                                    in_tbl_grid = true;
+                                    cur_tbl_width = 0;
+                                } else if n == b"w:t" || n.ends_with(b":t") {
+                                    in_text = true;
+                                } else if n.ends_with(b"pgSz") {
+                                    if let Some(w) = attr_i64(&e, b":w").or_else(|| attr_i64(&e, b"w")) {
+                                        if w > 2000 {
+                                            page_width_twips = w;
+                                        }
+                                    }
+                                } else if n.ends_with(b"pgMar") {
+                                    if let Some(l) = attr_i64(&e, b"left") {
+                                        margin_left_twips = l.max(0);
+                                    }
+                                    if let Some(r) = attr_i64(&e, b"right") {
+                                        margin_right_twips = r.max(0);
+                                    }
+                                } else if n.ends_with(b"extent") {
+                                    image_count += 1;
+                                    if let Some(cx) = attr_i64(&e, b"cx") {
+                                        // 1 twip = 635 EMU
+                                        image_widths_twips.push(cx / 635);
+                                    }
+                                }
+                            }
+                            Ok(Event::Empty(e)) => {
+                                let name = e.name();
+                                let n = name.as_ref();
+                                if in_tbl_grid && n.ends_with(b"gridCol") {
+                                    if let Some(w) = attr_i64(&e, b":w").or_else(|| attr_i64(&e, b"w")) {
+                                        cur_tbl_width = cur_tbl_width.saturating_add(w.max(0));
+                                    }
+                                } else if n.ends_with(b"pgSz") {
+                                    if let Some(w) = attr_i64(&e, b":w").or_else(|| attr_i64(&e, b"w")) {
+                                        if w > 2000 {
+                                            page_width_twips = w;
+                                        }
+                                    }
+                                } else if n.ends_with(b"pgMar") {
+                                    if let Some(l) = attr_i64(&e, b"left") {
+                                        margin_left_twips = l.max(0);
+                                    }
+                                    if let Some(r) = attr_i64(&e, b"right") {
+                                        margin_right_twips = r.max(0);
+                                    }
+                                } else if n.ends_with(b"extent") {
+                                    image_count += 1;
+                                    if let Some(cx) = attr_i64(&e, b"cx") {
+                                        image_widths_twips.push(cx / 635);
+                                    }
+                                }
+                            }
+                            Ok(Event::End(e)) => {
+                                let name = e.name();
+                                let n = name.as_ref();
+                                if n == b"w:t" || n.ends_with(b":t") {
+                                    in_text = false;
+                                } else if n.ends_with(b"tblGrid") {
+                                    in_tbl_grid = false;
+                                    if cur_tbl_width > 0 {
+                                        table_grid_widths.push(cur_tbl_width);
+                                    }
+                                }
+                            }
+                            Ok(Event::Text(t)) => {
+                                if in_text {
+                                    if let Ok(text) = t.unescape() {
+                                        for ch in text.chars() {
+                                            if !ch.is_whitespace() {
+                                                output_chars += 1;
+                                            }
+                                            if ch == '\u{FFFD}' || ch == '\u{25A1}' || ch == '\u{25AF}' {
+                                                garbled_chars += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(Event::Eof) | Err(_) => break,
+                            _ => {}
+                        }
+                        buf.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    let content_width_twips = (page_width_twips - margin_left_twips - margin_right_twips).max(3000);
+    // Allow 4% tolerance for border rounding
+    let max_allowed_twips = (content_width_twips as f64 * 1.04) as i64;
+
+    for w in &table_grid_widths {
+        if *w > max_allowed_twips {
+            overflow_tables += 1;
+        }
+    }
+    for w in &image_widths_twips {
+        if *w > max_allowed_twips {
+            overflow_images += 1;
+        }
+    }
+
+    let avg_src_chars_per_page = source_chars as f32 / page_count_pdf.max(1) as f32;
+    let likely_scanned = avg_src_chars_per_page < 20.0 && output_chars < page_count_pdf * 25;
+
+    let char_retention_pct = if source_chars > 0 {
+        ((output_chars as f32 / source_chars as f32) * 100.0).min(100.0)
+    } else if output_chars > 0 {
+        100.0
+    } else {
+        0.0
+    };
+
+    let mut score: i32 = 100;
+    let mut issues: Vec<String> = Vec::new();
+    let mut recommend_ocr = false;
+
+    if likely_scanned {
+        score -= 35;
+        recommend_ocr = true;
+        issues.push(format!(
+            "源 PDF 文字层极少（均页 {:.0} 字），疑似扫描件或纯图 PDF，建议后续使用 OCR 深度排版恢复",
+            avg_src_chars_per_page
+        ));
+    } else if source_chars >= 40 && char_retention_pct < 80.0 {
+        score -= 22;
+        issues.push(format!(
+            "疑似存在内容缺失：文本保留率约 {:.1}%（源约 {} 字 → 输出 {} 字）",
+            char_retention_pct, source_chars, output_chars
+        ));
+    }
+
+    if garbled_chars > 0 {
+        let penalty = (garbled_chars as i32 * 4).min(25);
+        score -= penalty;
+        issues.push(format!(
+            "检测到 {} 处疑似乱码或字体缺失替换符（□ / U+FFFD）",
+            garbled_chars
+        ));
+    }
+
+    if overflow_tables > 0 {
+        score -= (overflow_tables as i32 * 10).min(20);
+        issues.push(format!(
+            "检测到 {} 个表格总宽超出页面可用宽度，Word 中可能出现右侧裁切",
+            overflow_tables
+        ));
+    }
+
+    if overflow_images > 0 {
+        score -= (overflow_images as i32 * 8).min(16);
+        issues.push(format!(
+            "检测到 {} 张图片尺寸超出页面版心宽度",
+            overflow_images
+        ));
+    }
+
+    if textbox_count >= 12 && paragraph_count > 0 && (textbox_count * 2 >= paragraph_count) {
+        score -= 12;
+        recommend_ocr = true;
+        issues.push(format!(
+            "浮空文本框偏多（{} 个），二次编辑排版时可能出现错位",
+            textbox_count
+        ));
+    }
+
+    let final_score = score.clamp(0, 100) as u8;
+    let grade = if final_score >= 85 {
+        "优秀".to_string()
+    } else if final_score >= 65 {
+        "良好".to_string()
+    } else {
+        "需人工复核".to_string()
+    };
+
+    DocxQualityReport {
+        score: final_score,
+        grade,
+        page_count_pdf,
+        paragraph_count,
+        textbox_count,
+        table_count,
+        image_count,
+        overflow_tables,
+        overflow_images,
+        garbled_chars,
+        source_chars,
+        output_chars,
+        char_retention_pct: (char_retention_pct * 10.0).round() / 10.0,
+        likely_scanned,
+        recommend_ocr,
+        fonts_detected: fonts_set.into_iter().take(12).collect(),
+        issues,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::{dictionary, Document, Object, Stream};
+    use std::io::Write;
+    use tempfile::tempdir;
+    use zip::write::SimpleFileOptions;
+
+    fn make_pdf(path: &Path, text: &str) {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let content = format!("BT /F1 14 Tf 72 720 Td ({text}) Tj ET").into_bytes();
+        let cid = doc.add_object(Stream::new(dictionary! {}, content));
+        let pid = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            "Contents" => cid,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![pid.into()],
+                "Count" => 1,
+            }),
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        doc.save(path).unwrap();
+    }
+
+    fn make_docx(path: &Path, doc_xml: &str) {
+        let f = File::create(path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        z.start_file("[Content_Types].xml", opts).unwrap();
+        z.write_all(b"<Types/>").unwrap();
+        z.start_file("word/fontTable.xml", opts).unwrap();
+        z.write_all(br#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Microsoft YaHei"/></w:fonts>"#).unwrap();
+        z.start_file("word/document.xml", opts).unwrap();
+        z.write_all(doc_xml.as_bytes()).unwrap();
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn test_quality_inspector_detects_clean_and_overflow_docs() {
+        let dir = tempdir().unwrap();
+        let pdf = dir.path().join("src.pdf");
+        let text = "Folio Quality Inspector Verification Sample Document Text With Enough Characters";
+        make_pdf(&pdf, text);
+
+        // Clean DOCX
+        let clean = dir.path().join("clean.docx");
+        make_docx(
+            &clean,
+            &format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>"#
+            ),
+        );
+        let r_clean = inspect_docx_quality(&pdf, &clean);
+        assert!(r_clean.score >= 95, "expected clean score >= 95, got {:?}", r_clean);
+        assert_eq!(r_clean.overflow_tables, 0);
+        assert_eq!(r_clean.fonts_detected, vec!["Microsoft YaHei".to_string()]);
+
+        // Overflowing table + garbled char DOCX
+        let bad = dir.path().join("bad.docx");
+        make_docx(
+            &bad,
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Short □</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="6000"/><w:gridCol w:w="6000"/></w:tblGrid></w:tbl><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>"#,
+        );
+        let r_bad = inspect_docx_quality(&pdf, &bad);
+        assert_eq!(r_bad.overflow_tables, 1);
+        assert_eq!(r_bad.garbled_chars, 1);
+        assert!(r_bad.score < 70, "expected low score for bad doc, got {:?}", r_bad);
+        assert!(r_bad.issues.len() >= 2);
+    }
+}

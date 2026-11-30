@@ -721,11 +721,14 @@ async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
 }
 
 #[tauri::command]
-async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
+async fn cmd_install_plugin(app: tauri::AppHandle, id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         let settings = storage::load_settings();
+        let app_emit = app.clone();
         let res = match id.as_str() {
-            "x2t" => plugins::install_x2t(settings.use_cn_mirror),
+            "x2t" => plugins::install_x2t_with_progress(settings.use_cn_mirror, move |ev| {
+                let _ = app_emit.emit("folio://plugin-progress", ev);
+            }),
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         };
         match res {
@@ -943,11 +946,24 @@ async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfT
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let res = ipc_pdf_to_markdown(req);
+        let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
+            core_convert::x2t_pdf_to_markdown(
+                &x2t_bin,
+                &PathBuf::from(&req.input),
+                &PathBuf::from(&req.output),
+            )
+            .ok()
+        } else {
+            None
+        };
+        let res = match x2t_res {
+            Some(r) => IpcResponse::success(r),
+            None => ipc_pdf_to_markdown(req),
+        };
         let summary = res
             .data
             .as_ref()
-            .map(|r| format!("提取 {} 页 Markdown", r.extracted_pages))
+            .map(|r| format!("提取 {} 页 Markdown（{} 字）", r.extracted_pages, r.char_count))
             .unwrap_or_default();
         record_tool_run("pdf-to-md", "PDF 转 Markdown", inputs, output, started, &res, summary);
         res
@@ -989,14 +1005,22 @@ async fn cmd_pdf_to_docx(req: PdfToDocxCmdReq) -> IpcResponse<core_convert::PdfT
             &engine_mode,
             x2t_bin.as_deref(),
         ) {
-            Ok(hf) => IpcResponse::success(core_convert::PdfToDocxResult {
-                output_path: hf.output_path,
-                page_count: hf.page_count,
-                paragraph_count: 0,
-                images_extracted: hf.images_extracted,
-                file_size_bytes: hf.file_size_bytes,
-                engine_used: hf.engine_used.display_label().to_string(),
-            }),
+            Ok(hf) => {
+                let quality = core_convert::inspect_docx_quality(
+                    &PathBuf::from(&req.input),
+                    &hf.output_path,
+                );
+                let para_count = quality.paragraph_count;
+                IpcResponse::success(core_convert::PdfToDocxResult {
+                    output_path: hf.output_path,
+                    page_count: hf.page_count,
+                    paragraph_count: para_count,
+                    images_extracted: hf.images_extracted,
+                    file_size_bytes: hf.file_size_bytes,
+                    engine_used: hf.engine_used.display_label().to_string(),
+                    quality: Some(quality),
+                })
+            }
             Err(e) => IpcResponse::fail(e),
         };
         let summary = res

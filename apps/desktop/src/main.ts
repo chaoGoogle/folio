@@ -19,6 +19,8 @@ import {
   pullUpdate,
   saveSettings,
   subscribeCloseRequested,
+  subscribePluginProgress,
+  type PluginProgressEvent,
   subscribeNativeDragDrop,
   verifyPlugin,
   type AppInfo,
@@ -218,6 +220,9 @@ function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: stri
     if (typeof obj.page_count === "number") chips.push(`总页数：${obj.page_count} 页`);
     if (typeof obj.images_extracted === "number" && obj.images_extracted > 0) chips.push(`保留图片：${obj.images_extracted} 张`);
     if (typeof obj.engine_used === "string" && obj.engine_used.trim()) chips.push(`引擎：${obj.engine_used}`);
+    if (typeof obj.extracted_pages === "number") chips.push(`提取页数：${obj.extracted_pages} 页`);
+    if (typeof obj.char_count === "number") chips.push(`提取字数：${obj.char_count} 字`);
+    if (typeof obj.paragraph_count === "number" && obj.paragraph_count > 0) chips.push(`段落：${obj.paragraph_count} 段`);
     if (typeof obj.paragraphs === "number") chips.push(`提取段落：${obj.paragraphs} 段`);
     if (typeof obj.images_compressed === "number") chips.push(`优化图片：${obj.images_compressed} 张`);
     if (typeof obj.removed_comments === "number") chips.push(`清除批注：${obj.removed_comments} 条`);
@@ -268,6 +273,39 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
       chipRow.appendChild(span);
     }
     box.appendChild(chipRow);
+  }
+
+  if (ok && payload && typeof payload === "object" && (payload as Record<string, unknown>).quality) {
+    const q = (payload as Record<string, unknown>).quality as {
+      score: number;
+      grade: string;
+      paragraph_count: number;
+      table_count: number;
+      image_count: number;
+      textbox_count: number;
+      char_retention_pct: number;
+      fonts_detected?: string[];
+      issues?: string[];
+    };
+    const qCard = document.createElement("div");
+    qCard.className = "quality-card";
+    const scoreCls = q.score >= 85 ? "good" : q.score >= 65 ? "warn" : "bad";
+    const fontsText = q.fonts_detected && q.fonts_detected.length > 0
+      ? `字体 ${q.fonts_detected.slice(0, 3).join(" / ")}`
+      : "默认字体";
+    const metricsLine = `段落 ${q.paragraph_count} · 表格 ${q.table_count} · 图片 ${q.image_count} · 文本保留 ${q.char_retention_pct}% · ${fontsText}`;
+    const issuesHtml = q.issues && q.issues.length > 0
+      ? `<ul class="quality-issues">${q.issues.map((i) => `<li>${i}</li>`).join("")}</ul>`
+      : `<div class="quality-ok-note">✓ 未检测到页面溢出、乱码或明显内容缺失</div>`;
+    qCard.innerHTML = `
+      <div class="quality-head">
+        <span>Folio 转换质量体检</span>
+        <span class="quality-score ${scoreCls}">${q.score} 分 · ${q.grade}</span>
+      </div>
+      <div style="color:var(--text-muted);font-size:12px;">${metricsLine}</div>
+      ${issuesHtml}
+    `;
+    box.appendChild(qCard);
   }
 
   if (ok && finalOut) {
@@ -673,19 +711,40 @@ async function renderPluginManager() {
     actions.style.gap = "8px";
 
     const dlBtn = document.createElement("button");
-    dlBtn.className = "btn btn-primary btn-sm";
+    dlBtn.className = "btn btn-primary btn-sm btn-prog";
     dlBtn.type = "button";
-    dlBtn.textContent = p.valid ? "重新下载" : "下载插件";
+    dlBtn.innerHTML = `<span class="btn-prog-fill"></span><span class="btn-prog-label">${p.valid ? "重新下载" : "下载插件"}</span>`;
     dlBtn.addEventListener("click", async () => {
       dlBtn.disabled = true;
-      dlBtn.textContent = "下载中…";
+      const fillEl = dlBtn.querySelector(".btn-prog-fill") as HTMLElement | null;
+      const labelEl = dlBtn.querySelector(".btn-prog-label") as HTMLElement | null;
+      if (fillEl) fillEl.style.width = "4%";
+      if (labelEl) labelEl.textContent = "连接中 2%";
       showToast("info", `正在下载 ${p.name}…`);
-      const res = await installPlugin(p.id);
-      if (res.ok) {
-        showToast("ok", `${p.name} 下载并校验完成`);
-        renderEngineCards(cachedExternalEngines, true);
-      } else {
-        showToast("err", res.error ?? "下载失败");
+      const unlisten = await subscribePluginProgress((ev: PluginProgressEvent) => {
+        if (ev.id !== p.id) return;
+        const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
+        if (fillEl) fillEl.style.width = `${pct}%`;
+        if (labelEl) {
+          labelEl.textContent = ev.phase === "extracting"
+            ? `解压校验 ${pct}%`
+            : ev.phase === "done"
+              ? "完成 100%"
+              : `下载中 ${pct}%`;
+        }
+      });
+      try {
+        const res = await installPlugin(p.id);
+        if (res.ok) {
+          if (fillEl) fillEl.style.width = "100%";
+          if (labelEl) labelEl.textContent = "完成 100%";
+          showToast("ok", `${p.name} 下载并校验完成`);
+          renderEngineCards(cachedExternalEngines, true);
+        } else {
+          showToast("err", res.error ?? "下载失败");
+        }
+      } finally {
+        unlisten();
       }
       await renderPluginManager();
     });
@@ -949,6 +1008,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       } else {
         setVal(targetId, paths[0]);
         autoFillOutputForInput(targetId, paths[0]);
+        if (targetId === "conv-p2m-input") {
+          showToast("info", "已选好 PDF，请点击下方「导出 Markdown」开始转换");
+        }
       }
     });
   });
@@ -1094,17 +1156,24 @@ document.addEventListener("DOMContentLoaded", async () => {
     dlBtn.disabled = true;
     dlBtn.textContent = "正在下载…";
     prog.classList.remove("hidden");
-    let pct = 18;
-    fill.style.width = `${pct}%`;
-    pctEl.textContent = `${pct}%`;
-    const timer = window.setInterval(() => {
-      pct = Math.min(88, pct + 12);
+    fill.style.width = "3%";
+    pctEl.textContent = "3%";
+    labelEl.textContent = "正在连接并下载 ONLYOFFICE x2t 全能转换引擎（约 47.5 MB）…";
+    const unlistenOnb = await subscribePluginProgress((ev: PluginProgressEvent) => {
+      if (ev.id !== "x2t") return;
+      const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
       fill.style.width = `${pct}%`;
       pctEl.textContent = `${pct}%`;
-    }, 240);
-    labelEl.textContent = "正在按需下载 ONLYOFFICE x2t 全能转换引擎（约 46 MB）…";
+      if (ev.phase === "extracting") {
+        labelEl.textContent = "正在解压并校验 ONLYOFFICE x2t 动态库…";
+      } else if (ev.phase === "downloading" && ev.total_bytes > 0) {
+        const mbDone = (ev.downloaded_bytes / 1048576).toFixed(1);
+        const mbTot = (ev.total_bytes / 1048576).toFixed(1);
+        labelEl.textContent = `正在下载 ONLYOFFICE x2t（${mbDone} / ${mbTot} MB）…`;
+      }
+    });
     const res = await installPlugin("x2t");
-    window.clearInterval(timer);
+    unlistenOnb();
     if (res.ok) {
       fill.style.width = "100%";
       fill.classList.add("done");
