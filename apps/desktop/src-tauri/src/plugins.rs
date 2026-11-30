@@ -352,12 +352,29 @@ where
     } else {
         gitee
     };
-    if use_cn_mirror {
-        urls.push(format!(
-            "https://gitee.com/{}/releases/download/latest/{}",
-            effective_gitee, archive_name
-        ));
-        urls.push(format!("https://gh-proxy.com/{}", official_url));
+    let gitee_url = format!(
+        "https://gitee.com/{}/releases/download/latest/{}",
+        effective_gitee, archive_name
+    );
+
+    // Fast 4s reachability check on Gitee first: if smooth, prefer domestic Gitee; otherwise fallback to GitHub
+    let probe_agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(4)))
+        .build()
+        .into();
+    let gitee_ok = probe_agent
+        .head(&gitee_url)
+        .header("User-Agent", &format!("Folio/{}", env!("CARGO_PKG_VERSION")))
+        .call()
+        .is_ok();
+    if gitee_ok {
+        storage::log_line("INFO", "plugins", &format!("Gitee 连通性检测通畅，优先从国内 Gitee 下载: {}", gitee_url));
+        urls.push(gitee_url);
+    } else {
+        storage::log_line("INFO", "plugins", &format!("Gitee 暂不可达或文件超限未同步，自动切换 GitHub 线路: {}", official_url));
+        if use_cn_mirror {
+            urls.push(format!("https://gh-proxy.com/{}", official_url));
+        }
     }
     urls.push(official_url);
 

@@ -513,11 +513,26 @@ async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
 
         let mut sources: Vec<(String, String)> = Vec::new();
         let gitee = settings.gitee_repo.trim().trim_matches('/');
-        if !gitee.is_empty() {
-            sources.push((
-                "Gitee 镜像".to_string(),
-                format!("https://gitee.com/{}/releases/download/latest/latest.json", gitee),
-            ));
+        let effective_gitee = if gitee.is_empty() { "nizhongchao/folio" } else { gitee };
+        let gitee_manifest_url = format!(
+            "https://gitee.com/{}/releases/download/latest/latest.json",
+            effective_gitee
+        );
+        let probe_agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(4)))
+            .build()
+            .into();
+        let gitee_ok = probe_agent
+            .head(&gitee_manifest_url)
+            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
+            .call()
+            .is_ok();
+
+        if gitee_ok {
+            storage::log_line("INFO", "updater", "Gitee 连通性检测通畅，优先从国内 Gitee 检查更新");
+            sources.push(("Gitee 国内源".to_string(), gitee_manifest_url));
+        } else {
+            storage::log_line("INFO", "updater", "Gitee 暂不可达，切换 GitHub 检查更新");
         }
         if settings.use_cn_mirror {
             sources.push((
@@ -627,8 +642,32 @@ async fn cmd_pull_update(
 
         let settings = storage::load_settings();
         let mut urls: Vec<String> = Vec::new();
-        if settings.use_cn_mirror && req.download_url.starts_with("https://github.com/") {
-            urls.push(format!("https://gh-proxy.com/{}", req.download_url));
+        let gitee = settings.gitee_repo.trim().trim_matches('/');
+        let effective_gitee = if gitee.is_empty() { "nizhongchao/folio" } else { gitee };
+        let safe_dl_name = sanitize_filename(&req.file_name);
+        let gitee_asset_url = format!(
+            "https://gitee.com/{}/releases/download/latest/{}",
+            effective_gitee, safe_dl_name
+        );
+
+        let probe_agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(4)))
+            .build()
+            .into();
+        let gitee_ok = probe_agent
+            .head(&gitee_asset_url)
+            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
+            .call()
+            .is_ok();
+
+        if gitee_ok {
+            storage::log_line("INFO", "updater", &format!("Gitee 连通性检测通畅，优先从国内 Gitee 下载更新: {}", gitee_asset_url));
+            urls.push(gitee_asset_url);
+        } else {
+            storage::log_line("INFO", "updater", "Gitee 更新包暂不可达，自动切换 GitHub 线路");
+            if settings.use_cn_mirror && req.download_url.starts_with("https://github.com/") {
+                urls.push(format!("https://gh-proxy.com/{}", req.download_url));
+            }
         }
         urls.push(req.download_url.clone());
 
