@@ -453,21 +453,26 @@ jobs:
           with open(gitee_manifest_path, "w", encoding="utf-8") as f:
               json.dump(gitee_manifest, f, ensure_ascii=False, indent=2)
 
+          upload_list.sort(key=os.path.getsize)
           for fpath in upload_list:
               if os.path.getsize(fpath) > 95 * 1024 * 1024:
                   print(f"Skipping Gitee attachment >95MB (will use gh-proxy/GitHub): {fpath}")
                   continue
-              subprocess.run([
-                  "curl", "-sSLf", "-X", "POST",
+              r = subprocess.run([
+                  "curl", "-sSLf", "--connect-timeout", "20", "--max-time", "180",
+                  "--retry", "1", "-X", "POST",
                   f"{api_base}/{rel_id}/attach_files",
                   "-F", f"access_token={token}",
                   "-F", f"file=@{fpath}"
-              ], check=True)
+              ])
+              if r.returncode != 0:
+                  print(f"WARNING: Gitee attachment upload failed/timed out for {fpath} (code={r.returncode}), clients will auto-fallback to GitHub.")
           subprocess.run([
-              "curl", "-sSLf", "-X", "POST",
+              "curl", "-sSLf", "--connect-timeout", "20", "--max-time", "60",
+              "--retry", "2", "-X", "POST",
               f"{api_base}/{rel_id}/attach_files",
               "-F", f"access_token={token}",
               "-F", f"file=@{gitee_manifest_path};filename=latest.json"
           ], check=True)
-          print("Uploaded all attachments to Gitee Release!")
+          print("Finished Gitee Release sync!")
           PY
