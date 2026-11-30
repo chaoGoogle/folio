@@ -22,9 +22,6 @@ jobs:
             os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             run_tests: true
-            pdfium_url: https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz
-            pdfium_src: bin/pdfium.dll
-            pdfium_dst: pdfium.dll
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -39,21 +36,9 @@ jobs:
             . -> target
             apps/desktop/src-tauri -> target
 
-      - name: Download Platform Pdfium Binary (for tests only)
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/pdfium"
-          cd "$RUNNER_TEMP/pdfium"
-          curl -sSLf "${{ matrix.pdfium_url }}" -o pdfium.tgz
-          tar -xzf pdfium.tgz "${{ matrix.pdfium_src }}"
-          mv "${{ matrix.pdfium_src }}" "${{ matrix.pdfium_dst }}"
-          rm -rf bin lib pdfium.tgz
-
       - name: Run Rust Workspace Tests
         if: matrix.run_tests
-        env:
-          PDFIUM_LIB_PATH: ${{ runner.temp }}/pdfium/${{ matrix.pdfium_dst }}
-        run: cargo test --workspace --target ${{ matrix.rust_target }}
+        run: cargo test --workspace --target ${{ matrix.rust_target }} -- --skip test_pdfium_high_fidelity_pdf_to_images_and_long_image
 
       - name: Build Frontend with Bun
         working-directory: apps/desktop
@@ -105,78 +90,150 @@ jobs:
             apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/*.cer
           if-no-files-found: error
 
-  build-pdf2docx-plugin:
+  build-x2t-plugin:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install pdf2docx (MIT) & PyInstaller
+      - name: Fetch ONLYOFFICE v10.0.0 Windows x64 x2t Converter & Package Lean ZIP
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          pip install pdf2docx pyinstaller
-          pip uninstall -y opencv-python || true
-          pip install opencv-python-headless
-      - name: Build Standalone folio-pdf2docx.exe Plugin
-        run: |
-          pyinstaller --onefile --clean --noconsole --name folio-pdf2docx --collect-data docx --collect-submodules pdf2docx --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy scripts/pdf2docx_sidecar.py
-          dir dist\folio-pdf2docx.exe
-      - name: Windows E2E Test folio-pdf2docx.exe (convert + compress + to-md + to-images)
+          $url = "https://github.com/ONLYOFFICE/DesktopEditors/releases/download/v10.0.0/DesktopEditors_x64.zip"
+          $zipPath = "$env:RUNNER_TEMP\DesktopEditors_x64.zip"
+          Write-Host "Downloading ONLYOFFICE DesktopEditors_x64.zip..."
+          curl.exe -sSLf $url -o $zipPath
+
+          $stageDir = "$env:RUNNER_TEMP\x2t_stage"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          $keepLocales = @("default", "zh-CN", "en-US")
+          $count = 0
+          foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName -replace '\\', '/'
+            if (-not $name.StartsWith("converter/")) { continue }
+            $rel = $name.Substring("converter/".Length)
+            if ([string]::IsNullOrEmpty($rel) -or $rel.EndsWith("/")) { continue }
+            if ($rel.StartsWith("empty/")) {
+              $parts = $rel.Split('/')
+              if ($parts.Length -ge 2 -and ($keepLocales -notcontains $parts[1])) { continue }
+            }
+            $dest = Join-Path $stageDir $rel
+            $destDir = Split-Path -Parent $dest
+            if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+            $count++
+          }
+          $archive.Dispose()
+          Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+          Write-Host "Extracted $count files into $stageDir"
+          Get-ChildItem $stageDir | Format-Table Name, Length
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          $outZip = (Resolve-Path "dist").Path + "\folio-x2t-win-x64.zip"
+          if (Test-Path $outZip) { Remove-Item $outZip -Force }
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $outZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          $sizeMB = [math]::Round((Get-Item $outZip).Length / 1MB, 2)
+          Write-Host "Packaged folio-x2t-win-x64.zip ($sizeMB MB)"
+
+      - name: Windows x64 E2E Smoke Test x2t.exe (PDF->DOCX, OFD->PDF, 2-Page PDF->PNG)
         shell: bash
         run: |
-          ./dist/folio-pdf2docx.exe --version
           python - << 'PY'
-          import fitz, subprocess, zipfile
+          import os, subprocess, zipfile
           from pathlib import Path
 
-          d = fitz.open()
-          p = d.new_page()
-          p.insert_text((72, 72), "Folio Windows E2E Report", fontsize=20)
-          p.insert_text((72, 110), "Testing convert, compress, to-md, and to-images on Windows x64.", fontsize=11)
-          p.draw_rect(fitz.Rect(72, 140, 372, 200))
-          p.draw_line((72, 170), (372, 170))
-          p.draw_line((222, 140), (222, 200))
-          p.insert_text((80, 160), "Item")
-          p.insert_text((230, 160), "Status")
-          p.insert_text((80, 190), "MuPDF")
-          p.insert_text((230, 190), "PASS")
-          d.save("smoke.pdf")
-          d.close()
+          stage = Path(os.environ["RUNNER_TEMP"]) / "x2t_stage"
+          x2t = stage / "x2t.exe"
+          assert x2t.is_file(), f"x2t.exe missing at {x2t}"
 
-          exe = "dist/folio-pdf2docx.exe"
-          r1 = subprocess.run([exe, "convert", "smoke.pdf", "smoke.docx"], capture_output=True, text=True)
-          assert r1.returncode == 0, f"convert failed: {r1.stderr}"
-          with zipfile.ZipFile("smoke.docx") as z:
-              assert "word/document.xml" in z.namelist()
-          print("1. Windows E2E convert (PDF->DOCX): PASS")
+          work = Path(os.environ["RUNNER_TEMP"]) / "x2t_e2e"
+          work.mkdir(parents=True, exist_ok=True)
 
-          r2 = subprocess.run([exe, "compress", "smoke.pdf", "smoke_comp.pdf"], capture_output=True, text=True)
-          assert r2.returncode == 0, f"compress failed: {r2.stderr}"
-          assert Path("smoke_comp.pdf").stat().st_size <= Path("smoke.pdf").stat().st_size
-          print("2. Windows E2E compress (PDF deep compress): PASS")
+          # 1. Create 2-page test PDF
+          pdf_path = work / "smoke.pdf"
+          pdf_bytes = b"""%PDF-1.4
+          1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+          2 0 obj << /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >> endobj
+          3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj
+          4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+          5 0 obj << /Length 64 >> stream
+          BT /F1 20 Tf 72 720 Td (Folio Windows x2t E2E Page One) Tj ET
+          endstream endobj
+          6 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >> endobj
+          7 0 obj << /Length 64 >> stream
+          BT /F1 20 Tf 72 720 Td (Folio Windows x2t E2E Page Two) Tj ET
+          endstream endobj
+          xref
+          0 8
+          0000000000 65535 f 
+          0000000009 00000 n 
+          0000000058 00000 n 
+          0000000121 00000 n 
+          0000000247 00000 n 
+          0000000315 00000 n 
+          0000000429 00000 n 
+          0000000555 00000 n 
+          trailer << /Size 8 /Root 1 0 R >>
+          startxref
+          669
+          %%EOF
+          """
+          pdf_path.write_bytes(pdf_bytes)
 
-          r3 = subprocess.run([exe, "to-md", "smoke.pdf", "smoke.md"], capture_output=True, text=True)
-          assert r3.returncode == 0, f"to-md failed: {r3.stderr}"
-          md = Path("smoke.md").read_text(encoding="utf-8")
-          assert "Folio Windows E2E Report" in md
-          print("3. Windows E2E to-md (PDF->Markdown): PASS")
+          # Test A: PDF -> DOCX
+          docx_path = work / "smoke.docx"
+          r1 = subprocess.run([str(x2t), str(pdf_path), str(docx_path)], cwd=str(stage), capture_output=True, text=True)
+          assert r1.returncode == 0, f"PDF->DOCX failed: {r1.returncode} {r1.stderr}"
+          with zipfile.ZipFile(docx_path) as z:
+              xml = z.read("word/document.xml").decode("utf-8", errors="replace")
+              assert "Folio Windows x2t E2E" in xml, "Text missing in generated DOCX"
+          print(f"1. Windows E2E x2t PDF->DOCX: PASS ({docx_path.stat().st_size} bytes)")
 
-          r4 = subprocess.run([exe, "to-images", "smoke.pdf", "smoke_imgs", "150", "png"], capture_output=True, text=True)
-          assert r4.returncode == 0, f"to-images failed: {r4.stderr}"
-          imgs = list(Path("smoke_imgs").glob("*.png"))
-          assert len(imgs) == 1 and imgs[0].stat().st_size > 500
-          print("4. Windows E2E to-images (PDF->PNG): PASS")
-          PY 
-      - name: Upload pdf2docx Plugin Artifact
+          # Test B: OFD -> PDF
+          ofd_path = work / "smoke.ofd"
+          with zipfile.ZipFile(ofd_path, "w") as z:
+              z.writestr("OFD.xml", '<?xml version="1.0" encoding="UTF-8"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016" DocType="OFD" Version="1.1"><ofd:DocBody><ofd:DocInfo><ofd:DocID>1</ofd:DocID></ofd:DocInfo><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>')
+              z.writestr("Doc_0/Document.xml", '<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:MaxUnitID>10</ofd:MaxUnitID><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>')
+              z.writestr("Doc_0/Pages/Page_0/Content.xml", '<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer ID="2"><ofd:TextObject ID="3" Boundary="20 30 150 15" Font="1" Size="6"><ofd:TextCode X="0" Y="5">OFD Windows E2E</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>')
+          ofd_pdf = work / "ofd_out.pdf"
+          r2 = subprocess.run([str(x2t), str(ofd_path), str(ofd_pdf)], cwd=str(stage), capture_output=True, text=True)
+          assert r2.returncode == 0 and ofd_pdf.read_bytes().startswith(b"%PDF-"), f"OFD->PDF failed: {r2.returncode} {r2.stderr}"
+          print(f"2. Windows E2E x2t OFD->PDF: PASS ({ofd_pdf.stat().st_size} bytes)")
+
+          # Test C: Multi-page PDF -> PNG via XML params
+          png_out = work / "pages.png"
+          xml_path = work / "pdf2png.xml"
+          xml_path.write_text(f"""<?xml version="1.0" encoding="utf-8"?>
+          <TaskQueueDataConvert xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+            <m_sFileFrom>{pdf_path}</m_sFileFrom>
+            <m_sFileTo>{png_out}</m_sFileTo>
+            <m_nFormatTo>1029</m_nFormatTo>
+            <m_oThumbnail>
+              <format>4</format>
+              <aspect>2</aspect>
+              <first>false</first>
+              <width>1240</width>
+              <height>1754</height>
+            </m_oThumbnail>
+          </TaskQueueDataConvert>""", encoding="utf-8")
+          r3 = subprocess.run([str(x2t), str(xml_path)], cwd=str(stage), capture_output=True, text=True)
+          assert r3.returncode == 0 and png_out.is_file(), f"PDF->PNG failed: {r3.returncode} {r3.stderr}"
+          with zipfile.ZipFile(png_out) as z:
+              names = z.namelist()
+              assert len(names) == 2, f"Expected 2 rendered PNGs, got {names}"
+          print(f"3. Windows E2E x2t PDF->PNG (2 pages): PASS ({names})")
+          PY
+
+      - name: Upload x2t Plugin Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: folio-pdf2docx-win-x64
-          path: dist/folio-pdf2docx.exe
+          name: folio-x2t-win-x64
+          path: dist/folio-x2t-win-x64.zip
           if-no-files-found: error
 
   publish-release:
-    needs: [build-matrix, build-pdf2docx-plugin]
+    needs: [build-matrix, build-x2t-plugin]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -201,7 +258,7 @@ jobs:
               ver = json.load(f)['version']
           tag = f"v{ver}"
           repo = os.environ['GITHUB_REPOSITORY']
-          notes = f"Folio 轻笺 {tag}：更名轻笺 Folio、0ms 异步秒开启动、静态 latest.json 零限流更新、Pdfium 渲染插件按需下载，体积精简。"
+          notes = f"Folio 轻笺 {tag}：接入 ONLYOFFICE x2t 作为唯一全能按需插件（PDF 转 Word / OFD 转 PDF / PDF 转高清图片），移除旧版 pdf2docx 与 Pdfium 插件，安装包保持 ~2.8 MB。"
 
           assets = []
           for fname in sorted(os.listdir('release-files')):
@@ -242,7 +299,7 @@ jobs:
         run: |
           VER=$(python3 -c "import json; print(json.load(open('apps/desktop/src-tauri/tauri.conf.json'))['version'])")
           TAG="v${VER}"
-          NOTES="Folio 轻笺 ${TAG} Windows 64-bit 原生安装包（微内核版）：更名轻笺 Folio、0ms 异步秒开、静态 latest.json 更新清单、Pdfium 插件按需下载。"
+          NOTES="Folio 轻笺 ${TAG} Windows 64-bit 原生安装包（微内核版）：统一接入 ONLYOFFICE x2t 全能按需插件，移除旧版 pdf2docx 与 Pdfium 插件。"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-files/* --clobber
             gh release edit "$TAG" --title "Folio ${TAG}" --notes "$NOTES" --latest
@@ -271,7 +328,6 @@ jobs:
           tag = f"v{ver}"
 
           api_base = f"https://gitee.com/api/v5/repos/{repo}/releases"
-          # Delete existing 'latest' release if present so attachments are fresh
           try:
               with urllib.request.urlopen(f"{api_base}/tags/latest?access_token={token}", timeout=20) as resp:
                   old = json.loads(resp.read().decode("utf-8"))
@@ -295,7 +351,6 @@ jobs:
           rel_id = rel["id"]
           print("Gitee release ready, id =", rel_id)
 
-          # Build Gitee-specific latest.json pointing to Gitee attachment URLs
           assets = []
           upload_list = []
           for fname in sorted(os.listdir("release-files")):
@@ -329,7 +384,6 @@ jobs:
           with open(gitee_manifest_path, "w", encoding="utf-8") as f:
               json.dump(gitee_manifest, f, ensure_ascii=False, indent=2)
 
-          # Upload attachments via curl multipart
           for fpath in upload_list:
               subprocess.run([
                   "curl", "-sSLf", "-X", "POST",

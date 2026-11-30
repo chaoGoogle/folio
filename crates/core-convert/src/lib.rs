@@ -17,4 +17,8 @@ pub use pdf_to_md::{
 };
 
 pub mod high_fidelity;
-pub use high_fidelity::{pdf_to_docx_high_fidelity, pdf_to_docx_high_fidelity_with_cli, pdf_to_docx_with_engine, HighFidelityDocxResult, PdfToDocxEngine};
+pub use high_fidelity::{
+    is_valid_docx_archive, pdf_to_docx_high_fidelity, pdf_to_docx_high_fidelity_with_cli,
+    pdf_to_docx_with_engine, x2t_ofd_to_pdf, x2t_pdf_to_images, HighFidelityDocxResult,
+    PdfToDocxEngine,
+};

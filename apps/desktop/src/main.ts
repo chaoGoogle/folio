@@ -387,11 +387,11 @@ function applyDroppedPaths(paths: string[]) {
 }
 
 let cachedExternalEngines: string[] | null = null;
-let cachedPdfiumValid: boolean | null = null;
+let cachedX2tValid: boolean | null = null;
 
-function renderEngineCards(availExternal: string[] | null, pdfiumValid: boolean | null) {
+function renderEngineCards(availExternal: string[] | null, x2tValid: boolean | null) {
   cachedExternalEngines = availExternal;
-  cachedPdfiumValid = pdfiumValid;
+  cachedX2tValid = x2tValid;
 
   if (availExternal !== null) {
     { const _st = document.getElementById("status-text"); if (_st) _st.textContent = availExternal.length > 0
@@ -402,8 +402,8 @@ function renderEngineCards(availExternal: string[] | null, pdfiumValid: boolean 
   const list = $("engine-list");
   list.innerHTML = "";
 
-  const pdfiumBadge =
-    pdfiumValid === true ? "已安装 · 完整" : "按需自动下载（约 4 MB）";
+  const x2tBadge =
+    x2tValid === true ? "已安装 · 完整" : "按需自动下载（约 46 MB）";
 
   const extBadge =
     availExternal === null
@@ -427,13 +427,13 @@ function renderEngineCards(availExternal: string[] | null, pdfiumValid: boolean 
       detail: "PDF 合并/拆分/压缩/水印、Word 替换/脱敏/瘦身/修复、OFD 转 PDF 零依赖运行。",
     },
     {
-      name: "Pdfium 渲染插件",
-      badge: pdfiumBadge,
-      active: pdfiumValid === true,
+      name: "ONLYOFFICE x2t 全能引擎",
+      badge: x2tBadge,
+      active: x2tValid === true,
       detail:
-        pdfiumValid === true
-          ? "已缓存至 %LOCALAPPDATA%\\Folio\\plugins，离线支持高清 PDF 转图。"
-          : "首次使用「PDF 转图片」前自动校验并下载，也可在「设置」中手动管理。",
+        x2tValid === true
+          ? "已缓存至插件目录，离线支持高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片。"
+          : "单一按需下载插件，解锁高保真 PDF 转 Word / OFD / 转图，可在「设置」中自定义路径。",
     },
     {
       name: "可选外部排版引擎",
@@ -477,9 +477,9 @@ async function refreshEngines(force = true) {
   try {
     const [external, plugins] = await Promise.all([detectEngines(force), getPluginStatus()]);
     const availExternal = external.filter((e) => e.available).map((e) => e.engine);
-    const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
-    renderEngineCards(availExternal, pdfiumValid);
-    showToast("ok", pdfiumValid ? "引擎探测完成，内置核心与 Pdfium 插件均已就绪" : "引擎探测完成，内置核心已就绪");
+    const x2tValid = plugins.some((p) => p.id === "x2t" && p.valid);
+    renderEngineCards(availExternal, x2tValid);
+    showToast("ok", x2tValid ? "引擎探测完成，内置核心与 ONLYOFFICE x2t 均已就绪" : "引擎探测完成，内置核心已就绪");
   } catch {
     showToast("err", "引擎探测失败，请稍后重试");
   } finally {
@@ -831,8 +831,8 @@ async function runTool(action: string) {
     const output = val("conv-p2w-output");
     const engine = val("conv-p2w-engine") || "auto";
     if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
-    const label = engine === "pdf2docx"
-      ? "正在调用 pdf2docx 高保真引擎（首次将自动下载插件）…"
+    const label = engine === "x2t"
+      ? "正在调用 ONLYOFFICE x2t 全能引擎（首次将自动下载插件）…"
       : "正在将 PDF 转换为 Word…";
     const res = await runWithProgress("result-convert", label, () => callIpc("cmd_pdf_to_docx", { input, output, engine }));
     return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
@@ -846,9 +846,9 @@ async function runTool(action: string) {
     if (!input || !output_dir) {
       return showResult("result-convert", false, "请选择源 PDF 文件与输出文件夹。");
     }
-    const check = await verifyPlugin("pdfium");
+    const check = await verifyPlugin("x2t");
     if (!check.data?.valid) {
-      showResult("result-convert", true, "首次使用或依赖不完整：正在自动下载并校验 Pdfium 渲染插件（约 4 MB）…");
+      showResult("result-convert", true, "首次使用或依赖不完整：正在自动下载并校验 ONLYOFFICE x2t 全能引擎（约 46 MB）…");
     }
     const res = await callIpc<string[]>("cmd_pdf_to_images", { input, output_dir, dpi, format });
     if (res.ok) {
@@ -1057,17 +1057,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     const stepEl = $("onboarding-step-plugin");
     const descEl = $("onboarding-plugin-desc");
     const plugins = await getPluginStatus();
-    const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
-    if (pdfiumValid) {
+    const x2tValid = plugins.some((p) => p.id === "x2t" && p.valid);
+    if (x2tValid) {
       stepEl.classList.remove("active");
       stepEl.classList.add("done");
-      descEl.textContent = "Pdfium 高清渲染插件已安装且校验通过，全部功能均已就绪！";
+      descEl.textContent = "ONLYOFFICE x2t 全能转换引擎已安装且校验通过，全部功能均已就绪！";
       dlBtn.classList.add("hidden");
       finBtn.classList.remove("hidden");
     } else {
       stepEl.classList.add("active");
       stepEl.classList.remove("done");
-      descEl.textContent = "用于 PDF 转高清 PNG / JPG / WebP，下载一次永久离线复用";
+      descEl.textContent = "用于高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片，下载一次永久离线复用";
       dlBtn.classList.remove("hidden");
       dlBtn.disabled = false;
       dlBtn.textContent = "立即下载插件";
@@ -1102,25 +1102,17 @@ document.addEventListener("DOMContentLoaded", async () => {
       fill.style.width = `${pct}%`;
       pctEl.textContent = `${pct}%`;
     }, 240);
-    labelEl.textContent = "正在按需下载 Pdfium 渲染插件 (1/2)…";
-    const res1 = await installPlugin("pdfium");
-    let res = res1;
-    if (res1.ok) {
-      pct = Math.max(pct, 55);
-      fill.style.width = `${pct}%`;
-      pctEl.textContent = `${pct}%`;
-      labelEl.textContent = "正在按需下载 pdf2docx 高保真排版引擎 (2/2)…";
-      res = await installPlugin("pdf2docx");
-    }
+    labelEl.textContent = "正在按需下载 ONLYOFFICE x2t 全能转换引擎（约 46 MB）…";
+    const res = await installPlugin("x2t");
     window.clearInterval(timer);
-    if (res1.ok && res.ok) {
+    if (res.ok) {
       fill.style.width = "100%";
       fill.classList.add("done");
       pctEl.textContent = "100%";
-      labelEl.textContent = "Pdfium 与 pdf2docx 按需插件全部下载完成！";
+      labelEl.textContent = "ONLYOFFICE x2t 全能转换引擎下载并校验完成！";
       $("onboarding-step-plugin").classList.remove("active");
       $("onboarding-step-plugin").classList.add("done");
-      $("onboarding-plugin-desc").textContent = "已就绪！PDF 转高清图片与高保真 PDF 转 Word 均已永久离线解锁。";
+      $("onboarding-plugin-desc").textContent = "已就绪！高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片均已永久离线解锁。";
       dlBtn.classList.add("hidden");
       finBtn.classList.remove("hidden");
       renderEngineCards(cachedExternalEngines, true);
@@ -1176,9 +1168,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   $("btn-refresh-plugins").addEventListener("click", async () => {
-    const res = await verifyPlugin("pdfium");
+    const res = await verifyPlugin("x2t");
     await renderPluginManager();
-    showToast(res.data?.valid ? "ok" : "info", res.data?.valid ? "Pdfium 插件完整性校验通过" : "Pdfium 插件未安装或不完整，可点击下载");
+    showToast(res.data?.valid ? "ok" : "info", res.data?.valid ? "ONLYOFFICE x2t 插件完整性校验通过" : "ONLYOFFICE x2t 插件未安装或不完整，可点击下载");
   });
 
   $("btn-refresh-logs").addEventListener("click", async () => {
@@ -1235,8 +1227,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   if (isTauriRuntime()) {
     void getPluginStatus().then((plugins) => {
-      const pdfiumValid = plugins.some((p) => p.id === "pdfium" && p.valid);
-      renderEngineCards(cachedExternalEngines, pdfiumValid);
+      const x2tValid = plugins.some((p) => p.id === "x2t" && p.valid);
+      renderEngineCards(cachedExternalEngines, x2tValid);
     });
     if (currentSettings.auto_check_updates) {
       window.setTimeout(() => void runCheckUpdates(true), 2500);

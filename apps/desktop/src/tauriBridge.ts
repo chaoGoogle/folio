@@ -268,22 +268,13 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
   if (!isTauriRuntime()) {
     return [
       {
-        id: "pdfium",
-        name: "Pdfium 高清渲染插件（PDF 转图片）",
+        id: "x2t",
+        name: "ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）",
         installed: false,
         valid: false,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\pdfium.dll",
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",
         size_bytes: 0,
-        approx_size_mb: 4.0,
-      },
-      {
-        id: "pdf2docx",
-        name: "pdf2docx 高保真排版引擎（PDF 转 Word 零错位）",
-        installed: false,
-        valid: false,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\folio-pdf2docx.exe",
-        size_bytes: 0,
-        approx_size_mb: 28.0,
+        approx_size_mb: 46.0,
       },
     ];
   }
@@ -297,12 +288,12 @@ export async function verifyPlugin(id: string): Promise<IpcResponse<PluginStatus
       ok: true,
       data: {
         id,
-        name: "Pdfium 高清渲染插件",
+        name: "ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）",
         installed: false,
         valid: false,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\pdfium.dll",
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",
         size_bytes: 0,
-        approx_size_mb: 4.0,
+        approx_size_mb: 46.0,
       },
       error: null,
     };

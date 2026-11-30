@@ -1,22 +1,29 @@
-//! High-fidelity layout conversion adapter for PDF -> Word (.docx):
-//! Priority order:
-//! 1. Local `pdf2docx` sidecar CLI (MIT Python/PyMuPDF layout/table/image engine, if installed)
+//! High-fidelity layout conversion adapter powered by ONLYOFFICE `x2t` + native fallbacks:
+//! Priority order for PDF -> Word (.docx):
+//! 1. On-demand ONLYOFFICE `x2t` C++ universal converter (`x2t.exe` / `x2t`)
 //! 2. Windows Microsoft Word COM native PDF reflow (`Word.Application` -> `wdFormatXMLDocument = 16`)
 //! 3. Local LibreOffice Writer PDF Import (`--infilter="writer_pdf_import" --convert-to docx`)
 //! 4. Pure-Rust Layout + Image + Style Engine (`crate::pdf_to_docx`, 100% offline zero-dep)
+//!
+//! Also provides ONLYOFFICE `x2t` adapters for:
+//! - OFD -> PDF (`x2t_ofd_to_pdf`)
+//! - PDF -> PNG / JPG / Long Image (`x2t_pdf_to_images`)
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use image::{GenericImage, GenericImageView, ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ConvertError;
+use crate::ofd_to_pdf::OfdToPdfResult;
 use crate::pdf_to_docx::{pdf_to_docx, PdfToDocxOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PdfToDocxEngine {
-    Pdf2DocxSidecar,
+    OnlyOfficeX2t,
     WordCom,
     LibreOfficeWriterImport,
     RustTextFallback,
@@ -25,7 +32,7 @@ pub enum PdfToDocxEngine {
 impl PdfToDocxEngine {
     pub fn display_label(&self) -> &'static str {
         match self {
-            PdfToDocxEngine::Pdf2DocxSidecar => "pdf2docx 高保真引擎",
+            PdfToDocxEngine::OnlyOfficeX2t => "ONLYOFFICE x2t 全能排版引擎",
             PdfToDocxEngine::WordCom => "Microsoft Word 原生 PDF 重排引擎",
             PdfToDocxEngine::LibreOfficeWriterImport => "LibreOffice Writer 排版引擎",
             PdfToDocxEngine::RustTextFallback => "Folio 内置排版引擎（纯 Rust 图文样式保留）",
@@ -53,7 +60,12 @@ fn find_soffice() -> Option<PathBuf> {
         }
     }
     for cand in ["soffice", "libreoffice", "/usr/bin/soffice", "/usr/bin/libreoffice"] {
-        if Command::new(cand).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        if Command::new(cand)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
             return Some(PathBuf::from(cand));
         }
     }
@@ -69,13 +81,99 @@ fn path_to_file_uri(path: &Path) -> String {
     }
 }
 
-fn find_pdf2docx_cli() -> Option<PathBuf> {
-    for cand in ["pdf2docx", "pdf2docx.exe"] {
-        if Command::new(cand).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
-            return Some(PathBuf::from(cand));
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn build_x2t_command(x2t_bin: &Path) -> Command {
+    let mut cmd = Command::new(x2t_bin);
+    if let Some(dir) = x2t_bin.parent() {
+        cmd.current_dir(dir);
+        #[cfg(target_os = "linux")]
+        {
+            let existing = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+            let new_val = if existing.is_empty() {
+                dir.to_string_lossy().to_string()
+            } else {
+                format!("{}:{}", dir.to_string_lossy(), existing)
+            };
+            cmd.env("LD_LIBRARY_PATH", new_val);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let existing = std::env::var("DYLD_LIBRARY_PATH").unwrap_or_default();
+            let new_val = if existing.is_empty() {
+                dir.to_string_lossy().to_string()
+            } else {
+                format!("{}:{}", dir.to_string_lossy(), existing)
+            };
+            cmd.env("DYLD_LIBRARY_PATH", new_val);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+            let existing = std::env::var("PATH").unwrap_or_default();
+            cmd.env("PATH", format!("{};{}", dir.to_string_lossy(), existing));
+        }
+    } else {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+    }
+    cmd
+}
+
+fn find_x2t_cli() -> Option<PathBuf> {
+    if let Ok(env_bin) = std::env::var("FOLIO_X2T_BIN") {
+        let p = PathBuf::from(env_bin.trim());
+        if p.is_file() {
+            return Some(p);
         }
     }
     None
+}
+
+fn run_x2t_pair(x2t_bin: &Path, input: &Path, output: &Path) -> Result<(), ConvertError> {
+    let in_abs = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
+    let out_abs = if output.is_absolute() {
+        output.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(output)
+    };
+    if let Some(parent) = out_abs.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut cmd = build_x2t_command(x2t_bin);
+    cmd.arg(&in_abs).arg(&out_abs);
+    let out = cmd.output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let detail = stderr
+            .lines()
+            .chain(stdout.lines())
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("x2t 进程非零退出");
+        return Err(ConvertError::PdfError(format!(
+            "ONLYOFFICE x2t 转换失败 (code={:?})：{}",
+            out.status.code(),
+            detail
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -94,7 +192,6 @@ fn try_word_com_pdf_to_docx(input: &Path, output: &Path) -> bool {
     let in_str = in_abs.to_string_lossy().replace('\'', "''");
     let out_str = output.to_string_lossy().replace('\'', "''");
 
-    // Word COM native PDF reflow: Open(FileName, ConfirmConversions=false, ReadOnly=true) -> SaveAs2(..., wdFormatXMLDocument=16)
     let script = format!(
         "$ErrorActionPreference = 'Stop'; \
          $word = New-Object -ComObject Word.Application; \
@@ -134,7 +231,11 @@ fn count_docx_media_images(docx_path: &Path) -> usize {
     let mut count = 0;
     for i in 0..z.len() {
         if let Ok(entry) = z.by_index(i) {
-            if entry.name().map(|n| n.starts_with("word/media/")).unwrap_or(false) {
+            if entry
+                .name()
+                .map(|n| n.starts_with("word/media/"))
+                .unwrap_or(false)
+            {
                 count += 1;
             }
         }
@@ -149,8 +250,8 @@ fn count_pdf_pages(pdf_path: &Path) -> usize {
 }
 
 /// Strictly validate that a generated `.docx` is a valid ZIP OOXML archive containing
-/// `[Content_Types].xml` and `word/document.xml` (prevents WPS/Word COM false positives).
-fn is_valid_docx_archive(path: &Path) -> bool {
+/// `[Content_Types].xml` and `word/document.xml` (prevents false positives).
+pub fn is_valid_docx_archive(path: &Path) -> bool {
     let Ok(file) = fs::File::open(path) else {
         return false;
     };
@@ -173,11 +274,11 @@ pub fn pdf_to_docx_high_fidelity(
     pdf_to_docx_high_fidelity_with_cli(input, output, None)
 }
 
-/// Convert PDF to Word (.docx), optionally preferring an on-demand downloaded `folio-pdf2docx.exe` plugin path.
+/// Convert PDF to Word (.docx), optionally preferring an on-demand downloaded ONLYOFFICE `x2t` binary.
 pub fn pdf_to_docx_high_fidelity_with_cli(
     input: &Path,
     output: &Path,
-    preferred_pdf2docx_cli: Option<&Path>,
+    preferred_x2t_bin: Option<&Path>,
 ) -> Result<HighFidelityDocxResult, ConvertError> {
     if !input.exists() {
         return Err(std::io::Error::new(
@@ -194,32 +295,22 @@ pub fn pdf_to_docx_high_fidelity_with_cli(
 
     let page_count = count_pdf_pages(input);
 
-    // 1. Try on-demand folio-pdf2docx plugin or local pdf2docx CLI first (MIT PyMuPDF layout engine)
-    let cli_opt = preferred_pdf2docx_cli
+    // 1. Try ONLYOFFICE x2t C++ converter first (if installed)
+    let x2t_opt = preferred_x2t_bin
         .filter(|p| p.is_file())
         .map(|p| p.to_path_buf())
-        .or_else(find_pdf2docx_cli);
-    if let Some(cli) = cli_opt {
-        let mut cmd = Command::new(cli);
-        cmd.arg("convert").arg(input).arg(output);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let status = cmd.status();
-        if let Ok(st) = status {
-            if st.success() && is_valid_docx_archive(output) {
-                return Ok(HighFidelityDocxResult {
-                    output_path: output.to_path_buf(),
-                    engine_used: PdfToDocxEngine::Pdf2DocxSidecar,
-                    file_size_bytes: fs::metadata(output)?.len(),
-                    page_count,
-                    images_extracted: count_docx_media_images(output),
-                });
-            } else {
-                let _ = fs::remove_file(output);
-            }
+        .or_else(find_x2t_cli);
+    if let Some(x2t_bin) = x2t_opt {
+        if run_x2t_pair(&x2t_bin, input, output).is_ok() && is_valid_docx_archive(output) {
+            return Ok(HighFidelityDocxResult {
+                output_path: output.to_path_buf(),
+                engine_used: PdfToDocxEngine::OnlyOfficeX2t,
+                file_size_bytes: fs::metadata(output)?.len(),
+                page_count,
+                images_extracted: count_docx_media_images(output),
+            });
+        } else {
+            let _ = fs::remove_file(output);
         }
     }
 
@@ -240,7 +331,10 @@ pub fn pdf_to_docx_high_fidelity_with_cli(
         let tmp_out_dir = std::env::temp_dir().join(format!("lo_hf_out_{}", std::process::id()));
         let _ = fs::create_dir_all(&tmp_out_dir);
         let status = Command::new(soffice)
-            .arg(format!("-env:UserInstallation={}", path_to_file_uri(&tmp_profile)))
+            .arg(format!(
+                "-env:UserInstallation={}",
+                path_to_file_uri(&tmp_profile)
+            ))
             .arg("--headless")
             .arg("--nologo")
             .arg("--nofirststartwizard")
@@ -253,7 +347,10 @@ pub fn pdf_to_docx_high_fidelity_with_cli(
             .env("HOME", std::env::temp_dir())
             .status();
 
-        let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+        let stem = input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("output");
         let generated = tmp_out_dir.join(format!("{stem}.docx"));
         let ok = status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
         if ok {
@@ -283,18 +380,17 @@ pub fn pdf_to_docx_high_fidelity_with_cli(
     })
 }
 
-
-/// Convert PDF to Word (.docx) with an explicit engine mode for A/B comparison:
-/// `"auto"` | `"pdf2docx"` | `"word_com"` | `"libreoffice"` | `"rust"`
+/// Convert PDF to Word (.docx) with an explicit engine mode:
+/// `"auto"` | `"x2t"` | `"word_com"` | `"libreoffice"` | `"rust"`
 pub fn pdf_to_docx_with_engine(
     input: &Path,
     output: &Path,
     engine_mode: &str,
-    preferred_pdf2docx_cli: Option<&Path>,
+    preferred_x2t_bin: Option<&Path>,
 ) -> Result<HighFidelityDocxResult, ConvertError> {
     let mode = engine_mode.trim().to_ascii_lowercase();
     if mode.is_empty() || mode == "auto" {
-        return pdf_to_docx_high_fidelity_with_cli(input, output, preferred_pdf2docx_cli);
+        return pdf_to_docx_high_fidelity_with_cli(input, output, preferred_x2t_bin);
     }
 
     if !input.exists() {
@@ -312,37 +408,30 @@ pub fn pdf_to_docx_with_engine(
     let page_count = count_pdf_pages(input);
 
     match mode.as_str() {
-        "pdf2docx" => {
-            let cli = preferred_pdf2docx_cli
+        "x2t" => {
+            let x2t_bin = preferred_x2t_bin
                 .filter(|p| p.is_file())
                 .map(|p| p.to_path_buf())
-                .or_else(find_pdf2docx_cli)
+                .or_else(find_x2t_cli)
                 .ok_or_else(|| {
                     ConvertError::PdfError(
-                        "未检测到 pdf2docx 高保真插件，请先在「设置 → 按需渲染依赖管理」中下载".to_string(),
+                        "未检测到 ONLYOFFICE x2t 插件，请先在「设置 → 按需插件管理」中下载".to_string(),
                     )
                 })?;
-            let mut cmd = Command::new(cli);
-            cmd.arg("convert").arg(input).arg(output);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let out = cmd.output()?;
-            if out.status.success() && is_valid_docx_archive(output) {
+            run_x2t_pair(&x2t_bin, input, output)?;
+            if is_valid_docx_archive(output) {
                 Ok(HighFidelityDocxResult {
                     output_path: output.to_path_buf(),
-                    engine_used: PdfToDocxEngine::Pdf2DocxSidecar,
+                    engine_used: PdfToDocxEngine::OnlyOfficeX2t,
                     file_size_bytes: fs::metadata(output)?.len(),
                     page_count,
                     images_extracted: count_docx_media_images(output),
                 })
             } else {
                 let _ = fs::remove_file(output);
-                let err_tail = String::from_utf8_lossy(&out.stderr);
-                let detail = err_tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("输出文件无效");
-                Err(ConvertError::PdfError(format!("pdf2docx 引擎转换失败：{}", detail)))
+                Err(ConvertError::PdfError(
+                    "ONLYOFFICE x2t 转换输出的 .docx 校验失败".to_string(),
+                ))
             }
         }
         "word_com" => {
@@ -357,7 +446,8 @@ pub fn pdf_to_docx_with_engine(
             } else {
                 let _ = fs::remove_file(output);
                 Err(ConvertError::PdfError(
-                    "Microsoft Word 原生重排引擎不可用或输出校验失败（需本机安装正版 Microsoft Word）".to_string(),
+                    "Microsoft Word 原生重排引擎不可用或输出校验失败（需本机安装正版 Microsoft Word）"
+                        .to_string(),
                 ))
             }
         }
@@ -369,7 +459,10 @@ pub fn pdf_to_docx_with_engine(
             let tmp_out_dir = std::env::temp_dir().join(format!("lo_hf_out_{}", std::process::id()));
             let _ = fs::create_dir_all(&tmp_out_dir);
             let status = Command::new(soffice)
-                .arg(format!("-env:UserInstallation={}", path_to_file_uri(&tmp_profile)))
+                .arg(format!(
+                    "-env:UserInstallation={}",
+                    path_to_file_uri(&tmp_profile)
+                ))
                 .arg("--headless")
                 .arg("--nologo")
                 .arg("--nofirststartwizard")
@@ -381,9 +474,13 @@ pub fn pdf_to_docx_with_engine(
                 .arg(input)
                 .env("HOME", std::env::temp_dir())
                 .status();
-            let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+            let stem = input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("output");
             let generated = tmp_out_dir.join(format!("{stem}.docx"));
-            let ok = status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
+            let ok =
+                status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
             if ok {
                 fs::copy(&generated, output)?;
                 let _ = fs::remove_dir_all(&tmp_out_dir);
@@ -398,7 +495,9 @@ pub fn pdf_to_docx_with_engine(
             } else {
                 let _ = fs::remove_dir_all(&tmp_out_dir);
                 let _ = fs::remove_dir_all(&tmp_profile);
-                Err(ConvertError::PdfError("LibreOffice PDF 导入转换失败或输出文件无效".to_string()))
+                Err(ConvertError::PdfError(
+                    "LibreOffice PDF 导入转换失败或输出文件无效".to_string(),
+                ))
             }
         }
         "rust" => {
@@ -411,8 +510,204 @@ pub fn pdf_to_docx_with_engine(
                 images_extracted: res.images_extracted,
             })
         }
-        other => Err(ConvertError::PdfError(format!("不支持的 PDF 转 Word 引擎模式: {other}"))),
+        other => Err(ConvertError::PdfError(format!(
+            "不支持的 PDF 转 Word 引擎模式: {other}"
+        ))),
     }
+}
+
+/// Convert OFD -> PDF using ONLYOFFICE `x2t` native `OFDFile.dll` / `libOFDFile.so`.
+pub fn x2t_ofd_to_pdf(
+    x2t_bin: &Path,
+    input: &Path,
+    output: &Path,
+) -> Result<OfdToPdfResult, ConvertError> {
+    if !input.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file not found: {}", input.display()),
+        )
+        .into());
+    }
+    run_x2t_pair(x2t_bin, input, output)?;
+    let doc = lopdf::Document::load(output).map_err(|e| {
+        let _ = fs::remove_file(output);
+        ConvertError::PdfError(format!("ONLYOFFICE x2t 输出的 PDF 校验失败: {e}"))
+    })?;
+    let page_count = doc.get_pages().len().max(1);
+    let file_size_bytes = fs::metadata(output)?.len();
+    Ok(OfdToPdfResult {
+        output_path: output.to_path_buf(),
+        page_count,
+        extracted_text_blocks: 0,
+        file_size_bytes,
+    })
+}
+
+fn extract_numeric_index(name: &str) -> usize {
+    let digits: String = name.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse::<usize>().unwrap_or(usize::MAX)
+}
+
+/// Render PDF pages to PNG/JPG (or stitched long image) using ONLYOFFICE `x2t` XML `<TaskQueueDataConvert>`.
+pub fn x2t_pdf_to_images(
+    x2t_bin: &Path,
+    input: &Path,
+    output_dir: &Path,
+    format: &str,
+    dpi: u32,
+    long_image: bool,
+) -> Result<Vec<PathBuf>, ConvertError> {
+    if !input.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file not found: {}", input.display()),
+        )
+        .into());
+    }
+    fs::create_dir_all(output_dir)?;
+
+    let fmt_lower = format.trim().to_ascii_lowercase();
+    let is_jpg = fmt_lower == "jpg" || fmt_lower == "jpeg";
+    let ext = if is_jpg { "jpg" } else { "png" };
+    // OfficeFileFormats.h: AVS_OFFICESTUDIO_FILE_IMAGE_JPG = 1025 (0x401), PNG = 1029 (0x405)
+    let format_code = if is_jpg { 1025 } else { 1029 };
+    // Thumbnail format enum: 3 = JPG, 4 = PNG
+    let thumb_fmt = if is_jpg { 3 } else { 4 };
+    let clamped_dpi = dpi.clamp(72, 300);
+    let target_w = ((8.27 * clamped_dpi as f64).round() as u32).max(595);
+    let target_h = ((11.69 * clamped_dpi as f64).round() as u32).max(842);
+
+    let tmp_dir = tempfile::tempdir()?;
+    let in_abs = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
+    let raw_out = tmp_dir.path().join(format!("pages.{ext}"));
+    let xml_path = tmp_dir.path().join("params.xml");
+
+    let xml_body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<TaskQueueDataConvert xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <m_sFileFrom>{}</m_sFileFrom>
+  <m_sFileTo>{}</m_sFileTo>
+  <m_nFormatTo>{}</m_nFormatTo>
+  <m_oThumbnail>
+    <format>{}</format>
+    <aspect>2</aspect>
+    <first>false</first>
+    <width>{}</width>
+    <height>{}</height>
+  </m_oThumbnail>
+</TaskQueueDataConvert>"#,
+        xml_escape(&in_abs.to_string_lossy()),
+        xml_escape(&raw_out.to_string_lossy()),
+        format_code,
+        thumb_fmt,
+        target_w,
+        target_h
+    );
+    fs::write(&xml_path, xml_body)?;
+
+    let mut cmd = build_x2t_command(x2t_bin);
+    cmd.arg(&xml_path);
+    let out = cmd.output()?;
+    if !out.status.success() || !raw_out.is_file() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(ConvertError::PdfError(format!(
+            "ONLYOFFICE x2t PDF 转图片失败 (code={:?})：{}",
+            out.status.code(),
+            stderr.trim()
+        )));
+    }
+
+    // Check magic bytes: multi-page x2t writes a ZIP archive containing image1.png, image2.png...
+    let mut magic = [0u8; 4];
+    {
+        let mut f = fs::File::open(&raw_out)?;
+        let _ = f.read(&mut magic)?;
+    }
+
+    let mut page_files: Vec<PathBuf> = Vec::new();
+    if magic == [b'P', b'K', 0x03, 0x04] {
+        let f = fs::File::open(&raw_out)?;
+        let mut archive = zip::ZipArchive::new(f)
+            .map_err(|e| ConvertError::PdfError(format!("解压 x2t 图片归档失败: {e}")))?;
+        let mut entries: Vec<(usize, usize)> = Vec::new();
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                if let Ok(name) = entry.name() {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+                    {
+                        entries.push((extract_numeric_index(&name), i));
+                    }
+                }
+            }
+        }
+        entries.sort_by_key(|(idx, orig)| (*idx, *orig));
+        for (page_no, (_, zip_idx)) in entries.into_iter().enumerate() {
+            let mut entry = archive
+                .by_index(zip_idx)
+                .map_err(|e| ConvertError::PdfError(format!("读取图片条目失败: {e}")))?;
+            let dest = output_dir.join(format!("page_{:03}.{ext}", page_no + 1));
+            let mut out_f = fs::File::create(&dest)?;
+            std::io::copy(&mut entry, &mut out_f)?;
+            page_files.push(dest);
+        }
+    } else {
+        let dest = output_dir.join(format!("page_001.{ext}"));
+        fs::copy(&raw_out, &dest)?;
+        page_files.push(dest);
+    }
+
+    if page_files.is_empty() {
+        return Err(ConvertError::PdfError(
+            "ONLYOFFICE x2t 未导出任何图片页面".to_string(),
+        ));
+    }
+
+    if long_image {
+        let mut decoded = Vec::with_capacity(page_files.len());
+        let mut max_w = 0u32;
+        let mut total_h = 0u32;
+        for p in &page_files {
+            let img = image::open(p)
+                .map_err(|e| ConvertError::PdfError(format!("读取渲染图片失败: {e}")))?;
+            let (w, h) = img.dimensions();
+            max_w = max_w.max(w);
+            total_h = total_h.saturating_add(h);
+            decoded.push(img.to_rgba8());
+        }
+        let mut canvas = RgbaImage::from_pixel(max_w, total_h, image::Rgba([255, 255, 255, 255]));
+        let mut y_offset = 0u32;
+        for img in &decoded {
+            let x_offset = (max_w.saturating_sub(img.width())) / 2;
+            canvas
+                .copy_from(img, x_offset, y_offset)
+                .map_err(|e| ConvertError::PdfError(format!("拼接长图失败: {e}")))?;
+            y_offset = y_offset.saturating_add(img.height());
+        }
+        let long_path = output_dir.join(format!("long_image.{ext}"));
+        let img_fmt = if is_jpg {
+            ImageFormat::Jpeg
+        } else {
+            ImageFormat::Png
+        };
+        if is_jpg {
+            image::DynamicImage::ImageRgba8(canvas)
+                .to_rgb8()
+                .save_with_format(&long_path, img_fmt)
+                .map_err(|e| ConvertError::PdfError(format!("保存长图失败: {e}")))?;
+        } else {
+            canvas
+                .save_with_format(&long_path, img_fmt)
+                .map_err(|e| ConvertError::PdfError(format!("保存长图失败: {e}")))?;
+        }
+        for p in &page_files {
+            let _ = fs::remove_file(p);
+        }
+        return Ok(vec![long_path]);
+    }
+
+    Ok(page_files)
 }
 
 #[cfg(test)]
@@ -421,12 +716,7 @@ mod tests {
     use lopdf::{dictionary, Document, Object, Stream};
     use tempfile::tempdir;
 
-    #[test]
-    fn test_pdf_to_docx_high_fidelity_uses_libreoffice_or_sidecar() {
-        let dir = tempdir().unwrap();
-        let pdf = dir.path().join("hf_layout.pdf");
-        let out = dir.path().join("hf_layout.docx");
-
+    fn make_test_pdf(path: &Path, pages: &[&str]) {
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();
         let font_id = doc.add_object(dictionary! {
@@ -434,34 +724,97 @@ mod tests {
             "Subtype" => "Type1",
             "BaseFont" => "Helvetica",
         });
-        let content = b"BT /F1 18 Tf 72 720 Td (High Fidelity Layout Test) Tj ET".to_vec();
-        let cid = doc.add_object(Stream::new(dictionary! {}, content));
-        let pid = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
-            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
-            "Contents" => cid,
-        });
+        let mut kids = Vec::new();
+        for text in pages {
+            let content = format!("BT /F1 18 Tf 72 720 Td ({text}) Tj ET").into_bytes();
+            let cid = doc.add_object(Stream::new(dictionary! {}, content));
+            let pid = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                "Contents" => cid,
+            });
+            kids.push(pid.into());
+        }
         doc.objects.insert(
             pages_id,
             Object::Dictionary(dictionary! {
                 "Type" => "Pages",
-                "Kids" => vec![pid.into()],
-                "Count" => 1,
+                "Kids" => kids,
+                "Count" => pages.len() as i64,
             }),
         );
         let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
         doc.trailer.set("Root", catalog_id);
-        doc.save(&pdf).unwrap();
+        doc.save(path).unwrap();
+    }
+
+    #[test]
+    fn test_pdf_to_docx_high_fidelity_uses_best_available_engine() {
+        let dir = tempdir().unwrap();
+        let pdf = dir.path().join("hf_layout.pdf");
+        let out = dir.path().join("hf_layout.docx");
+        make_test_pdf(&pdf, &["High Fidelity Layout Test"]);
 
         let res = pdf_to_docx_high_fidelity(&pdf, &out).unwrap();
         assert!(out.exists() && res.file_size_bytes > 500);
-        let archive = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
-        assert!(archive.len() > 2);
+        assert!(is_valid_docx_archive(&out));
         println!(
             "[HF PDF->DOCX] engine_used={:?}, size={}B",
             res.engine_used, res.file_size_bytes
         );
+    }
+
+    #[test]
+    fn test_x2t_end_to_end_when_binary_provided() {
+        let Some(x2t_bin) = find_x2t_cli() else {
+            println!("FOLIO_X2T_BIN not set, skipping live x2t E2E test");
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let pdf = dir.path().join("two_page.pdf");
+        make_test_pdf(&pdf, &["Folio X2T Page One", "Folio X2T Page Two"]);
+
+        // 1. PDF -> DOCX
+        let docx = dir.path().join("out.docx");
+        let r_docx = pdf_to_docx_with_engine(&pdf, &docx, "x2t", Some(&x2t_bin)).unwrap();
+        assert_eq!(r_docx.engine_used, PdfToDocxEngine::OnlyOfficeX2t);
+        assert!(is_valid_docx_archive(&docx));
+
+        // 2. Multi-page PDF -> PNG
+        let img_dir = dir.path().join("imgs");
+        let imgs = x2t_pdf_to_images(&x2t_bin, &pdf, &img_dir, "png", 150, false).unwrap();
+        assert_eq!(imgs.len(), 2);
+        for img in &imgs {
+            assert!(fs::metadata(img).unwrap().len() > 500);
+        }
+
+        // 3. Multi-page PDF -> Long PNG
+        let long_dir = dir.path().join("long");
+        let long_imgs = x2t_pdf_to_images(&x2t_bin, &pdf, &long_dir, "png", 150, true).unwrap();
+        assert_eq!(long_imgs.len(), 1);
+        let stitched = image::open(&long_imgs[0]).unwrap();
+        assert!(stitched.height() > 1500);
+
+        // 4. OFD -> PDF
+        let ofd = dir.path().join("sample.ofd");
+        {
+            let f = fs::File::create(&ofd).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("OFD.xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, br#"<?xml version="1.0" encoding="UTF-8"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016" DocType="OFD" Version="1.1"><ofd:DocBody><ofd:DocInfo><ofd:DocID>1</ofd:DocID></ofd:DocInfo><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>"#).unwrap();
+            z.start_file("Doc_0/Document.xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, br#"<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:MaxUnitID>10</ofd:MaxUnitID><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>"#).unwrap();
+            z.start_file("Doc_0/Pages/Page_0/Content.xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, br#"<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer ID="2"><ofd:TextObject ID="3" Boundary="20 30 150 15" Font="1" Size="6"><ofd:TextCode X="0" Y="5">OFD X2T Test</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>"#).unwrap();
+            z.finish().unwrap();
+        }
+        let ofd_pdf = dir.path().join("ofd.pdf");
+        let r_ofd = x2t_ofd_to_pdf(&x2t_bin, &ofd, &ofd_pdf).unwrap();
+        assert_eq!(r_ofd.page_count, 1);
+        assert!(r_ofd.file_size_bytes > 500);
+        println!("[X2T E2E] PDF->DOCX, PDF->PNG(2p), PDF->LongPNG, OFD->PDF: ALL PASS");
     }
 }

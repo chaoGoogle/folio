@@ -185,7 +185,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") {
                 let lower = asset.name.to_lowercase();
                 if arch_hints.is_empty() || arch_hints.iter().any(|h| lower.contains(h)) {
                     return Some((&asset.name, &asset.url, asset.size));
@@ -196,7 +196,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") {
                 return Some((&asset.name, &asset.url, asset.size));
             }
         }
@@ -709,8 +709,7 @@ fn find_plugin_status(id: &str) -> Option<plugins::PluginStatus> {
 async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         match id.as_str() {
-            "pdfium" => { let _ = plugins::verify_pdfium(); }
-            "pdf2docx" => { let _ = plugins::verify_pdf2docx(); }
+            "x2t" => { let _ = plugins::verify_x2t(); }
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         }
         match find_plugin_status(&id) {
@@ -726,8 +725,7 @@ async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         let settings = storage::load_settings();
         let res = match id.as_str() {
-            "pdfium" => plugins::install_pdfium(settings.use_cn_mirror),
-            "pdf2docx" => plugins::install_pdf2docx(settings.use_cn_mirror),
+            "x2t" => plugins::install_x2t(settings.use_cn_mirror),
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         };
         match res {
@@ -748,8 +746,7 @@ async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
 async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         let res = match id.as_str() {
-            "pdfium" => plugins::delete_pdfium(),
-            "pdf2docx" => plugins::delete_pdf2docx(),
+            "x2t" => plugins::delete_x2t(),
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         };
         match res {
@@ -767,13 +764,13 @@ async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
 }
 
 #[tauri::command]
-async fn cmd_pdf_to_images(mut req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
+async fn cmd_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
     blocking(move || {
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output_dir.clone();
         let settings = storage::load_settings();
-        let pdfium_lib = match plugins::ensure_pdfium(settings.use_cn_mirror) {
+        let x2t_bin = match plugins::ensure_x2t(settings.use_cn_mirror) {
             Ok(p) => p,
             Err(e) => {
                 let fail: IpcResponse<Vec<String>> = IpcResponse::fail(e);
@@ -781,9 +778,20 @@ async fn cmd_pdf_to_images(mut req: PdfToImagesReq) -> IpcResponse<Vec<String>> 
                 return fail;
             }
         };
-        req.pdfium_lib_path = Some(pdfium_lib.to_string_lossy().to_string());
-        let res = ipc_pdf_to_images(req);
-        let summary = format!("导出 {} 张图片", res.data.as_ref().map(|v| v.len()).unwrap_or(0));
+        let res = match core_convert::x2t_pdf_to_images(
+            &x2t_bin,
+            &PathBuf::from(&req.input),
+            &PathBuf::from(&req.output_dir),
+            &req.format,
+            req.dpi,
+            false,
+        ) {
+            Ok(paths) => IpcResponse::success(
+                paths.into_iter().map(|p| p.to_string_lossy().to_string()).collect(),
+            ),
+            Err(e) => IpcResponse::fail(e),
+        };
+        let summary = format!("导出 {} 张图片（ONLYOFFICE x2t）", res.data.as_ref().map(|v| v.len()).unwrap_or(0));
         record_tool_run("pdf-to-images", "PDF 转图片", inputs, output, started, &res, summary);
         res
     })
@@ -842,43 +850,13 @@ async fn cmd_remove_watermark(req: PathPairReq) -> IpcResponse<usize> {
     blocking(move || ipc_remove_watermark(req)).await
 }
 
-fn run_mupdf_plugin(cli: &std::path::Path, args: &[&str]) -> bool {
-    let mut cmd = std::process::Command::new(cli);
-    cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
-}
-
 #[tauri::command]
 async fn cmd_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
     blocking(move || {
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let orig_bytes = std::fs::metadata(&req.input).map(|m| m.len()).unwrap_or(0);
-
-        // Prefer MuPDF deep compression when folio-pdf2docx plugin is installed
-        let mupdf_ok = if let Ok(cli) = plugins::verify_pdf2docx() {
-            run_mupdf_plugin(&cli, &["compress", &req.input, &req.output])
-                && std::fs::metadata(&req.output).map(|m| m.len() > 100).unwrap_or(false)
-        } else {
-            false
-        };
-
-        let res = if mupdf_ok {
-            let comp_bytes = std::fs::metadata(&req.output).map(|m| m.len()).unwrap_or(orig_bytes);
-            IpcResponse::success(CompressPdfData {
-                original_bytes: orig_bytes,
-                compressed_bytes: comp_bytes,
-                pruned_objects: 0,
-            })
-        } else {
-            ipc_compress_pdf(req)
-        };
+        let res = ipc_compress_pdf(req);
         let summary = res
             .data
             .as_ref()
@@ -965,30 +943,7 @@ async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfT
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-
-        // Prefer MuPDF structured Markdown + table extraction when folio-pdf2docx plugin is installed
-        let mupdf_md = if let Ok(cli) = plugins::verify_pdf2docx() {
-            if run_mupdf_plugin(&cli, &["to-md", &req.input, &req.output]) {
-                std::fs::read_to_string(&req.output).ok().filter(|s| !s.trim().is_empty())
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let res = if let Some(markdown) = mupdf_md {
-            let pages = markdown.matches("## Page ").count().max(1);
-            let char_count = markdown.chars().count();
-            IpcResponse::success(core_convert::PdfToMarkdownResult {
-                markdown,
-                total_pages: pages,
-                extracted_pages: pages,
-                char_count,
-            })
-        } else {
-            ipc_pdf_to_markdown(req)
-        };
+        let res = ipc_pdf_to_markdown(req);
         let summary = res
             .data
             .as_ref()
@@ -1015,9 +970,9 @@ async fn cmd_pdf_to_docx(req: PdfToDocxCmdReq) -> IpcResponse<core_convert::PdfT
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
         let engine_mode = req.engine.unwrap_or_else(|| "auto".to_string());
-        let pdf2docx_cli = if engine_mode.eq_ignore_ascii_case("pdf2docx") {
+        let x2t_bin = if engine_mode.eq_ignore_ascii_case("x2t") {
             let settings = storage::load_settings();
-            match plugins::verify_pdf2docx().or_else(|_| plugins::install_pdf2docx(settings.use_cn_mirror)) {
+            match plugins::ensure_x2t(settings.use_cn_mirror) {
                 Ok(p) => Some(p),
                 Err(e) => {
                     let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
@@ -1026,13 +981,13 @@ async fn cmd_pdf_to_docx(req: PdfToDocxCmdReq) -> IpcResponse<core_convert::PdfT
                 }
             }
         } else {
-            plugins::verify_pdf2docx().ok()
+            plugins::verify_x2t().ok()
         };
         let res = match core_convert::pdf_to_docx_with_engine(
             &PathBuf::from(&req.input),
             &PathBuf::from(&req.output),
             &engine_mode,
-            pdf2docx_cli.as_deref(),
+            x2t_bin.as_deref(),
         ) {
             Ok(hf) => IpcResponse::success(core_convert::PdfToDocxResult {
                 output_path: hf.output_path,
@@ -1061,7 +1016,16 @@ async fn cmd_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfR
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let res = ipc_ofd_to_pdf(req);
+        // Prefer ONLYOFFICE x2t native OFDFile.dll when installed; fallback to pure Rust
+        let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
+            core_convert::x2t_ofd_to_pdf(&x2t_bin, &PathBuf::from(&req.input), &PathBuf::from(&req.output)).ok()
+        } else {
+            None
+        };
+        let res = match x2t_res {
+            Some(r) => IpcResponse::success(r),
+            None => ipc_ofd_to_pdf(req),
+        };
         let summary = res
             .data
             .as_ref()
