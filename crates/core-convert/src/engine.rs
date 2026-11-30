@@ -16,6 +16,7 @@ pub enum ConvertEngine {
 }
 
 impl std::fmt::Display for ConvertEngine {
+    /// 格式化输出 `engine` 对象的可读文本表示。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConvertEngine::WordCom => write!(f, "word_com"),
@@ -44,6 +45,7 @@ pub struct WordToPdfOptions {
 }
 
 impl Default for WordToPdfOptions {
+    /// 返回 `engine` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             preferred_engine: None,
@@ -71,6 +73,7 @@ pub fn detect_available_engines() -> Vec<EngineInfo> {
     ]
 }
 
+/// 检测 `word com`（所属模块：`engine`）。
 fn detect_word_com() -> EngineInfo {
     #[cfg(windows)]
     {
@@ -100,6 +103,7 @@ fn detect_word_com() -> EngineInfo {
     }
 }
 
+/// 检测 `wps com`（所属模块：`engine`）。
 fn detect_wps_com() -> EngineInfo {
     #[cfg(windows)]
     {
@@ -131,6 +135,7 @@ fn detect_wps_com() -> EngineInfo {
     }
 }
 
+/// 检测 `libreoffice`（所属模块：`engine`）。
 fn detect_libreoffice() -> EngineInfo {
     if let Some(path) = find_libreoffice_binary() {
         EngineInfo {
@@ -149,6 +154,7 @@ fn detect_libreoffice() -> EngineInfo {
     }
 }
 
+/// 判断是否 `windows com progid available`（所属模块：`engine`）。
 #[cfg(windows)]
 fn is_windows_com_progid_available(prog_id: &str) -> bool {
     use winreg::enums::HKEY_CLASSES_ROOT;
@@ -158,6 +164,7 @@ fn is_windows_com_progid_available(prog_id: &str) -> bool {
         .is_ok()
 }
 
+/// 查找 `executable in path`（所属模块：`engine`）。
 fn find_executable_in_path(candidates: &[&str]) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
@@ -171,6 +178,7 @@ fn find_executable_in_path(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
+/// 查找 `libreoffice binary`（所属模块：`engine`）。
 fn find_libreoffice_binary() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -311,6 +319,7 @@ pub fn word_to_pdf(
     Err(last_err.unwrap_or(ConvertError::NoAvailableEngine))
 }
 
+/// 解析确定 `engine order`（所属模块：`engine`）。
 fn resolve_engine_order(detected: &[EngineInfo], options: &WordToPdfOptions) -> Vec<EngineInfo> {
     let mut ordered = Vec::new();
     if let Some(pref) = options.preferred_engine {
@@ -329,6 +338,7 @@ fn resolve_engine_order(detected: &[EngineInfo], options: &WordToPdfOptions) -> 
     ordered
 }
 
+/// 去除 `win verbatim prefix`（所属模块：`engine`）。
 #[cfg(windows)]
 fn strip_win_verbatim_prefix(path: PathBuf) -> PathBuf {
     let s = path.to_string_lossy();
@@ -341,6 +351,7 @@ fn strip_win_verbatim_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
+/// 执行 `windows com`（所属模块：`engine`）。
 #[cfg(windows)]
 fn run_windows_com(prog_id: &str, input: &Path, output_pdf: &Path) -> Result<(), ConvertError> {
     use std::os::windows::process::CommandExt;
@@ -380,6 +391,7 @@ fn run_windows_com(prog_id: &str, input: &Path, output_pdf: &Path) -> Result<(),
     Ok(())
 }
 
+/// 执行 `windows com`（所属模块：`engine`）。
 #[cfg(not(windows))]
 fn run_windows_com(prog_id: &str, _input: &Path, _output_pdf: &Path) -> Result<(), ConvertError> {
     Err(ConvertError::EngineExecutionFailed {
@@ -388,6 +400,7 @@ fn run_windows_com(prog_id: &str, _input: &Path, _output_pdf: &Path) -> Result<(
     })
 }
 
+/// 执行 `libreoffice convert`（所属模块：`engine`）。
 fn run_libreoffice_convert(
     soffice_bin: &Path,
     input: &Path,

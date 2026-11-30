@@ -17,6 +17,7 @@ pub struct MergeOptions {
 }
 
 impl Default for MergeOptions {
+    /// 返回 `merge` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             insert_page_break: true,
@@ -37,6 +38,7 @@ const PAGE_BREAK_XML: &[u8] =
 /// Merges multiple `.docx` files into a single valid `.docx` file.
 /// Uses the first input as the base template, appends subsequent `<w:body>` contents
 /// (excluding trailing `<w:sectPr>`), and remaps embedded media filenames and `rId` references.
+/// 合并 `docx`（所属模块：`merge`）。
 pub fn merge_docx(
     inputs: &[PathBuf],
     output: &Path,
@@ -151,6 +153,7 @@ pub fn merge_docx(
     })
 }
 
+/// 查找 `max rid`（所属模块：`merge`）。
 fn find_max_rid(rels_xml: &[u8]) -> usize {
     let mut max_id = 0usize;
     if rels_xml.is_empty() {
@@ -166,7 +169,7 @@ fn find_max_rid(rels_xml: &[u8]) -> usize {
             {
                 for attr in e.attributes().flatten() {
                     if attr.key.as_ref() == b"Id" {
-                        if let Ok(val) = attr.unescape_value() {
+                        if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                             if let Some(num_str) = val.strip_prefix("rId") {
                                 if let Ok(n) = num_str.parse::<usize>() {
                                     max_id = max_id.max(n);
@@ -183,6 +186,7 @@ fn find_max_rid(rels_xml: &[u8]) -> usize {
     max_id
 }
 
+/// 解析 `relationships`（所属模块：`merge`）。
 fn parse_relationships(rels_xml: &[u8]) -> Result<HashMap<String, (String, String)>> {
     let mut map = HashMap::new();
     if rels_xml.is_empty() {
@@ -201,9 +205,9 @@ fn parse_relationships(rels_xml: &[u8]) -> Result<HashMap<String, (String, Strin
                 let mut target = String::new();
                 for attr in e.attributes().flatten() {
                     match attr.key.as_ref() {
-                        b"Id" => id = attr.unescape_value()?.into_owned(),
-                        b"Type" => rel_type = attr.unescape_value()?.into_owned(),
-                        b"Target" => target = attr.unescape_value()?.into_owned(),
+                        b"Id" => id = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned(),
+                        b"Type" => rel_type = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned(),
+                        b"Target" => target = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned(),
                         _ => {}
                     }
                 }
@@ -218,6 +222,7 @@ fn parse_relationships(rels_xml: &[u8]) -> Result<HashMap<String, (String, Strin
     Ok(map)
 }
 
+/// 提取 `body inner xml`（所属模块：`merge`）。
 fn extract_body_inner_xml(
     doc_xml: &[u8],
     rid_remap: &HashMap<String, String>,
@@ -297,6 +302,7 @@ fn extract_body_inner_xml(
     Ok(writer.into_inner().into_inner())
 }
 
+/// 执行 `remap event rids` 内部处理逻辑（所属模块：`merge`）。
 fn remap_event_rids(
     e: BytesStart<'static>,
     rid_remap: &HashMap<String, String>,
@@ -308,7 +314,7 @@ fn remap_event_rids(
     rebuilt.clear_attributes();
     for attr in e.attributes().flatten() {
         if matches!(attr.key.as_ref(), b"r:embed" | b"r:id" | b"r:link") {
-            let val = attr.unescape_value()?.into_owned();
+            let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned();
             if let Some(new_id) = rid_remap.get(&val) {
                 rebuilt.push_attribute((attr.key.as_ref(), new_id.as_bytes()));
             } else {
@@ -321,6 +327,7 @@ fn remap_event_rids(
     Ok(rebuilt)
 }
 
+/// 执行 `inject fragments into body` 内部处理逻辑（所属模块：`merge`）。
 fn inject_fragments_into_body(doc_xml: &[u8], fragments: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut doc_str = String::from_utf8(doc_xml.to_vec())?;
     let combined: String = fragments
@@ -356,6 +363,7 @@ fn inject_fragments_into_body(doc_xml: &[u8], fragments: &[Vec<u8>]) -> Result<V
     Ok(doc_str.into_bytes())
 }
 
+/// 追加 `relationships`（所属模块：`merge`）。
 fn append_relationships(
     rels_xml: &[u8],
     new_rels: &[(String, String, String)],

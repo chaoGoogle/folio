@@ -21,6 +21,7 @@ const GITHUB_REPO: &str = "chaoGoogle/folio";
 
 static ENGINE_CACHE: Mutex<Option<Vec<core_convert::EngineInfo>>> = Mutex::new(None);
 
+/// 将阻塞型文件处理或网络任务放入 Tokio 阻塞线程池执行，避免卡住主线程。
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> IpcResponse<T> + Send + 'static,
 ) -> IpcResponse<T> {
@@ -29,6 +30,7 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| IpcResponse::fail(format!("后台任务异常: {}", e)))
 }
 
+/// 记录 `tool run`（所属模块：`lib`）。
 fn record_tool_run<T>(
     tool: &str,
     tool_label: &str,
@@ -156,6 +158,7 @@ pub struct PullUpdateResult {
     pub silent_inplace: bool,
 }
 
+/// 解析 `semver`（所属模块：`lib`）。
 fn parse_semver(v: &str) -> (u64, u64, u64) {
     let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
     let main = clean.split('-').next().unwrap_or(clean);
@@ -167,6 +170,7 @@ fn parse_semver(v: &str) -> (u64, u64, u64) {
     )
 }
 
+/// 执行 `pick platform asset` 内部处理逻辑（所属模块：`lib`）。
 fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u64)> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
@@ -217,6 +221,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
     None
 }
 
+/// 清洗并规范化 `filename`（所属模块：`lib`）。
 fn sanitize_filename(name: &str) -> String {
     let base = std::path::Path::new(name)
         .file_name()
@@ -233,6 +238,7 @@ fn sanitize_filename(name: &str) -> String {
         .collect()
 }
 
+/// 打开 `path with os`（所属模块：`lib`）。
 fn open_path_with_os(path: &PathBuf) -> bool {
     let target = if path.is_file() {
         path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.clone())
@@ -259,6 +265,7 @@ fn open_path_with_os(path: &PathBuf) -> bool {
     }
 }
 
+/// 执行 `launch installer inplace` 内部处理逻辑（所属模块：`lib`）。
 fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
     #[cfg(target_os = "windows")]
     {
@@ -359,6 +366,7 @@ fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
     }
 }
 
+/// 判断是否 `allowed update url`（所属模块：`lib`）。
 fn is_allowed_update_url(url: &str) -> bool {
     url.starts_with("https://github.com/")
         || url.starts_with("https://objects.githubusercontent.com/")
@@ -366,6 +374,7 @@ fn is_allowed_update_url(url: &str) -> bool {
         || url.starts_with("https://gh-proxy.com/https://github.com/")
 }
 
+/// IPC 接口：返回应用版本、默认插件目录及默认日志目录信息。
 #[tauri::command]
 fn cmd_get_app_info() -> IpcResponse<AppInfo> {
     IpcResponse::success(AppInfo {
@@ -380,11 +389,13 @@ fn cmd_get_app_info() -> IpcResponse<AppInfo> {
     })
 }
 
+/// IPC 接口：读取当前持久化的应用设置。
 #[tauri::command]
 async fn cmd_get_settings() -> IpcResponse<storage::AppSettings> {
     blocking(|| IpcResponse::success(storage::load_settings())).await
 }
 
+/// IPC 接口：校验并保存前端提交的应用设置。
 #[tauri::command]
 async fn cmd_save_settings(settings: storage::AppSettings) -> IpcResponse<storage::AppSettings> {
     blocking(move || match storage::save_settings(&settings) {
@@ -400,11 +411,13 @@ async fn cmd_save_settings(settings: storage::AppSettings) -> IpcResponse<storag
     .await
 }
 
+/// IPC 接口：获取本地历史转换记录列表。
 #[tauri::command]
 async fn cmd_get_history() -> IpcResponse<Vec<storage::ConversionRecord>> {
     blocking(|| IpcResponse::success(storage::load_history())).await
 }
 
+/// IPC 接口：清空本地历史转换记录。
 #[tauri::command]
 async fn cmd_clear_history() -> IpcResponse<bool> {
     blocking(|| match storage::clear_history() {
@@ -417,24 +430,48 @@ async fn cmd_clear_history() -> IpcResponse<bool> {
     .await
 }
 
+/// IPC 接口：读取最近指定行数的本地运行日志。
 #[tauri::command]
 async fn cmd_get_recent_logs(max_lines: Option<usize>) -> IpcResponse<String> {
     blocking(move || IpcResponse::success(storage::read_recent_logs(max_lines.unwrap_or(120)))).await
 }
 
+/// IPC 接口：在安全白名单校验后调用系统默认程序打开本地文档或文件夹。
 #[tauri::command]
 async fn cmd_open_path(path: String) -> IpcResponse<bool> {
     blocking(move || {
-        let pb = PathBuf::from(&path);
+        let trimmed = path.trim();
+        if trimmed.is_empty() || trimmed.contains("://") {
+            return IpcResponse::fail("仅允许打开本地已存在的文档或文件夹路径");
+        }
+        let pb = PathBuf::from(trimmed);
+        if !pb.exists() {
+            return IpcResponse::fail(format!("路径不存在: {}", trimmed));
+        }
+        if pb.is_file() {
+            let ext = pb
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            const BLOCKED_EXTS: &[&str] = &[
+                "exe", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "msi", "msp",
+                "scr", "com", "pif", "lnk", "reg", "hta", "dll", "sh",
+            ];
+            if BLOCKED_EXTS.contains(&ext.as_str()) {
+                return IpcResponse::fail(format!("安全策略已拦截打开可执行/脚本文件 (.{})", ext));
+            }
+        }
         if open_path_with_os(&pb) {
             IpcResponse::success(true)
         } else {
-            IpcResponse::fail(format!("无法打开路径: {}", path))
+            IpcResponse::fail(format!("无法打开路径: {}", trimmed))
         }
     })
     .await
 }
 
+/// IPC 接口：根据用户选择执行最小化至托盘或彻底退出应用。
 #[tauri::command]
 async fn cmd_perform_close(
     app: tauri::AppHandle,
@@ -459,6 +496,7 @@ async fn cmd_perform_close(
     }
 }
 
+/// IPC 接口：弹出系统文件选择对话框并返回选中路径列表。
 #[tauri::command]
 async fn cmd_pick_files(req: PickFilesReq) -> IpcResponse<Vec<String>> {
     blocking(move || {
@@ -485,6 +523,7 @@ async fn cmd_pick_files(req: PickFilesReq) -> IpcResponse<Vec<String>> {
     .await
 }
 
+/// IPC 接口：弹出系统文件夹选择对话框并返回选中目录。
 #[tauri::command]
 async fn cmd_pick_folder(title: String) -> IpcResponse<Option<String>> {
     blocking(move || {
@@ -497,6 +536,7 @@ async fn cmd_pick_folder(title: String) -> IpcResponse<Option<String>> {
     .await
 }
 
+/// IPC 接口：弹出系统文件保存对话框并返回目标输出路径。
 #[tauri::command]
 async fn cmd_save_file(req: SaveFileReq) -> IpcResponse<Option<String>> {
     blocking(move || {
@@ -515,6 +555,7 @@ async fn cmd_save_file(req: SaveFileReq) -> IpcResponse<Option<String>> {
     .await
 }
 
+/// IPC 接口：优先探测 Gitee 与 GitHub Release 检查最新可用版本。
 #[tauri::command]
 async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
     blocking(|| {
@@ -643,6 +684,7 @@ async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
     .await
 }
 
+/// IPC 接口：拉取受信任更新源的安装包并触发静默热替换或静默安装。
 #[tauri::command]
 async fn cmd_pull_update(
     app: tauri::AppHandle,
@@ -781,6 +823,7 @@ async fn cmd_pull_update(
     res
 }
 
+/// 检测 `engines`（所属模块：`lib`）。
 #[tauri::command]
 async fn detect_engines(force: Option<bool>) -> IpcResponse<Vec<core_convert::EngineInfo>> {
     blocking(move || {
@@ -805,25 +848,30 @@ async fn detect_engines(force: Option<bool>) -> IpcResponse<Vec<core_convert::En
     .await
 }
 
+/// IPC 接口：查询全部按需插件的安装、校验及实时下载状态。
 #[tauri::command]
 async fn cmd_plugin_status() -> IpcResponse<Vec<plugins::PluginStatus>> {
     blocking(|| IpcResponse::success(plugins::plugin_statuses())).await
 }
 
+/// 查找 `plugin status`（所属模块：`lib`）。
 fn find_plugin_status(id: &str) -> Option<plugins::PluginStatus> {
     plugins::plugin_statuses().into_iter().find(|p| p.id == id)
 }
 
+/// IPC 接口：采集当前本机 CPU、内存及 NVIDIA GPU/显存实时占用。
 #[tauri::command]
 async fn cmd_get_system_usage() -> IpcResponse<plugins::SystemUsage> {
     blocking(|| IpcResponse::success(plugins::get_system_usage())).await
 }
 
+/// IPC 接口：返回本机硬件画像及推荐的飞桨模型档位。
 #[tauri::command]
 async fn cmd_get_hardware_profile() -> IpcResponse<plugins::HardwareProfile> {
     blocking(|| IpcResponse::success(plugins::detect_hardware_profile())).await
 }
 
+/// IPC 接口：对指定插件及缓存模型权重执行完整性校验。
 #[tauri::command]
 async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
@@ -843,6 +891,7 @@ async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     .await
 }
 
+/// IPC 接口：为 NVIDIA 独显设备自动安装并验证飞桨 CUDA GPU 加速包。
 #[tauri::command]
 async fn cmd_upgrade_pp_cuda(app: tauri::AppHandle) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
@@ -863,6 +912,7 @@ async fn cmd_upgrade_pp_cuda(app: tauri::AppHandle) -> IpcResponse<plugins::Plug
     .await
 }
 
+/// IPC 接口：按需下载、解压并校验指定扩展插件。
 #[tauri::command]
 async fn cmd_install_plugin(app: tauri::AppHandle, id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
@@ -891,6 +941,7 @@ async fn cmd_install_plugin(app: tauri::AppHandle, id: String) -> IpcResponse<pl
     .await
 }
 
+/// IPC 接口：卸载指定插件并清理残留临时文件。
 #[tauri::command]
 async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
@@ -921,6 +972,7 @@ pub struct PdfToImagesReq {
     pub format: String,
 }
 
+/// IPC 接口：调用 x2t 将 PDF 渲染为高清图片或纵向拼接长图。
 #[tauri::command]
 async fn cmd_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
     blocking(move || {
@@ -956,6 +1008,7 @@ async fn cmd_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
     .await
 }
 
+/// IPC 接口：合并多个 PDF 文件为单一输出文档。
 #[tauri::command]
 async fn cmd_merge_pdfs(req: PdfMergeReq) -> IpcResponse<usize> {
     blocking(move || {
@@ -970,6 +1023,7 @@ async fn cmd_merge_pdfs(req: PdfMergeReq) -> IpcResponse<usize> {
     .await
 }
 
+/// IPC 接口：按自定义页码范围或固定页数拆分 PDF 文档。
 #[tauri::command]
 async fn cmd_split_pdf_ranges(req: PdfSplitRangesReq) -> IpcResponse<Vec<String>> {
     blocking(move || {
@@ -984,6 +1038,7 @@ async fn cmd_split_pdf_ranges(req: PdfSplitRangesReq) -> IpcResponse<Vec<String>
     .await
 }
 
+/// IPC 接口：为 PDF 批量叠加防篡改中文平铺水印。
 #[tauri::command]
 async fn cmd_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
     blocking(move || {
@@ -998,6 +1053,7 @@ async fn cmd_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
     .await
 }
 
+/// IPC 接口：压缩优化 PDF 体积并返回压缩前后字节统计。
 #[tauri::command]
 async fn cmd_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
     blocking(move || {
@@ -1016,6 +1072,7 @@ async fn cmd_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
     .await
 }
 
+/// IPC 接口：在 Word 文档中执行跨 Run 无损文本/正则替换。
 #[tauri::command]
 async fn cmd_replace_docx(req: DocxReplaceReq) -> IpcResponse<core_docx::ReplaceReport> {
     blocking(move || {
@@ -1034,6 +1091,7 @@ async fn cmd_replace_docx(req: DocxReplaceReq) -> IpcResponse<core_docx::Replace
     .await
 }
 
+/// IPC 接口：清理 Word 文档作者、修订记录、批注等敏感元数据。
 #[tauri::command]
 async fn cmd_clean_docx(req: PathPairReq) -> IpcResponse<core_docx::CleanMetadataReport> {
     blocking(move || {
@@ -1048,6 +1106,7 @@ async fn cmd_clean_docx(req: PathPairReq) -> IpcResponse<core_docx::CleanMetadat
     .await
 }
 
+/// IPC 接口：压缩 Word 内嵌大图以显著减小文档体积。
 #[tauri::command]
 async fn cmd_slim_docx(req: PathPairReq) -> IpcResponse<core_docx::SlimReport> {
     blocking(move || {
@@ -1066,6 +1125,7 @@ async fn cmd_slim_docx(req: PathPairReq) -> IpcResponse<core_docx::SlimReport> {
     .await
 }
 
+/// IPC 接口：重建并修复损坏的 Word ZIP 归档与畸形 XML 结构。
 #[tauri::command]
 async fn cmd_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairReport> {
     blocking(move || {
@@ -1080,6 +1140,7 @@ async fn cmd_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairRepor
     .await
 }
 
+/// IPC 接口：将 PDF 转换为结构化 Markdown 并自动提取内嵌图片。
 #[tauri::command]
 async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
     blocking(move || {
@@ -1280,6 +1341,7 @@ async fn cmd_pdf_to_docx(
     .await
 }
 
+/// IPC 接口：将国标 OFD 电子发票/公文转换为标准 PDF 文档。
 #[tauri::command]
 async fn cmd_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfResult> {
     blocking(move || {
@@ -1313,6 +1375,7 @@ async fn cmd_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfR
     .await
 }
 
+/// IPC 接口：预检批量重命名规则并检测重名或磁盘冲突。
 #[tauri::command]
 async fn cmd_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
     blocking(move || {
@@ -1326,6 +1389,7 @@ async fn cmd_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch
     .await
 }
 
+/// IPC 接口：按确认后的重命名计划安全执行文件批量改名。
 #[tauri::command]
 async fn cmd_execute_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenameReport> {
     blocking(move || {
@@ -1344,6 +1408,7 @@ async fn cmd_execute_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch
     .await
 }
 
+/// 初始化 Tauri 应用实例、系统托盘、窗口拦截事件并注册全部 IPC 命令。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     storage::log_line("INFO", "app", &format!("Folio v{} 启动", APP_VERSION));

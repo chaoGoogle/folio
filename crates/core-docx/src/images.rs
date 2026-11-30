@@ -25,6 +25,7 @@ pub struct RemoveImagesReport {
 }
 
 /// Extracts all images under `word/media/*` from a `.docx` file into `output_dir`.
+/// 提取 `docx images`（所属模块：`images`）。
 pub fn extract_docx_images(input: &Path, output_dir: &Path) -> Result<Vec<ExtractedImage>> {
     let archive = DocxArchive::read_from_path(input)?;
     fs::create_dir_all(output_dir)?;
@@ -71,6 +72,7 @@ pub fn extract_docx_images(input: &Path, output_dir: &Path) -> Result<Vec<Extrac
 
 /// Removes all embedded images (`word/media/*`), their relationships, and `<w:drawing>` / `<w:pict>`
 /// elements from a `.docx` file so the resulting document opens cleanly without broken references.
+/// 移除 `docx images`（所属模块：`images`）。
 pub fn remove_docx_images(input: &Path, output: &Path) -> Result<RemoveImagesReport> {
     let mut archive = DocxArchive::read_from_path(input)?;
 

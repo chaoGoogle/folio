@@ -52,6 +52,7 @@ pub fn extract_pdf_pages(input: &Path) -> Result<Vec<ExtractedPdfPage>, ConvertE
     Ok(result)
 }
 
+/// 检测是否存在 `tounicode fonts`（所属模块：`pdf_text`）。
 fn has_tounicode_fonts(doc: &Document, page_id: lopdf::ObjectId) -> bool {
     let fonts = match doc.get_page_fonts(page_id) {
         Ok(f) => f,
@@ -60,6 +61,7 @@ fn has_tounicode_fonts(doc: &Document, page_id: lopdf::ObjectId) -> bool {
     fonts.values().any(|font_dict| font_dict.has(b"ToUnicode"))
 }
 
+/// 检测 `utf16 fonts`（所属模块：`pdf_text`）。
 fn detect_utf16_fonts(doc: &Document, page_id: lopdf::ObjectId) -> std::collections::HashSet<Vec<u8>> {
     let mut set = std::collections::HashSet::new();
     if let Ok(fonts) = doc.get_page_fonts(page_id) {
@@ -75,6 +77,7 @@ fn detect_utf16_fonts(doc: &Document, page_id: lopdf::ObjectId) -> std::collecti
     set
 }
 
+/// 提取 `page content text`（所属模块：`pdf_text`）。
 fn extract_page_content_text(doc: &Document, page_id: lopdf::ObjectId) -> String {
     let content_bytes = doc.get_page_content(page_id);
     let content = match lopdf::content::Content::decode(&content_bytes) {
@@ -148,6 +151,7 @@ fn extract_page_content_text(doc: &Document, page_id: lopdf::ObjectId) -> String
     lines.join("\n")
 }
 
+/// 执行 `object to f32` 内部处理逻辑（所属模块：`pdf_text`）。
 fn object_to_f32(obj: &lopdf::Object) -> Option<f32> {
     match obj {
         lopdf::Object::Real(v) => Some(*v),
@@ -156,6 +160,7 @@ fn object_to_f32(obj: &lopdf::Object) -> Option<f32> {
     }
 }
 
+/// 解码 `pdf string bytes`（所属模块：`pdf_text`）。
 fn decode_pdf_string_bytes(bytes: &[u8], is_utf16_cmap: bool) -> String {
     // 处理 UTF-16BE BOM (FE FF)
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
@@ -175,6 +180,7 @@ fn decode_pdf_string_bytes(bytes: &[u8], is_utf16_cmap: bool) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// 规范化处理 `line endings`（所属模块：`pdf_text`）。
 fn normalize_line_endings(raw: &str) -> String {
     raw.replace("\r\n", "\n").replace('\r', "\n")
 }

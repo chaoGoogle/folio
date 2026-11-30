@@ -12,6 +12,7 @@ use crate::utils::{
 
 /// Extract text from a PDF document.
 /// Pass `pages = None` to extract from all pages, or `Some(&[1, 3])` for specific 1-based pages.
+/// 提取 `text`（所属模块：`text_watermark`）。
 pub fn extract_text<P: AsRef<Path>>(input: P, pages: Option<&[u32]>) -> Result<String> {
     let doc = Document::load(input)?;
     let max_pages = doc.get_pages().len() as u32;
@@ -52,6 +53,7 @@ pub struct WatermarkOptions {
 }
 
 impl WatermarkOptions {
+    /// 构造并初始化 `text_watermark` 模块实例。
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -67,6 +69,7 @@ impl WatermarkOptions {
 /// The watermark is wrapped in `/Artifact << /Subtype /Watermark >> BDC ... EMC`
 /// marked content so it conforms to PDF/UA standards and can be cleanly stripped later.
 /// Returns the number of watermarked pages.
+/// 添加 `text watermark`（所属模块：`text_watermark`）。
 pub fn add_text_watermark<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     output: Q,
@@ -162,6 +165,7 @@ pub fn add_text_watermark<P: AsRef<Path>, Q: AsRef<Path>>(
 /// or annotations whose `/NM`, `/Subj`, or `/Contents` mentions `"watermark"`)
 /// as well as `/Artifact << /Subtype /Watermark >> BDC ... EMC` marked-content blocks.
 /// Returns the total number of removed annotation/watermark items.
+/// 移除 `watermark annotations`（所属模块：`text_watermark`）。
 pub fn remove_watermark_annotations<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     output: Q,
@@ -191,6 +195,7 @@ pub fn remove_watermark_annotations<P: AsRef<Path>, Q: AsRef<Path>>(
     Ok(removed_count)
 }
 
+/// 判断是否 `watermark annotation`（所属模块：`text_watermark`）。
 fn is_watermark_annotation(doc: &Document, obj: &Object) -> bool {
     let dict = match obj {
         Object::Dictionary(d) => d,
@@ -219,6 +224,7 @@ fn is_watermark_annotation(doc: &Document, obj: &Object) -> bool {
     false
 }
 
+/// 去除 `watermark annots on page`（所属模块：`text_watermark`）。
 fn strip_watermark_annots_on_page(doc: &mut Document, page_id: ObjectId) -> Result<usize> {
     let annots_entry = {
         let page_dict = doc.get_dictionary(page_id)?;
@@ -273,6 +279,7 @@ fn strip_watermark_annots_on_page(doc: &mut Document, page_id: ObjectId) -> Resu
     }
 }
 
+/// 去除 `watermark marked content`（所属模块：`text_watermark`）。
 fn strip_watermark_marked_content(doc: &mut Document, page_id: ObjectId) -> Result<usize> {
     let stream_ids = collect_page_content_stream_ids(doc, page_id);
     let mut removed_blocks = 0usize;
@@ -329,6 +336,7 @@ fn strip_watermark_marked_content(doc: &mut Document, page_id: ObjectId) -> Resu
     Ok(removed_blocks)
 }
 
+/// 判断是否 `watermark bdc`（所属模块：`text_watermark`）。
 fn is_watermark_bdc(operands: &[Object]) -> bool {
     if operands.len() < 2 {
         return false;
@@ -345,6 +353,7 @@ fn is_watermark_bdc(operands: &[Object]) -> bool {
     false
 }
 
+/// 收集 `page content stream ids`（所属模块：`text_watermark`）。
 fn collect_page_content_stream_ids(doc: &Document, page_id: ObjectId) -> Vec<ObjectId> {
     let mut ids = Vec::new();
     let Ok(page_dict) = doc.get_dictionary(page_id) else {
@@ -397,6 +406,7 @@ pub struct PageNumberOptions {
 }
 
 impl Default for PageNumberOptions {
+    /// 返回 `text_watermark` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             position: PageNumberPosition::BottomCenter,
@@ -410,6 +420,7 @@ impl Default for PageNumberOptions {
 
 /// Stamp sequential page numbers onto every page of a PDF.
 /// Returns the number of numbered pages.
+/// 添加 `page numbers`（所属模块：`text_watermark`）。
 pub fn add_page_numbers<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     output: Q,

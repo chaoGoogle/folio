@@ -22,6 +22,7 @@ pub struct BatchTemplateOptions {
 }
 
 impl Default for BatchTemplateOptions {
+    /// 返回 `template` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             filename_column: None,
@@ -43,6 +44,7 @@ pub struct BatchFillReport {
 /// Batch-generates `.docx` files from a template `.docx` and a CSV data source in parallel
 /// using `rayon`. Correctly replaces `{{placeholder}}` tokens even when Word splits them across
 /// multiple `<w:t>` XML runs in body paragraphs, tables, or headers/footers.
+/// 批量执行 `fill template`（所属模块：`template`）。
 pub fn batch_fill_template(
     template_docx: &Path,
     csv_path: &Path,
@@ -147,6 +149,7 @@ pub fn batch_fill_template(
     })
 }
 
+/// 清洗并规范化 `filename`（所属模块：`template`）。
 fn sanitize_filename(raw: &str) -> String {
     let cleaned: String = raw
         .chars()

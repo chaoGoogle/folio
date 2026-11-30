@@ -30,6 +30,7 @@ struct SalvagedImage {
 
 /// Attempts to salvage readable text and embedded images from a corrupted or truncated `.docx`
 /// file (damaged ZIP central directory, truncated XML, etc.) and rebuilds a clean, valid `.docx`.
+/// 修复 `docx`（所属模块：`repair`）。
 pub fn repair_docx(input: &Path, output: &Path) -> Result<RepairReport> {
     if !input.exists() {
         return Err(DocxError::FileNotFound(input.to_path_buf()));
@@ -130,6 +131,7 @@ pub fn repair_docx(input: &Path, output: &Path) -> Result<RepairReport> {
     })
 }
 
+/// 执行 `salvage paragraphs from xml` 内部处理逻辑（所属模块：`repair`）。
 fn salvage_paragraphs_from_xml(xml: &[u8], warnings: &mut Vec<String>) -> Vec<String> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -162,7 +164,7 @@ fn salvage_paragraphs_from_xml(xml: &[u8], warnings: &mut Vec<String>) -> Vec<St
             },
             Ok(Event::Text(ref e)) if in_t => {
                 if let Some(ref mut p) = current_p {
-                    if let Ok(text) = e.unescape() {
+                    if let Ok(text) = e.xml_content(quick_xml::XmlVersion::Implicit1_0) {
                         p.push_str(&text);
                     } else {
                         p.push_str(&String::from_utf8_lossy(e.as_ref()));
@@ -206,6 +208,7 @@ fn salvage_paragraphs_from_xml(xml: &[u8], warnings: &mut Vec<String>) -> Vec<St
     paragraphs
 }
 
+/// 执行 `regex salvage wt text` 内部处理逻辑（所属模块：`repair`）。
 fn regex_salvage_wt_text(input: &str) -> Vec<String> {
     let re = Regex::new(r"<w:t(?:\s+[^>]*)?>([^<]+)</w:t>").expect("valid regex");
     re.captures_iter(input)
@@ -216,6 +219,7 @@ fn regex_salvage_wt_text(input: &str) -> Vec<String> {
 
 /// Scans raw bytes for ZIP Local File Header signatures (`PK\x03\x04`) and attempts
 /// to decompress each entry independently of the Central Directory.
+/// 执行 `scan zip local headers` 内部处理逻辑（所属模块：`repair`）。
 fn scan_zip_local_headers(raw: &[u8], warnings: &mut Vec<String>) -> Vec<(String, Vec<u8>)> {
     const LFH_SIG: &[u8] = b"PK\x03\x04";
     let mut results = Vec::new();
@@ -287,6 +291,7 @@ fn scan_zip_local_headers(raw: &[u8], warnings: &mut Vec<String>) -> Vec<(String
     results
 }
 
+/// 执行 `try validate image` 内部处理逻辑（所属模块：`repair`）。
 fn try_validate_image(data: &[u8], name: &str) -> Option<SalvagedImage> {
     let img = image::load_from_memory(data).ok()?;
     let ext = Path::new(name)
@@ -302,6 +307,7 @@ fn try_validate_image(data: &[u8], name: &str) -> Option<SalvagedImage> {
     })
 }
 
+/// 执行 `scan raw image signatures` 内部处理逻辑（所属模块：`repair`）。
 fn scan_raw_image_signatures(raw: &[u8]) -> Vec<SalvagedImage> {
     let mut found = Vec::new();
     const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -328,6 +334,7 @@ fn scan_raw_image_signatures(raw: &[u8]) -> Vec<SalvagedImage> {
 }
 
 /// Builds a fresh, standards-compliant `.docx` archive containing salvaged paragraphs and images.
+/// 构建 `clean docx`（所属模块：`repair`）。
 fn build_clean_docx(paragraphs: &[String], images: &[SalvagedImage]) -> DocxArchive {
     let mut archive = DocxArchive::new();
 

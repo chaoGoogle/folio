@@ -35,6 +35,7 @@ pub struct DocxQualityReport {
     pub issues: Vec<String>,
 }
 
+/// 执行 `attr i64` 内部处理逻辑（所属模块：`quality`）。
 fn attr_i64(e: &quick_xml::events::BytesStart<'_>, suffix: &[u8]) -> Option<i64> {
     for attr in e.attributes().flatten() {
         let key = attr.key.as_ref();
@@ -49,6 +50,7 @@ fn attr_i64(e: &quick_xml::events::BytesStart<'_>, suffix: &[u8]) -> Option<i64>
     None
 }
 
+/// 执行 `attr str` 内部处理逻辑（所属模块：`quality`）。
 fn attr_str(e: &quick_xml::events::BytesStart<'_>, suffix: &[u8]) -> Option<String> {
     for attr in e.attributes().flatten() {
         let key = attr.key.as_ref();
@@ -61,6 +63,7 @@ fn attr_str(e: &quick_xml::events::BytesStart<'_>, suffix: &[u8]) -> Option<Stri
     None
 }
 
+/// 提取 `source pdf stats`（所属模块：`quality`）。
 fn extract_source_pdf_stats(pdf_path: &Path) -> (usize, usize) {
     let Ok(doc) = lopdf::Document::load(pdf_path) else {
         return (1, 0);
@@ -77,6 +80,7 @@ fn extract_source_pdf_stats(pdf_path: &Path) -> (usize, usize) {
 }
 
 /// Inspect a converted `.docx` against its source `.pdf` in pure Rust (<50ms).
+/// 检查并分析 `docx quality`（所属模块：`quality`）。
 pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualityReport {
     let (page_count_pdf, source_chars) = extract_source_pdf_stats(source_pdf);
 
@@ -212,7 +216,7 @@ pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualit
                             }
                             Ok(Event::Text(t)) => {
                                 if in_text {
-                                    if let Ok(text) = t.unescape() {
+                                    if let Ok(text) = t.xml_content(quick_xml::XmlVersion::Implicit1_0) {
                                         for ch in text.chars() {
                                             if !ch.is_whitespace() {
                                                 output_chars += 1;

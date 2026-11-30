@@ -30,6 +30,7 @@ pub enum PdfToDocxEngine {
 }
 
 impl PdfToDocxEngine {
+    /// 执行 `display label` 内部处理逻辑（所属模块：`high_fidelity`）。
     pub fn display_label(&self) -> &'static str {
         match self {
             PdfToDocxEngine::OnlyOfficeX2t => "ONLYOFFICE x2t 全能排版引擎",
@@ -51,6 +52,7 @@ pub struct HighFidelityDocxResult {
     pub images_extracted: usize,
 }
 
+/// 去除 `verbatim prefix`（所属模块：`high_fidelity`）。
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
@@ -65,6 +67,7 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
+/// 查找 `soffice`（所属模块：`high_fidelity`）。
 fn find_soffice() -> Option<PathBuf> {
     for info in crate::engine::detect_available_engines() {
         if info.engine == crate::engine::ConvertEngine::LibreOffice && info.available {
@@ -76,6 +79,7 @@ fn find_soffice() -> Option<PathBuf> {
     None
 }
 
+/// 执行 `path to file uri` 内部处理逻辑（所属模块：`high_fidelity`）。
 fn path_to_file_uri(path: &Path) -> String {
     let normalized = path.to_string_lossy().replace('\\', "/");
     if normalized.starts_with('/') {
@@ -85,6 +89,7 @@ fn path_to_file_uri(path: &Path) -> String {
     }
 }
 
+/// 执行 `xml escape` 内部处理逻辑（所属模块：`high_fidelity`）。
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -93,6 +98,7 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// 构建 `x2t command`（所属模块：`high_fidelity`）。
 fn build_x2t_command(x2t_bin: &Path) -> Command {
     let mut cmd = Command::new(x2t_bin);
     if let Some(dir) = x2t_bin.parent() {
@@ -134,6 +140,7 @@ fn build_x2t_command(x2t_bin: &Path) -> Command {
     cmd
 }
 
+/// 查找 `x2t cli`（所属模块：`high_fidelity`）。
 fn find_x2t_cli() -> Option<PathBuf> {
     if let Ok(env_bin) = std::env::var("FOLIO_X2T_BIN") {
         let p = PathBuf::from(env_bin.trim());
@@ -144,6 +151,7 @@ fn find_x2t_cli() -> Option<PathBuf> {
     None
 }
 
+/// 执行 `x2t pair`（所属模块：`high_fidelity`）。
 fn run_x2t_pair(x2t_bin: &Path, input: &Path, output: &Path) -> Result<(), ConvertError> {
     let in_abs = strip_verbatim_prefix(fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf()));
     let out_abs = if output.is_absolute() {
@@ -182,6 +190,7 @@ fn run_x2t_pair(x2t_bin: &Path, input: &Path, output: &Path) -> Result<(), Conve
     Ok(())
 }
 
+/// 执行 `try word com pdf to docx` 内部处理逻辑（所属模块：`high_fidelity`）。
 #[cfg(windows)]
 fn try_word_com_pdf_to_docx(input: &Path, output: &Path) -> bool {
     use std::os::windows::process::CommandExt;
@@ -231,11 +240,13 @@ fn try_word_com_pdf_to_docx(input: &Path, output: &Path) -> bool {
         && fs::metadata(output).map(|m| m.len() > 500).unwrap_or(false)
 }
 
+/// 执行 `try word com pdf to docx` 内部处理逻辑（所属模块：`high_fidelity`）。
 #[cfg(not(windows))]
 fn try_word_com_pdf_to_docx(_input: &Path, _output: &Path) -> bool {
     false
 }
 
+/// 统计 `docx media images`（所属模块：`high_fidelity`）。
 fn count_docx_media_images(docx_path: &Path) -> usize {
     let Ok(f) = fs::File::open(docx_path) else {
         return 0;
@@ -258,6 +269,7 @@ fn count_docx_media_images(docx_path: &Path) -> usize {
     count
 }
 
+/// 统计 `pdf pages`（所属模块：`high_fidelity`）。
 fn count_pdf_pages(pdf_path: &Path) -> usize {
     lopdf::Document::load(pdf_path)
         .map(|d| d.get_pages().len())
@@ -266,6 +278,7 @@ fn count_pdf_pages(pdf_path: &Path) -> usize {
 
 /// Strictly validate that a generated `.docx` is a valid ZIP OOXML archive containing
 /// `[Content_Types].xml` and `word/document.xml` (prevents false positives).
+/// 判断是否 `valid docx archive`（所属模块：`high_fidelity`）。
 pub fn is_valid_docx_archive(path: &Path) -> bool {
     let Ok(file) = fs::File::open(path) else {
         return false;
@@ -282,6 +295,7 @@ pub fn is_valid_docx_archive(path: &Path) -> bool {
 }
 
 /// Convert PDF to Word (.docx) using the highest-fidelity local engine available.
+/// 执行 `pdf to docx high fidelity` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn pdf_to_docx_high_fidelity(
     input: &Path,
     output: &Path,
@@ -290,6 +304,7 @@ pub fn pdf_to_docx_high_fidelity(
 }
 
 /// Convert PDF to Word (.docx), optionally preferring an on-demand downloaded ONLYOFFICE `x2t` binary.
+/// 执行 `pdf to docx high fidelity with cli` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn pdf_to_docx_high_fidelity_with_cli(
     input: &Path,
     output: &Path,
@@ -401,6 +416,7 @@ pub fn pdf_to_docx_high_fidelity_with_cli(
 
 /// Convert PDF to Word (.docx) with an explicit engine mode:
 /// `"auto"` | `"x2t"` | `"word_com"` | `"libreoffice"` | `"rust"`
+/// 执行 `pdf to docx with engine` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn pdf_to_docx_with_engine(
     input: &Path,
     output: &Path,
@@ -537,6 +553,7 @@ pub fn pdf_to_docx_with_engine(
 }
 
 /// Convert OFD -> PDF using ONLYOFFICE `x2t` native `OFDFile.dll` / `libOFDFile.so`.
+/// 执行 `x2t ofd to pdf` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn x2t_ofd_to_pdf(
     x2t_bin: &Path,
     input: &Path,
@@ -564,12 +581,14 @@ pub fn x2t_ofd_to_pdf(
     })
 }
 
+/// 提取 `numeric index`（所属模块：`high_fidelity`）。
 fn extract_numeric_index(name: &str) -> usize {
     let digits: String = name.chars().filter(|c| c.is_ascii_digit()).collect();
     digits.parse::<usize>().unwrap_or(usize::MAX)
 }
 
 /// Render PDF pages to PNG/JPG (or stitched long image) using ONLYOFFICE `x2t` XML `<TaskQueueDataConvert>`.
+/// 执行 `x2t pdf to images` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn x2t_pdf_to_images(
     x2t_bin: &Path,
     input: &Path,
@@ -733,6 +752,7 @@ pub fn x2t_pdf_to_images(
 
 /// Pure-Rust OOXML (.docx) -> GitHub-Flavored Markdown converter (preserves headings,
 /// GFM tables, bullet lists, bold/italic emphasis, page breaks, and optional embedded images).
+/// 执行 `docx to markdown` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
     let (md, _) = docx_to_markdown_with_assets(docx_path, None, "")?;
     Ok(md)
@@ -740,6 +760,7 @@ pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
 
 /// Pure-Rust OOXML (.docx) -> GFM Markdown converter that also extracts embedded `word/media/*`
 /// images into `assets_dir` and inserts relative `![](<assets_rel_prefix>/img_001.ext)` links.
+/// 执行 `docx to markdown with assets` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn docx_to_markdown_with_assets(
     docx_path: &Path,
     assets_dir: Option<&Path>,
@@ -980,7 +1001,7 @@ pub fn docx_to_markdown_with_assets(
             }
             Ok(Event::Text(t)) => {
                 if in_t {
-                    if let Ok(text) = t.unescape() {
+                    if let Ok(text) = t.xml_content(quick_xml::XmlVersion::Implicit1_0) {
                         r_text.push_str(&text);
                     }
                 }
@@ -1045,6 +1066,7 @@ pub fn docx_to_markdown_with_assets(
 
 /// Convert PDF -> structured Markdown via ONLYOFFICE `x2t` (PDF -> DOCX -> pure-Rust GFM Markdown
 /// with automatic extraction of embedded images to `<stem>_assets/`).
+/// 执行 `x2t pdf to markdown` 内部处理逻辑（所属模块：`high_fidelity`）。
 pub fn x2t_pdf_to_markdown(
     x2t_bin: &Path,
     input: &Path,

@@ -80,21 +80,34 @@ let currentSettings: AppSettings = {
 let updateRetryCount = 0;
 let updateRetryTimer: number | null = null;
 
+/** 对插入 HTML 模板的动态文本执行实体转义，防止 DOM XSS 注入。 */
+function escapeHtml(raw: string): string {
+  return String(raw)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing element #${id}`);
   return el;
 }
 
+/** 设置指定表单输入元素的值，并同步刷新自定义下拉框显示。 */
 function setVal(id: string, value: string) {
   const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
   if (el) el.value = value;
 }
 
+/** 读取指定表单输入元素的去空白字符串值。 */
 function val(id: string): string {
   return ((document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null)?.value ?? "").trim();
 }
 
+/** 执行 `deriveOutputPath` 内部处理逻辑（所属模块：`main`）。 */
 function deriveOutputPath(inputPath: string, suffix: string, newExt?: string): string {
   const sep = inputPath.includes("\\") ? "\\" : "/";
   const idx = Math.max(inputPath.lastIndexOf("\\"), inputPath.lastIndexOf("/"));
@@ -106,11 +119,13 @@ function deriveOutputPath(inputPath: string, suffix: string, newExt?: string): s
   return `${dir}${sep}${stem}${suffix}.${ext}`;
 }
 
+/** 执行 `deriveParentDir` 内部处理逻辑（所属模块：`main`）。 */
 function deriveParentDir(inputPath: string): string {
   const idx = Math.max(inputPath.lastIndexOf("\\"), inputPath.lastIndexOf("/"));
   return idx > 0 ? inputPath.slice(0, idx) : ".";
 }
 
+/** 执行 `autoFillOutputForInput` 内部处理逻辑（所属模块：`main`）。 */
 function autoFillOutputForInput(inputId: string, selectedPath: string) {
   if (!selectedPath) return;
   const map: Record<string, () => void> = {
@@ -175,6 +190,7 @@ function showToast(type: "ok" | "err" | "info", message: string, durationMs = 26
   }, durationMs);
 }
 
+/** 在指定结果容器中渲染或更新实时任务进度条与阶段文案。 */
 function showTaskProgress(boxId: string, label: string, pct: number, state: "running" | "done" | "fail" = "running") {
   const box = $(boxId);
   const clamped = Math.min(100, Math.max(0, pct));
@@ -206,6 +222,7 @@ function showTaskProgress(boxId: string, label: string, pct: number, state: "run
   }
 }
 
+/** 执行 `formatBytes` 内部处理逻辑（所属模块：`main`）。 */
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
@@ -213,6 +230,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(2)} MB`;
 }
 
+/** 执行 `buildHumanChips` 内部处理逻辑（所属模块：`main`）。 */
 function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: string } {
   const chips: string[] = [];
   let outputPath: string | undefined;
@@ -273,6 +291,7 @@ function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: stri
   return { chips, outputPath };
 }
 
+/** 在指定结果容器中展示任务执行结果、耗时、质量体检卡片及打开路径按钮。 */
 function showResult(boxId: string, ok: boolean, message: string, payload?: unknown, fallbackOutputPath?: string) {
   const box = $(boxId);
   box.className = `result-box show ${ok ? "ok" : "err"}`;
@@ -287,7 +306,7 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
   barWrap.style.padding = "0";
   barWrap.innerHTML = `
     <div class="task-progress-head">
-      <span>${message}</span>
+      <span>${escapeHtml(message)}</span>
       <span class="task-progress-pct" style="color:${ok ? "var(--success)" : "var(--danger)"}">${ok ? "100%" : "中断"}</span>
     </div>
     <div class="task-progress-track">
@@ -331,7 +350,7 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
       : "默认字体";
     const metricsLine = `段落 ${q.paragraph_count} · 表格 ${q.table_count} · 图片 ${q.image_count} · 文本保留 ${q.char_retention_pct}% · ${fontsText}`;
     const issuesHtml = q.issues && q.issues.length > 0
-      ? `<ul class="quality-issues">${q.issues.map((i) => `<li>${i}</li>`).join("")}</ul>`
+      ? `<ul class="quality-issues">${q.issues.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>`
       : `<div class="quality-ok-note">✓ 未检测到页面溢出、乱码或明显内容缺失</div>`;
     qCard.innerHTML = `
       <div class="quality-head">
@@ -368,6 +387,7 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
   }
 }
 
+/** 将主题配置（含 system）解析为实际生效的 light 或 dark。 */
 function resolveEffectiveTheme(mode: "system" | "light" | "dark"): "light" | "dark" {
   if (mode === "system") {
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -375,6 +395,7 @@ function resolveEffectiveTheme(mode: "system" | "light" | "dark"): "light" | "da
   return mode;
 }
 
+/** 应用浅色、深色或跟随系统主题样式。 */
 function applyTheme(mode: "system" | "light" | "dark") {
   const effective = resolveEffectiveTheme(mode);
   document.documentElement.setAttribute("data-theme", effective);
@@ -382,6 +403,7 @@ function applyTheme(mode: "system" | "light" | "dark") {
   setVal("set-theme", mode);
 }
 
+/** 切换主界面导航分区并同步侧边栏选中态与顶部标题。 */
 function switchSection(section: string, tool?: string) {
   currentSection = section;
   document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((btn) => {
@@ -410,6 +432,7 @@ function switchSection(section: string, tool?: string) {
   }
 }
 
+/** 执行 `activateToolTab` 内部处理逻辑（所属模块：`main`）。 */
 function activateToolTab(group: string, tool: string) {
   currentTool = tool;
   const section = $(`section-${group}`);
@@ -421,6 +444,7 @@ function activateToolTab(group: string, tool: string) {
   });
 }
 
+/** 执行 `applyDroppedPaths` 内部处理逻辑（所属模块：`main`）。 */
 function applyDroppedPaths(paths: string[]) {
   if (paths.length === 0) return;
   if (currentSection === "home" || currentSection === "history" || currentSection === "settings") {
@@ -469,6 +493,7 @@ function applyDroppedPaths(paths: string[]) {
 let cachedExternalEngines: string[] | null = null;
 let cachedX2tValid: boolean | null = null;
 
+/** 渲染首页与设置页的文档转换引擎就绪状态卡片。 */
 function renderEngineCards(availExternal: string[] | null, x2tValid: boolean | null) {
   cachedExternalEngines = availExternal;
   cachedX2tValid = x2tValid;
@@ -528,10 +553,10 @@ function renderEngineCards(availExternal: string[] | null, x2tValid: boolean | n
     item.className = "engine-item";
     item.innerHTML = `
       <div class="engine-item-head">
-        <span>${c.name}</span>
+        <span>${escapeHtml(c.name)}</span>
         <span class="update-badge" style="${c.active ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${c.badge}</span>
       </div>
-      <div class="engine-detail">${c.detail}</div>
+      <div class="engine-detail">${escapeHtml(c.detail)}</div>
     `;
     list.appendChild(item);
   }
@@ -540,6 +565,7 @@ function renderEngineCards(availExternal: string[] | null, x2tValid: boolean | n
 let isDetectingEngines = false;
 let lastDetectAt = 0;
 
+/** 探测本机可用外部转换引擎与 ONLYOFFICE x2t 状态并刷新界面。 */
 async function refreshEngines(force = true) {
   const now = Date.now();
   const btn = document.getElementById("btn-refresh-engines") as HTMLButtonElement | null;
@@ -582,6 +608,7 @@ async function refreshEngines(force = true) {
   }
 }
 
+/** 根据最新检查结果更新侧边栏版本更新角标。 */
 function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
   const badge = $("sidebar-update-badge");
   if (info && info.has_update) {
@@ -595,6 +622,7 @@ function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
   }
 }
 
+/** 将 Release 更新说明中的 Markdown 标题、列表与行内代码安全渲染为 HTML。 */
 function renderMarkdownNotesHtml(md: string): string {
   const lines = md.split(/\r?\n/);
   let html = "";
@@ -624,6 +652,7 @@ function renderMarkdownNotesHtml(md: string): string {
   return html;
 }
 
+/** 更新弹窗内状态提示横幅的显隐与文案。 */
 function setUpdateModalBanner(kind: "none" | "ok" | "err", text = "") {
   const banner = document.getElementById("update-modal-status");
   const label = document.getElementById("update-modal-status-text");
@@ -637,6 +666,7 @@ function setUpdateModalBanner(kind: "none" | "ok" | "err", text = "") {
   }
 }
 
+/** 填充新版本号、下载源、包体积与更新日志并打开更新弹窗。 */
 function openUpdateModal(info: UpdateCheckResult) {
   const modal = document.getElementById("update-modal");
   if (!modal) return;
@@ -657,6 +687,7 @@ function openUpdateModal(info: UpdateCheckResult) {
   modal.classList.add("open");
 }
 
+/** 同步设置页「检查更新 / 立即更新」单一操作按钮状态。 */
 function syncUpdateActionButton(info: UpdateCheckResult | null) {
   const btn = $("btn-check-update-now") as HTMLButtonElement;
   btn.disabled = false;
@@ -671,6 +702,7 @@ function syncUpdateActionButton(info: UpdateCheckResult | null) {
   }
 }
 
+/** 检查 GitHub/Gitee 最新版本并在发现新版时弹出更新对话框。 */
 async function runCheckUpdates(silent = false) {
   const btn = $("btn-check-update-now") as HTMLButtonElement;
   btn.disabled = true;
@@ -714,6 +746,7 @@ async function runCheckUpdates(silent = false) {
   }
 }
 
+/** 触发后台拉取更新包并执行静默热替换升级流程。 */
 async function runPullUpdate() {
   if (!latestUpdateInfo) return;
   if (!latestUpdateInfo.asset_download_url || !latestUpdateInfo.asset_name) {
@@ -762,6 +795,7 @@ async function runPullUpdate() {
   }
 }
 
+/** 加载并渲染本地历史转换记录列表。 */
 async function loadHistoryUI() {
   const list = $("history-list");
   const records = await getHistory();
@@ -779,7 +813,7 @@ async function loadHistoryUI() {
     meta.className = "history-meta";
     meta.innerHTML = `
       <div class="history-head">
-        <span class="history-title">${r.tool_label}</span>
+        <span class="history-title">${escapeHtml(r.tool_label)}</span>
         <span class="${r.success ? "history-badge-ok" : "history-badge-err"}">${r.success ? "成功" : "失败"}</span>
         <span class="history-time">${r.timestamp} · ${r.duration_ms} ms</span>
       </div>
@@ -803,6 +837,7 @@ async function loadHistoryUI() {
 const activePluginDownloads = new Map<string, PluginProgressEvent>();
 let pluginProgressSubscribed = false;
 
+/** 执行 `formatPluginBtnProgress` 内部处理逻辑（所属模块：`main`）。 */
 function formatPluginBtnProgress(ev: PluginProgressEvent): { pct: number; text: string } {
   const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
   const text =
@@ -816,6 +851,7 @@ function formatPluginBtnProgress(ev: PluginProgressEvent): { pct: number; text: 
   return { pct, text };
 }
 
+/** 将指定插件的实时下载/解压百分比同步到按钮内嵌进度条。 */
 function applyPluginProgressToDOM(ev: PluginProgressEvent) {
   const btn = document.querySelector<HTMLButtonElement>(`button[data-plugin-dl="${ev.id}"]`);
   if (!btn) return;
@@ -827,6 +863,7 @@ function applyPluginProgressToDOM(ev: PluginProgressEvent) {
   if (labelEl) labelEl.textContent = text;
 }
 
+/** 执行 `ensurePluginProgressListener` 内部处理逻辑（所属模块：`main`）。 */
 async function ensurePluginProgressListener() {
   if (pluginProgressSubscribed) return;
   pluginProgressSubscribed = true;
@@ -845,6 +882,7 @@ async function ensurePluginProgressListener() {
   });
 }
 
+/** 渲染设置页按需插件管理列表（支持多插件并发下载与状态恢复）。 */
 async function renderPluginManager() {
   void ensurePluginProgressListener();
   const container = $("plugin-manager-list");
@@ -864,8 +902,8 @@ async function renderPluginManager() {
     const info = document.createElement("div");
     info.className = "setting-info";
     info.innerHTML = `
-      <div class="setting-label">${p.name} <span class="update-badge" style="margin-left:6px;${p.valid ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${statusText}</span></div>
-      <div class="setting-desc">${p.detail ? `${p.detail} · ` : ""}${p.path}</div>
+      <div class="setting-label">${escapeHtml(p.name)} <span class="update-badge" style="margin-left:6px;${p.valid ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${statusText}</span></div>
+      <div class="setting-desc">${p.detail ? `${escapeHtml(p.detail)} · ` : ""}${p.path}</div>
     `;
 
     const actions = document.createElement("div");
@@ -902,7 +940,7 @@ async function renderPluginManager() {
         const res = await installPlugin(p.id);
         activePluginDownloads.delete(p.id);
         if (res.ok) {
-          showToast("ok", `${p.name} 下载并校验完成`);
+          showToast("ok", `${escapeHtml(p.name)} 下载并校验完成`);
           if (p.id === "x2t") renderEngineCards(cachedExternalEngines, true);
         } else {
           showToast("err", res.error ?? "下载失败");
@@ -957,7 +995,7 @@ async function renderPluginManager() {
         try {
           const res = await deletePlugin(p.id);
           if (res.ok) {
-            showToast("ok", `已删除 ${p.name}，释放本地空间`);
+            showToast("ok", `已删除 ${escapeHtml(p.name)}，释放本地空间`);
             if (p.id === "x2t") {
               renderEngineCards(cachedExternalEngines, false);
             }
@@ -980,6 +1018,7 @@ async function renderPluginManager() {
   }
 }
 
+/** 从后端加载用户设置、硬件画像与最近运行日志并回填到设置界面。 */
 async function loadSettingsUI() {
   currentSettings = await getSettings();
   setVal("set-theme", currentSettings.theme);
@@ -1011,6 +1050,7 @@ async function loadSettingsUI() {
   $("log-viewer").textContent = await getRecentLogs(120);
 }
 
+/** 以统一加载进度条包装常规异步转换任务调用。 */
 async function runWithProgress<T>(
   boxId: string,
   runningLabel: string,
@@ -1029,6 +1069,7 @@ async function runWithProgress<T>(
   }
 }
 
+/** 执行 `runTool` 内部处理逻辑（所属模块：`main`）。 */
 async function runTool(action: string) {
   if (action === "pdf-merge") {
     const inputs = val("pdf-merge-inputs").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -1263,6 +1304,7 @@ async function runTool(action: string) {
   }
 }
 
+/** 执行 `showFirstLaunchSplashOnce` 内部处理逻辑（所属模块：`main`）。 */
 function showFirstLaunchSplashOnce() {
   const splash = $("first-launch-splash");
   splash.classList.remove("hidden");
@@ -1693,6 +1735,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 
+/** 执行 `initCustomSelects` 内部处理逻辑（所属模块：`main`）。 */
 function initCustomSelects() {
   const allWrappers: HTMLElement[] = [];
   const closeAll = (except: HTMLElement | null) => {
@@ -1734,7 +1777,7 @@ function initCustomSelects() {
       item.type = "button";
       item.className = "folio-select-option";
       item.dataset.value = opt.value;
-      item.innerHTML = `<span>${opt.textContent}</span><svg class="folio-select-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+      item.innerHTML = `<span>${escapeHtml(opt.textContent || "")}</span><svg class="folio-select-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
       item.addEventListener("click", (e) => {
         e.stopPropagation();
         sel.value = opt.value;

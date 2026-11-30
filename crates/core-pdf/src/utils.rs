@@ -11,6 +11,7 @@ pub const A4_WIDTH_PT: f32 = 595.28;
 pub const A4_HEIGHT_PT: f32 = 841.89;
 
 /// Compress bytes using pure-Rust zlib (`FlateDecode`).
+/// 执行 `zlib compress` 内部处理逻辑（所属模块：`utils`）。
 pub(crate) fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(data)?;
@@ -18,6 +19,7 @@ pub(crate) fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Escape text for a PDF literal string `(...)`.
+/// 转义处理 `pdf string`（所属模块：`utils`）。
 pub(crate) fn escape_pdf_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     for ch in input.chars() {
@@ -37,6 +39,7 @@ pub(crate) fn escape_pdf_string(input: &str) -> String {
 }
 
 /// Resolve a page's MediaBox `(width, height)` in points, walking up `/Parent` if inherited.
+/// 获取 `page size`（所属模块：`utils`）。
 pub(crate) fn get_page_size(doc: &Document, page_id: ObjectId) -> (f32, f32) {
     let mut current = Some(page_id);
     let mut depth = 0;
@@ -62,6 +65,7 @@ pub(crate) fn get_page_size(doc: &Document, page_id: ObjectId) -> (f32, f32) {
     (A4_WIDTH_PT, A4_HEIGHT_PT)
 }
 
+/// 解析 `rect size`（所属模块：`utils`）。
 fn parse_rect_size(doc: &Document, obj: &Object) -> Option<(f32, f32)> {
     let arr = match obj {
         Object::Array(a) => a,
@@ -78,6 +82,7 @@ fn parse_rect_size(doc: &Document, obj: &Object) -> Option<(f32, f32)> {
     Some(((x1 - x0).abs(), (y1 - y0).abs()))
 }
 
+/// 执行 `obj to f32` 内部处理逻辑（所属模块：`utils`）。
 fn obj_to_f32(obj: &Object) -> Option<f32> {
     match obj {
         Object::Real(v) => Some(*v),
@@ -87,6 +92,7 @@ fn obj_to_f32(obj: &Object) -> Option<f32> {
 }
 
 /// Add a standard Type1 Helvetica font object to the document and return its `ObjectId`.
+/// 添加 `helvetica font`（所属模块：`utils`）。
 pub(crate) fn add_helvetica_font(doc: &mut Document) -> ObjectId {
     doc.add_object(dictionary! {
         "Type" => "Font",
@@ -96,6 +102,7 @@ pub(crate) fn add_helvetica_font(doc: &mut Document) -> ObjectId {
 }
 
 /// Add an `ExtGState` object with the specified fill & stroke opacity (`ca` / `CA`).
+/// 添加 `opacity gstate`（所属模块：`utils`）。
 pub(crate) fn add_opacity_gstate(doc: &mut Document, opacity: f32) -> ObjectId {
     doc.add_object(dictionary! {
         "Type" => "ExtGState",
@@ -106,6 +113,7 @@ pub(crate) fn add_opacity_gstate(doc: &mut Document, opacity: f32) -> ObjectId {
 
 /// Register a named resource entry inside a page's `/Resources/<category>` dictionary.
 /// Handles both inline and indirect `/Resources` and `<category>` dictionaries safely.
+/// 执行 `register page resource` 内部处理逻辑（所属模块：`utils`）。
 pub(crate) fn register_page_resource(
     doc: &mut Document,
     page_id: ObjectId,
@@ -156,6 +164,7 @@ pub(crate) fn register_page_resource(
     Ok(())
 }
 
+/// 执行 `insert into resource dict obj` 内部处理逻辑（所属模块：`utils`）。
 fn insert_into_resource_dict_obj(
     doc: &mut Document,
     res_id: ObjectId,
@@ -183,6 +192,7 @@ fn insert_into_resource_dict_obj(
 }
 
 /// Append raw PDF content operations as a new stream onto a page's `/Contents`.
+/// 追加 `content stream`（所属模块：`utils`）。
 pub(crate) fn append_content_stream(
     doc: &mut Document,
     page_id: ObjectId,
@@ -246,6 +256,7 @@ pub(crate) fn append_content_stream(
 
 /// Resolve an inherited dictionary attribute (e.g., `MediaBox`, `Resources`, `Rotate`)
 /// from a page or its ancestor `/Pages` nodes.
+/// 解析确定 `inherited attr`（所属模块：`utils`）。
 pub(crate) fn resolve_inherited_attr(
     doc: &Document,
     page_id: ObjectId,
@@ -270,6 +281,7 @@ pub(crate) fn resolve_inherited_attr(
 }
 
 /// Encode a Unicode string as a PDF UTF-16BE hex string (`<4EC54F9B...>`) for `/UniGB-UTF16-H` CMap.
+/// 编码 `pdf utf16be hex`（所属模块：`utils`）。
 pub(crate) fn encode_pdf_utf16be_hex(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 4 + 2);
     out.push('<');
@@ -284,6 +296,7 @@ pub(crate) fn encode_pdf_utf16be_hex(text: &str) -> String {
 /// Add a standard PDF Type0 CIDFont (`STSong-Light` with `/UniGB-UTF16-H` CMap)
 /// so Simplified Chinese & Unicode watermarks render cleanly across Windows/macOS/Linux PDF viewers
 /// without bundling multi-megabyte TTF files.
+/// 添加 `cjk song font`（所属模块：`utils`）。
 pub(crate) fn add_cjk_song_font(doc: &mut Document) -> ObjectId {
     let font_desc_id = doc.add_object(dictionary! {
         "Type" => "FontDescriptor",

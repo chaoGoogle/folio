@@ -17,6 +17,7 @@ pub enum NUpLayout {
 }
 
 impl NUpLayout {
+    /// 执行 `pages per side` 内部处理逻辑（所属模块：`print_queue`）。
     pub fn pages_per_side(self) -> u32 {
         self as u32
     }
@@ -54,6 +55,7 @@ pub struct OrderedPrintOptions {
 }
 
 impl Default for OrderedPrintOptions {
+    /// 返回 `print_queue` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             printer_name: None,
@@ -269,6 +271,7 @@ pub fn execute_ordered_print(
     })
 }
 
+/// 构建 `windows print command`（所属模块：`print_queue`）。
 fn build_windows_print_command(
     file_path: &std::path::Path,
     printer_name: &str,
@@ -282,6 +285,7 @@ fn build_windows_print_command(
     )
 }
 
+/// 计算 `order checksum`（所属模块：`print_queue`）。
 fn compute_order_checksum(printer_name: &str, jobs: &[PlannedPrintJob]) -> String {
     // 确定性 FNV-1a 64-bit 哈希，避免额外加密库依赖
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -306,6 +310,7 @@ fn compute_order_checksum(printer_name: &str, jobs: &[PlannedPrintJob]) -> Strin
     format!("{hash:016x}")
 }
 
+/// 分发处理 `windows print job`（所属模块：`print_queue`）。
 #[cfg(windows)]
 fn dispatch_windows_print_job(
     job: &PlannedPrintJob,
@@ -340,6 +345,7 @@ fn dispatch_windows_print_job(
     Ok(())
 }
 
+/// 分发处理 `windows print job`（所属模块：`print_queue`）。
 #[cfg(not(windows))]
 fn dispatch_windows_print_job(
     _job: &PlannedPrintJob,
@@ -350,6 +356,7 @@ fn dispatch_windows_print_job(
 
 
 /// Build CUPS `lp` command arguments for Linux & macOS strict-order batch printing.
+/// 构建 `cups lp args`（所属模块：`print_queue`）。
 pub fn build_cups_lp_args(job: &PlannedPrintJob, options: &OrderedPrintOptions) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(printer) = &options.printer_name {

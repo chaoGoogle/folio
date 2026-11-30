@@ -31,6 +31,9 @@ pub enum ConvertError {
     #[error("XML 解析失败: {0}")]
     XmlError(#[from] quick_xml::Error),
 
+    #[error("XML 编码解析错误: {0}")]
+    XmlEncoding(#[from] quick_xml::encoding::EncodingError),
+
     #[error("IO 错误: {0}")]
     Io(#[from] std::io::Error),
 }

@@ -13,6 +13,9 @@ pub enum DocxError {
     #[error("XML processing error: {0}")]
     Xml(#[from] quick_xml::Error),
 
+    #[error("XML encoding error: {0}")]
+    XmlEncoding(#[from] quick_xml::encoding::EncodingError),
+
     #[error("XML attribute error: {0}")]
     XmlAttr(#[from] quick_xml::events::attributes::AttrError),
 

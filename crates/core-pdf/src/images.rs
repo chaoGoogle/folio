@@ -24,6 +24,7 @@ pub struct ImagesToPdfOptions {
 }
 
 impl Default for ImagesToPdfOptions {
+    /// 返回 `images` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             page_size: PageSizeMode::A4,
@@ -40,6 +41,7 @@ struct PreparedImage {
 
 /// Decode an image (PNG/JPG), composite any alpha channel over a white background,
 /// and return zlib-compressed RGB24 bytes ready for a PDF Image XObject.
+/// 执行 `prepare image` 内部处理逻辑（所属模块：`images`）。
 fn prepare_image(path: &Path) -> Result<PreparedImage> {
     let dyn_img = image::open(path)?;
     let rgba = dyn_img.to_rgba8();
@@ -72,6 +74,7 @@ fn prepare_image(path: &Path) -> Result<PreparedImage> {
 /// Convert a batch of PNG/JPEG images into a multi-page PDF document.
 /// Decodes and compresses images in parallel via `rayon` while preserving input order.
 /// Returns the number of pages written.
+/// 执行 `images to pdf` 内部处理逻辑（所属模块：`images`）。
 pub fn images_to_pdf<P: AsRef<Path> + Sync, Q: AsRef<Path>>(
     image_paths: &[P],
     output: Q,

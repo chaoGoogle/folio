@@ -26,6 +26,7 @@ pub struct OfdToPdfOptions {
 }
 
 impl Default for OfdToPdfOptions {
+    /// 返回 `ofd_to_pdf` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             default_page_width_mm: 210.0,
@@ -197,6 +198,7 @@ pub fn ofd_to_pdf(
     })
 }
 
+/// 读取 `zip text`（所属模块：`ofd_to_pdf`）。
 fn read_zip_text(archive: &mut ZipArchive<File>, entry_path: &str) -> Result<String, ConvertError> {
     let normalized = normalize_zip_path(entry_path);
     let mut entry = archive.by_name(&normalized).map_err(|_| {
@@ -207,6 +209,7 @@ fn read_zip_text(archive: &mut ZipArchive<File>, entry_path: &str) -> Result<Str
     Ok(content)
 }
 
+/// 读取 `zip bytes`（所属模块：`ofd_to_pdf`）。
 fn read_zip_bytes(archive: &mut ZipArchive<File>, entry_path: &str) -> Result<Vec<u8>, ConvertError> {
     let normalized = normalize_zip_path(entry_path);
     let mut entry = archive.by_name(&normalized).map_err(|_| {
@@ -217,6 +220,7 @@ fn read_zip_bytes(archive: &mut ZipArchive<File>, entry_path: &str) -> Result<Ve
     Ok(buf)
 }
 
+/// 规范化处理 `zip path`（所属模块：`ofd_to_pdf`）。
 fn normalize_zip_path(path: &str) -> String {
     path.trim()
         .replace('\\', "/")
@@ -224,6 +228,7 @@ fn normalize_zip_path(path: &str) -> String {
         .to_string()
 }
 
+/// 执行 `parent zip dir` 内部处理逻辑（所属模块：`ofd_to_pdf`）。
 fn parent_zip_dir(path: &str) -> String {
     match path.rsplit_once('/') {
         Some((dir, _)) => dir.to_string(),
@@ -231,6 +236,7 @@ fn parent_zip_dir(path: &str) -> String {
     }
 }
 
+/// 执行 `join zip path` 内部处理逻辑（所属模块：`ofd_to_pdf`）。
 fn join_zip_path(base: &str, rel: &str) -> String {
     let trimmed = rel.trim().replace('\\', "/");
     if let Some(abs) = trimmed.strip_prefix('/') {
@@ -243,6 +249,7 @@ fn join_zip_path(base: &str, rel: &str) -> String {
     }
 }
 
+/// 执行 `local name matches` 内部处理逻辑（所属模块：`ofd_to_pdf`）。
 fn local_name_matches(name: &[u8], expected: &[u8]) -> bool {
     let local = match name.iter().rposition(|&b| b == b':') {
         Some(pos) => &name[pos + 1..],
@@ -251,6 +258,7 @@ fn local_name_matches(name: &[u8], expected: &[u8]) -> bool {
     local.eq_ignore_ascii_case(expected)
 }
 
+/// 解析 `doc root`（所属模块：`ofd_to_pdf`）。
 fn parse_doc_root(ofd_xml: &str) -> Result<String, ConvertError> {
     let mut reader = Reader::from_str(ofd_xml);
     reader.config_mut().trim_text(true);
@@ -265,7 +273,7 @@ fn parse_doc_root(ofd_xml: &str) -> Result<String, ConvertError> {
                 }
             }
             Ok(Event::Text(e)) if in_doc_root => {
-                let text = e.unescape()?.trim().to_string();
+                let text = e.xml_content(quick_xml::XmlVersion::Implicit1_0)?.trim().to_string();
                 if !text.is_empty() {
                     return Ok(text);
                 }
@@ -287,6 +295,7 @@ fn parse_doc_root(ofd_xml: &str) -> Result<String, ConvertError> {
     ))
 }
 
+/// 解析 `physical box`（所属模块：`ofd_to_pdf`）。
 fn parse_physical_box(text: &str) -> Option<(f32, f32)> {
     let nums: Vec<f32> = text
         .split_whitespace()
@@ -299,6 +308,7 @@ fn parse_physical_box(text: &str) -> Option<(f32, f32)> {
     }
 }
 
+/// 解析 `document xml`（所属模块：`ofd_to_pdf`）。
 fn parse_document_xml(
     doc_xml: &str,
     options: &OfdToPdfOptions,
@@ -339,12 +349,12 @@ fn parse_document_xml(
             }
             Ok(Event::Text(e)) => {
                 if in_physical_box {
-                    let text = e.unescape()?;
+                    let text = e.xml_content(quick_xml::XmlVersion::Implicit1_0)?;
                     if let Some(dims) = parse_physical_box(&text) {
                         default_box = dims;
                     }
                 } else if in_res_node {
-                    let text = e.unescape()?.trim().to_string();
+                    let text = e.xml_content(quick_xml::XmlVersion::Implicit1_0)?.trim().to_string();
                     if !text.is_empty() {
                         res_locs.push(text);
                     }
@@ -375,6 +385,7 @@ fn parse_document_xml(
     })
 }
 
+/// 解析 `res multimedia`（所属模块：`ofd_to_pdf`）。
 fn parse_res_multimedia(res_xml: &str) -> (String, Vec<(String, String)>) {
     let mut reader = Reader::from_str(res_xml);
     reader.config_mut().trim_text(true);
@@ -391,7 +402,7 @@ fn parse_res_multimedia(res_xml: &str) -> (String, Vec<(String, String)>) {
                 if local_name_matches(name.as_ref(), b"Res") {
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"BaseLoc") {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 base_loc = v.trim().to_string();
                             }
                         }
@@ -400,7 +411,7 @@ fn parse_res_multimedia(res_xml: &str) -> (String, Vec<(String, String)>) {
                     cur_id = None;
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"ID") {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 cur_id = Some(v.trim().to_string());
                             }
                         }
@@ -410,7 +421,7 @@ fn parse_res_multimedia(res_xml: &str) -> (String, Vec<(String, String)>) {
                 }
             }
             Ok(Event::Text(e)) if in_media_file => {
-                if let (Some(id), Ok(file)) = (cur_id.as_ref(), e.unescape()) {
+                if let (Some(id), Ok(file)) = (cur_id.as_ref(), e.xml_content(quick_xml::XmlVersion::Implicit1_0)) {
                     let f = file.trim().to_string();
                     if !f.is_empty() {
                         entries.push((id.clone(), f));
@@ -434,10 +445,11 @@ fn parse_res_multimedia(res_xml: &str) -> (String, Vec<(String, String)>) {
     (base_loc, entries)
 }
 
+/// 提取 `page base loc`（所属模块：`ofd_to_pdf`）。
 fn extract_page_base_loc(e: &quick_xml::events::BytesStart<'_>, page_locs: &mut Vec<String>) {
     for attr in e.attributes().flatten() {
         if local_name_matches(attr.key.as_ref(), b"BaseLoc") {
-            if let Ok(val) = attr.unescape_value() {
+            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 let loc = val.trim().to_string();
                 if !loc.is_empty() {
                     page_locs.push(loc);
@@ -447,6 +459,7 @@ fn extract_page_base_loc(e: &quick_xml::events::BytesStart<'_>, page_locs: &mut 
     }
 }
 
+/// 提取 `template page`（所属模块：`ofd_to_pdf`）。
 fn extract_template_page(
     e: &quick_xml::events::BytesStart<'_>,
     templates: &mut HashMap<String, String>,
@@ -455,11 +468,11 @@ fn extract_template_page(
     let mut loc = String::new();
     for attr in e.attributes().flatten() {
         if local_name_matches(attr.key.as_ref(), b"ID") {
-            if let Ok(v) = attr.unescape_value() {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 id = v.trim().to_string();
             }
         } else if local_name_matches(attr.key.as_ref(), b"BaseLoc") {
-            if let Ok(v) = attr.unescape_value() {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 loc = v.trim().to_string();
             }
         }
@@ -469,6 +482,7 @@ fn extract_template_page(
     }
 }
 
+/// 解析 `rgb attr`（所属模块：`ofd_to_pdf`）。
 fn parse_rgb_attr(val: &str) -> Option<(f32, f32, f32)> {
     let nums: Vec<f32> = val
         .split_whitespace()
@@ -485,6 +499,7 @@ fn parse_rgb_attr(val: &str) -> Option<(f32, f32, f32)> {
     }
 }
 
+/// 解析 `page content xml`（所属模块：`ofd_to_pdf`）。
 #[allow(clippy::type_complexity)]
 fn parse_page_content_xml(
     page_xml: &str,
@@ -537,7 +552,7 @@ fn parse_page_content_xml(
                 if local_name_matches(name.as_ref(), b"Template") {
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"TemplateID") {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 template_ids.push(v.trim().to_string());
                             }
                         }
@@ -549,7 +564,7 @@ fn parse_page_content_xml(
                 } else if local_name_matches(name.as_ref(), b"FillColor") {
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"Value") {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 if let Some(rgb) = parse_rgb_attr(&v) {
                                     cur_text_rgb = rgb;
                                 }
@@ -559,7 +574,7 @@ fn parse_page_content_xml(
                 } else if local_name_matches(name.as_ref(), b"StrokeColor") && in_path_obj {
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"Value") {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 if let Some(rgb) = parse_rgb_attr(&v) {
                                     cur_path_rgb = rgb;
                                 }
@@ -575,7 +590,7 @@ fn parse_page_content_xml(
                 } else if local_name_matches(name.as_ref(), b"Template") {
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"TemplateID") {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 template_ids.push(v.trim().to_string());
                             }
                         }
@@ -593,7 +608,7 @@ fn parse_page_content_xml(
                     cur_abbr.clear();
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"Boundary") {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 let nums: Vec<f32> = val
                                     .split_whitespace()
                                     .filter_map(|s| s.parse::<f32>().ok())
@@ -604,7 +619,7 @@ fn parse_page_content_xml(
                                 }
                             }
                         } else if local_name_matches(attr.key.as_ref(), b"LineWidth") {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 if let Ok(lw) = val.trim().parse::<f32>() {
                                     cur_path_lw = lw.clamp(0.1, 4.0);
                                 }
@@ -621,7 +636,7 @@ fn parse_page_content_xml(
                     cur_text_rgb = (0.0, 0.0, 0.0);
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"Boundary") {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 let nums: Vec<f32> = val
                                     .split_whitespace()
                                     .filter_map(|s| s.parse::<f32>().ok())
@@ -632,7 +647,7 @@ fn parse_page_content_xml(
                                 }
                             }
                         } else if local_name_matches(attr.key.as_ref(), b"Size") {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 if let Ok(mm_size) = val.trim().parse::<f32>() {
                                     cur_font_size_pt = (mm_size * MM_TO_PT).clamp(6.0, 72.0);
                                 }
@@ -646,11 +661,11 @@ fn parse_page_content_xml(
                     cur_text.clear();
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"X") {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 cur_code_x = val.trim().parse::<f32>().unwrap_or(0.0);
                             }
                         } else if local_name_matches(attr.key.as_ref(), b"Y") {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 cur_code_y = val.trim().parse::<f32>().unwrap_or(0.0);
                             }
                         }
@@ -659,18 +674,18 @@ fn parse_page_content_xml(
             }
             Ok(Event::Text(e)) => {
                 if in_physical_box {
-                    if let Ok(text) = e.unescape() {
+                    if let Ok(text) = e.xml_content(quick_xml::XmlVersion::Implicit1_0) {
                         if let Some((w, h)) = parse_physical_box(&text) {
                             page_w = w;
                             page_h = h;
                         }
                     }
                 } else if in_text_code {
-                    if let Ok(text) = e.unescape() {
+                    if let Ok(text) = e.xml_content(quick_xml::XmlVersion::Implicit1_0) {
                         cur_text.push_str(&text);
                     }
                 } else if in_abbr_data {
-                    if let Ok(text) = e.unescape() {
+                    if let Ok(text) = e.xml_content(quick_xml::XmlVersion::Implicit1_0) {
                         cur_abbr.push_str(&text);
                     }
                 }
@@ -726,16 +741,17 @@ fn parse_page_content_xml(
     ))
 }
 
+/// 解析 `image object attrs`（所属模块：`ofd_to_pdf`）。
 fn parse_image_object_attrs(e: &quick_xml::events::BytesStart<'_>) -> Option<OfdImageBlock> {
     let mut res_id = String::new();
     let mut boundary: Option<(f32, f32, f32, f32)> = None;
     for attr in e.attributes().flatten() {
         if local_name_matches(attr.key.as_ref(), b"ResourceID") {
-            if let Ok(v) = attr.unescape_value() {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 res_id = v.trim().to_string();
             }
         } else if local_name_matches(attr.key.as_ref(), b"Boundary") {
-            if let Ok(v) = attr.unescape_value() {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 let nums: Vec<f32> = v
                     .split_whitespace()
                     .filter_map(|s| s.parse::<f32>().ok())
@@ -759,6 +775,7 @@ fn parse_image_object_attrs(e: &quick_xml::events::BytesStart<'_>) -> Option<Ofd
     })
 }
 
+/// 渲染 `ofd path ops`（所属模块：`ofd_to_pdf`）。
 fn render_ofd_path_ops(path: &OfdPathBlock, page_h_pt: f32) -> String {
     let tokens: Vec<&str> = path.abbreviated_data.split_whitespace().collect();
     let mut ops = String::new();
@@ -824,6 +841,7 @@ fn render_ofd_path_ops(path: &OfdPathBlock, page_h_pt: f32) -> String {
     format!("q\n{r:.3} {g:.3} {b:.3} RG\n{lw_pt:.2} w\n{ops}S\nQ\n")
 }
 
+/// 添加 `ofd image to pdf`（所属模块：`ofd_to_pdf`）。
 fn add_ofd_image_to_pdf(doc: &mut Document, raw_bytes: &[u8]) -> Option<ObjectId> {
     let img = image::load_from_memory(raw_bytes).ok()?;
     let (w, h) = img.dimensions();
@@ -854,6 +872,7 @@ fn add_ofd_image_to_pdf(doc: &mut Document, raw_bytes: &[u8]) -> Option<ObjectId
     Some(doc.add_object(stream))
 }
 
+/// 写入 `pdf from ofd pages`（所属模块：`ofd_to_pdf`）。
 fn write_pdf_from_ofd_pages(
     output: &Path,
     pages: &[OfdPageData],

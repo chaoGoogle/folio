@@ -19,6 +19,7 @@ pub struct CompressStats {
 /// Compress PDF by downscaling & recompressing oversized embedded images (JPEG quality 75,
 /// max 1600px, preserving masks/transparency), compressing streams with `FlateDecode`,
 /// and pruning unreferenced/orphaned objects. Guarantees output is never larger than input.
+/// 压缩 `pdf`（所属模块：`compress_stamp`）。
 pub fn compress_pdf<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     output: Q,
@@ -50,6 +51,7 @@ pub fn compress_pdf<P: AsRef<Path>, Q: AsRef<Path>>(
     })
 }
 
+/// 执行 `recompress embedded images` 内部处理逻辑（所属模块：`compress_stamp`）。
 fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8) -> usize {
     use image::codecs::jpeg::JpegEncoder;
     use image::imageops::FilterType;
@@ -252,6 +254,7 @@ pub struct StampOptions {
 }
 
 impl Default for StampOptions {
+    /// 返回 `compress_stamp` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             pages: StampPages::All,
@@ -267,6 +270,7 @@ impl Default for StampOptions {
 /// Overlay a PNG/JPEG stamp or seal image onto one or more pages of a PDF.
 /// Preserves PNG alpha transparency via a PDF `/SMask` soft-mask stream.
 /// Returns the number of stamped pages.
+/// 执行 `stamp pdf` 内部处理逻辑（所属模块：`compress_stamp`）。
 pub fn stamp_pdf<P: AsRef<Path>, I: AsRef<Path>, Q: AsRef<Path>>(
     input_pdf: P,
     stamp_image: I,

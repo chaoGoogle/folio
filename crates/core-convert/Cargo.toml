@@ -9,7 +9,7 @@ description = "Core document format conversion module for Folio (Word/PDF/Markdo
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 lopdf = "0.47"
-quick-xml = "0.37"
+quick-xml = "0.41"
 regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }
 tempfile = "3.27"

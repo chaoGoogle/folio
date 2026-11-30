@@ -18,6 +18,7 @@ pub struct DocxArchive {
 
 impl DocxArchive {
     /// Creates an empty archive.
+    /// 构造并初始化 `xml_utils` 模块实例。
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -25,6 +26,7 @@ impl DocxArchive {
     }
 
     /// Reads a `.docx` file from disk and validates that `word/document.xml` exists.
+    /// 读取 `from path`（所属模块：`xml_utils`）。
     pub fn read_from_path(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Err(DocxError::FileNotFound(path.to_path_buf()));
@@ -34,6 +36,7 @@ impl DocxArchive {
     }
 
     /// Reads a `.docx` archive from an in-memory byte slice.
+    /// 读取 `from bytes`（所属模块：`xml_utils`）。
     pub fn read_from_bytes(bytes: &[u8]) -> Result<Self> {
         let cursor = Cursor::new(bytes);
         let mut archive = ZipArchive::new(cursor)?;
@@ -64,6 +67,7 @@ impl DocxArchive {
     }
 
     /// Writes the archive to disk as a valid `.docx` ZIP file.
+    /// 写入 `to path`（所属模块：`xml_utils`）。
     pub fn write_to_path(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -75,12 +79,14 @@ impl DocxArchive {
     }
 
     /// Writes the archive to an in-memory `Vec<u8>`.
+    /// 写入 `to bytes`（所属模块：`xml_utils`）。
     pub fn write_to_bytes(&self) -> Result<Vec<u8>> {
         let mut cursor = Cursor::new(Vec::new());
         self.write_to_writer(&mut cursor)?;
         Ok(cursor.into_inner())
     }
 
+    /// 写入 `to writer`（所属模块：`xml_utils`）。
     fn write_to_writer<W: Write + std::io::Seek>(&self, writer: W) -> Result<()> {
         let mut zip = ZipWriter::new(writer);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -92,6 +98,7 @@ impl DocxArchive {
         Ok(())
     }
 
+    /// 执行 `get` 内部处理逻辑（所属模块：`xml_utils`）。
     pub fn get(&self, name: &str) -> Option<&[u8]> {
         self.entries
             .iter()
@@ -99,6 +106,7 @@ impl DocxArchive {
             .map(|(_, v)| v.as_slice())
     }
 
+    /// 执行 `set` 内部处理逻辑（所属模块：`xml_utils`）。
     pub fn set(&mut self, name: impl Into<String>, data: Vec<u8>) {
         let name = name.into();
         if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| k == &name) {
@@ -108,32 +116,38 @@ impl DocxArchive {
         }
     }
 
+    /// 执行 `remove` 内部处理逻辑（所属模块：`xml_utils`）。
     pub fn remove(&mut self, name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|(k, _)| k != name);
         self.entries.len() < before
     }
 
+    /// 执行 `retain` 内部处理逻辑（所属模块：`xml_utils`）。
     pub fn retain<F: FnMut(&str) -> bool>(&mut self, mut f: F) {
         self.entries.retain(|(k, _)| f(k.as_str()));
     }
 
+    /// 执行 `entry names` 内部处理逻辑（所属模块：`xml_utils`）。
     pub fn entry_names(&self) -> Vec<String> {
         self.entries.iter().map(|(k, _)| k.clone()).collect()
     }
 
+    /// 执行 `entries` 内部处理逻辑（所属模块：`xml_utils`）。
     pub fn entries(&self) -> &[(String, Vec<u8>)] {
         &self.entries
     }
 }
 
 impl Default for DocxArchive {
+    /// 返回 `xml_utils` 结构的默认配置实例。
     fn default() -> Self {
         Self::new()
     }
 }
 
 /// Escapes plain text for safe inclusion inside XML element bodies or attribute values.
+/// 执行 `xml escape` 内部处理逻辑（所属模块：`xml_utils`）。
 pub fn xml_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -154,6 +168,7 @@ pub fn xml_escape(input: &str) -> String {
 }
 
 /// Returns the local XML tag name without namespace prefix (e.g. `b"w:p"` -> `b"p"`).
+/// 执行 `local name` 内部处理逻辑（所属模块：`xml_utils`）。
 pub fn local_name(name: &[u8]) -> &[u8] {
     match name.iter().rposition(|&b| b == b':') {
         Some(pos) => &name[pos + 1..],
@@ -162,6 +177,7 @@ pub fn local_name(name: &[u8]) -> &[u8] {
 }
 
 /// Extracts all paragraph texts from a WordprocessingML XML part (`word/document.xml`, header, etc.).
+/// 提取 `paragraphs from xml`（所属模块：`xml_utils`）。
 pub fn extract_paragraphs_from_xml(xml: &[u8]) -> Result<Vec<String>> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -194,7 +210,7 @@ pub fn extract_paragraphs_from_xml(xml: &[u8]) -> Result<Vec<String>> {
             Event::Text(ref e) => {
                 if in_t {
                     if let Some(ref mut p) = current_p {
-                        p.push_str(&e.unescape()?);
+                        p.push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0)?);
                     }
                 }
             }
@@ -221,6 +237,7 @@ pub fn extract_paragraphs_from_xml(xml: &[u8]) -> Result<Vec<String>> {
 }
 
 /// Extracts structured text blocks (paragraphs and pipe-delimited table rows) for diffing.
+/// 提取 `structured lines from xml`（所属模块：`xml_utils`）。
 pub fn extract_structured_lines_from_xml(xml: &[u8]) -> Result<Vec<String>> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -267,7 +284,7 @@ pub fn extract_structured_lines_from_xml(xml: &[u8]) -> Result<Vec<String>> {
             Event::Text(ref e) => {
                 if in_t {
                     if let Some(ref mut p) = current_p {
-                        p.push_str(&e.unescape()?);
+                        p.push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0)?);
                     }
                 }
             }
@@ -323,6 +340,7 @@ struct WtSlot {
 /// non-overlapping byte spans `(start, end, replacement)` to apply. Unmatched paragraphs are
 /// emitted verbatim with zero formatting loss. Matched spans spanning multiple `<w:t>` nodes
 /// preserve the formatting (`<w:rPr>`) of the first affected run and all unaffected runs.
+/// 执行 `rewrite paragraphs in xml` 内部处理逻辑（所属模块：`xml_utils`）。
 pub fn rewrite_paragraphs_in_xml<F>(
     xml: &[u8],
     process_body: bool,
@@ -410,6 +428,7 @@ where
     Ok((writer.into_inner().into_inner(), total_replacements))
 }
 
+/// 应用 `replacements to paragraph`（所属模块：`xml_utils`）。
 fn apply_replacements_to_paragraph<F>(
     mut events: Vec<Event<'static>>,
     find_replacements: &mut F,
@@ -438,7 +457,7 @@ where
                 }
             }
             Event::Text(e) if nested_p_depth == 0 && active_wt_start.is_some() => {
-                let unescaped = e.unescape()?;
+                let unescaped = e.xml_content(quick_xml::XmlVersion::Implicit1_0)?;
                 active_text.push_str(&unescaped);
                 if active_text_idx.is_none() {
                     active_text_idx = Some(idx);
@@ -564,6 +583,7 @@ where
 }
 
 /// Ensures `[Content_Types].xml` declares a `<Default Extension="..." ContentType="..."/>`.
+/// 确保就绪 `content type default`（所属模块：`xml_utils`）。
 pub fn ensure_content_type_default(
     content_types_xml: &[u8],
     extension: &str,
@@ -587,7 +607,7 @@ pub fn ensure_content_type_default(
                 {
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == b"Extension" {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 if val.eq_ignore_ascii_case(&ext_lower) {
                                     already_exists = true;
                                 }
@@ -628,6 +648,7 @@ pub fn ensure_content_type_default(
 }
 
 /// Removes `<Override PartName="..."/>` elements matching `should_remove` from `[Content_Types].xml`.
+/// 移除 `content type overrides`（所属模块：`xml_utils`）。
 pub fn remove_content_type_overrides<F>(
     content_types_xml: &[u8],
     mut should_remove: F,
@@ -649,7 +670,7 @@ where
                 let mut part_name = String::new();
                 for attr in e.attributes().flatten() {
                     if attr.key.as_ref() == b"PartName" {
-                        if let Ok(v) = attr.unescape_value() {
+                        if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                             part_name = v.into_owned();
                         }
                     }
@@ -662,7 +683,7 @@ where
                 let mut part_name = String::new();
                 for attr in e.attributes().flatten() {
                     if attr.key.as_ref() == b"PartName" {
-                        if let Ok(v) = attr.unescape_value() {
+                        if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                             part_name = v.into_owned();
                         }
                     }
@@ -685,6 +706,7 @@ where
 }
 
 /// Removes `<Relationship>` elements matching `should_remove(rel_type, target)` from a `.rels` XML.
+/// 移除 `relationships`（所属模块：`xml_utils`）。
 pub fn remove_relationships<F>(
     rels_xml: &[u8],
     mut should_remove: F,
@@ -739,6 +761,7 @@ where
     Ok((writer.into_inner().into_inner(), removed_ids))
 }
 
+/// 解析 `rel attrs`（所属模块：`xml_utils`）。
 fn parse_rel_attrs(e: &BytesStart<'_>) -> (String, String, String) {
     let mut id = String::new();
     let mut rel_type = String::new();
@@ -746,17 +769,17 @@ fn parse_rel_attrs(e: &BytesStart<'_>) -> (String, String, String) {
     for attr in e.attributes().flatten() {
         match attr.key.as_ref() {
             b"Id" => {
-                if let Ok(v) = attr.unescape_value() {
+                if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                     id = v.into_owned();
                 }
             }
             b"Type" => {
-                if let Ok(v) = attr.unescape_value() {
+                if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                     rel_type = v.into_owned();
                 }
             }
             b"Target" => {
-                if let Ok(v) = attr.unescape_value() {
+                if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                     target = v.into_owned();
                 }
             }
@@ -767,6 +790,7 @@ fn parse_rel_attrs(e: &BytesStart<'_>) -> (String, String, String) {
 }
 
 /// Strips XML elements whose local name is in `tag_local_names` (including their entire subtree).
+/// 去除 `xml elements`（所属模块：`xml_utils`）。
 pub fn strip_xml_elements(xml: &[u8], tag_local_names: &[&[u8]]) -> Result<(Vec<u8>, usize)> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -810,6 +834,7 @@ pub fn strip_xml_elements(xml: &[u8], tag_local_names: &[&[u8]]) -> Result<(Vec<
 }
 
 /// Helper to build an empty element end-tag when needed.
+/// 生成 `end`（所属模块：`xml_utils`）。
 #[allow(dead_code)]
 pub fn make_end(name: &str) -> BytesEnd<'static> {
     BytesEnd::new(name).into_owned()

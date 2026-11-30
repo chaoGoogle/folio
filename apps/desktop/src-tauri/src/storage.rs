@@ -1,4 +1,4 @@
-use chrono::Local;
+use jiff::Zoned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -29,6 +29,7 @@ pub struct AppSettings {
 }
 
 impl Default for AppSettings {
+    /// 返回 `storage` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
@@ -60,6 +61,7 @@ pub struct ConversionRecord {
     pub error: Option<String>,
 }
 
+/// 执行 `app data dir` 内部处理逻辑（所属模块：`storage`）。
 pub fn app_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())
@@ -68,10 +70,12 @@ pub fn app_data_dir() -> PathBuf {
     base.join("Folio")
 }
 
+/// 执行 `data dir` 内部处理逻辑（所属模块：`storage`）。
 pub fn data_dir() -> PathBuf {
     app_data_dir().join("data")
 }
 
+/// 获取默认的 `logs dir`（所属模块：`storage`）。
 pub fn default_logs_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
@@ -81,6 +85,7 @@ pub fn default_logs_dir() -> PathBuf {
     app_data_dir().join("logs")
 }
 
+/// 执行 `logs dir` 内部处理逻辑（所属模块：`storage`）。
 pub fn logs_dir() -> PathBuf {
     let custom = load_settings().log_dir;
     let trimmed = custom.trim();
@@ -91,18 +96,22 @@ pub fn logs_dir() -> PathBuf {
     }
 }
 
+/// 获取默认的 `plugin dir`（所属模块：`storage`）。
 pub fn default_plugin_dir() -> PathBuf {
     app_data_dir().join("plugins")
 }
 
+/// 执行 `settings path` 内部处理逻辑（所属模块：`storage`）。
 fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
 }
 
+/// 执行 `history path` 内部处理逻辑（所属模块：`storage`）。
 fn history_path() -> PathBuf {
     data_dir().join("history.json")
 }
 
+/// 执行 `settings cache` 内部处理逻辑（所属模块：`storage`）。
 fn settings_cache() -> &'static RwLock<AppSettings> {
     SETTINGS_CACHE.get_or_init(|| {
         let _g = SETTINGS_LOCK.lock();
@@ -115,6 +124,7 @@ fn settings_cache() -> &'static RwLock<AppSettings> {
     })
 }
 
+/// 加载 `settings`（所属模块：`storage`）。
 pub fn load_settings() -> AppSettings {
     settings_cache()
         .read()
@@ -122,6 +132,7 @@ pub fn load_settings() -> AppSettings {
         .unwrap_or_default()
 }
 
+/// 保存 `settings`（所属模块：`storage`）。
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let _g = SETTINGS_LOCK.lock();
     let dir = data_dir();
@@ -137,6 +148,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     Ok(())
 }
 
+/// 加载 `history`（所属模块：`storage`）。
 pub fn load_history() -> Vec<ConversionRecord> {
     let _g = HISTORY_LOCK.lock();
     let path = history_path();
@@ -146,6 +158,7 @@ pub fn load_history() -> Vec<ConversionRecord> {
     }
 }
 
+/// 追加 `history`（所属模块：`storage`）。
 pub fn append_history(record: ConversionRecord) {
     let _g = HISTORY_LOCK.lock();
     let dir = data_dir();
@@ -167,6 +180,7 @@ pub fn append_history(record: ConversionRecord) {
     }
 }
 
+/// 清空 `history`（所属模块：`storage`）。
 pub fn clear_history() -> Result<(), String> {
     let _g = HISTORY_LOCK.lock();
     let dir = data_dir();
@@ -176,19 +190,22 @@ pub fn clear_history() -> Result<(), String> {
     fs::rename(&tmp, history_path()).map_err(|e| format!("清空历史记录失败: {}", e))
 }
 
+/// 获取当前 `timestamp`（所属模块：`storage`）。
 pub fn now_timestamp() -> String {
-    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    Zoned::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
+/// 创建新的 `record id`（所属模块：`storage`）。
 pub fn new_record_id() -> String {
     let seq = RECORD_SEQ.fetch_add(1, Ordering::Relaxed) % 10_000;
-    format!("{}-{:04}", Local::now().format("%Y%m%d%H%M%S%3f"), seq)
+    format!("{}-{:04}", Zoned::now().strftime("%Y%m%d%H%M%S%3f"), seq)
 }
 
+/// 写入日志 `line`（所属模块：`storage`）。
 pub fn log_line(level: &str, module: &str, msg: &str) {
     let primary_dir = logs_dir();
     let _g = LOG_LOCK.lock();
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = Zoned::now().strftime("%Y-%m-%d").to_string();
     let dir = if fs::create_dir_all(&primary_dir).is_ok() {
         primary_dir
     } else {
@@ -211,9 +228,10 @@ pub fn log_line(level: &str, module: &str, msg: &str) {
     }
 }
 
+/// 读取 `recent logs`（所属模块：`storage`）。
 pub fn read_recent_logs(max_lines: usize) -> String {
     let dir = logs_dir();
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = Zoned::now().strftime("%Y-%m-%d").to_string();
     let today_file = dir.join(format!("folio-{}.log", today));
     let target = if today_file.is_file() {
         Some(today_file)

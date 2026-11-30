@@ -39,6 +39,7 @@ pub struct BatchRenameRule {
 }
 
 impl Default for BatchRenameRule {
+    /// 返回 `rename` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             prefix: String::new(),
@@ -281,6 +282,7 @@ pub fn execute_batch_rename(
     })
 }
 
+/// 执行 `rollback stage1` 内部处理逻辑（所属模块：`rename`）。
 fn rollback_stage1(staged: &[(PathBuf, PathBuf, PathBuf)]) {
     for (orig, temp, _) in staged.iter().rev() {
         if temp.exists() {
@@ -289,6 +291,7 @@ fn rollback_stage1(staged: &[(PathBuf, PathBuf, PathBuf)]) {
     }
 }
 
+/// 拆分 `stem and ext`（所属模块：`rename`）。
 fn split_stem_and_ext(file_name: &str, preserve_extension: bool) -> (String, Option<String>) {
     if !preserve_extension {
         return (file_name.to_string(), None);
@@ -301,6 +304,7 @@ fn split_stem_and_ext(file_name: &str, preserve_extension: bool) -> (String, Opt
     }
 }
 
+/// 执行 `contains invalid filename chars` 内部处理逻辑（所属模块：`rename`）。
 fn contains_invalid_filename_chars(name: &str) -> bool {
     name.chars()
         .any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))

@@ -106,6 +106,7 @@ enum Commands {
     },
 }
 
+/// 初始化 Tauri 应用实例、系统托盘、窗口拦截事件并注册全部 IPC 命令。
 fn run(cli: Cli) -> Result<String, String> {
     match cli.command {
         Commands::DetectEngines => {
@@ -207,6 +208,7 @@ fn run(cli: Cli) -> Result<String, String> {
     }
 }
 
+/// 桌面端应用程序主入口，负责启动 Tauri 运行时。
 fn main() {
     let cli = Cli::parse();
     match run(cli) {

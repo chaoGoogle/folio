@@ -28,6 +28,7 @@ pub struct SlimOptions {
 }
 
 impl Default for SlimOptions {
+    /// 返回 `slim` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             max_dimension: 1600,
@@ -50,6 +51,7 @@ pub struct SlimReport {
 
 /// Reduces `.docx` file size by resizing and recompressing large images under `word/media/*`.
 /// Updates `.rels` targets and `[Content_Types].xml` automatically if a PNG is converted to JPEG.
+/// 瘦身压缩 `docx`（所属模块：`slim`）。
 pub fn slim_docx(input: &Path, output: &Path, options: &SlimOptions) -> Result<SlimReport> {
     if options.jpeg_quality == 0 || options.jpeg_quality > 100 {
         return Err(DocxError::InvalidInput(
@@ -214,6 +216,7 @@ pub fn slim_docx(input: &Path, output: &Path, options: &SlimOptions) -> Result<S
     })
 }
 
+/// 检测是否存在 `transparency`（所属模块：`slim`）。
 fn has_transparency(img: &DynamicImage) -> bool {
     if !img.color().has_alpha() {
         return false;
@@ -221,6 +224,7 @@ fn has_transparency(img: &DynamicImage) -> bool {
     img.to_rgba8().pixels().any(|px| px[3] < 255)
 }
 
+/// 编码 `jpeg`（所属模块：`slim`）。
 fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
     let rgb = img.to_rgb8();
     let mut buf = Vec::new();
@@ -229,6 +233,7 @@ fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// 编码 `png`（所属模块：`slim`）。
 fn encode_png(img: &DynamicImage) -> Result<Vec<u8>> {
     let rgba = img.to_rgba8();
     let mut buf = Vec::new();
@@ -246,6 +251,7 @@ fn encode_png(img: &DynamicImage) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// 执行 `rewrite rel targets` 内部处理逻辑（所属模块：`slim`）。
 fn rewrite_rel_targets(
     rels_xml: &[u8],
     renames: &HashMap<String, String>,
@@ -264,7 +270,7 @@ fn rewrite_rel_targets(
                 rebuilt.clear_attributes();
                 for attr in e.attributes().flatten() {
                     if attr.key.as_ref() == b"Target" {
-                        let val = attr.unescape_value()?.into_owned();
+                        let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned();
                         let normalized = val.trim_start_matches("../");
                         if let Some(new_target) = renames.get(normalized) {
                             let prefix = if val.starts_with("../") { "../" } else { "" };

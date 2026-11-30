@@ -23,6 +23,7 @@ pub struct CleanMetadataOptions {
 }
 
 impl Default for CleanMetadataOptions {
+    /// 返回 `metadata` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             clean_core_props: true,
@@ -64,6 +65,7 @@ const APP_SENSITIVE_FIELDS: &[&[u8]] = &[b"Company", b"Manager", b"Template"];
 
 /// Cleans sensitive author/document metadata (`docProps/core.xml`, `docProps/app.xml`)
 /// and strips comments (`word/comments*.xml` and document comment markers).
+/// 清理 `docx metadata`（所属模块：`metadata`）。
 pub fn clean_docx_metadata(
     input: &Path,
     output: &Path,
@@ -146,6 +148,7 @@ pub fn clean_docx_metadata(
     })
 }
 
+/// 清空 `xml element texts`（所属模块：`metadata`）。
 fn clear_xml_element_texts(xml: &[u8], target_fields: &[&[u8]]) -> Result<(Vec<u8>, usize)> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);

@@ -18,6 +18,7 @@ pub struct ReplaceScope {
 }
 
 impl ReplaceScope {
+    /// 执行 `all` 内部处理逻辑（所属模块：`replace`）。
     pub fn all() -> Self {
         Self {
             body: true,
@@ -26,6 +27,7 @@ impl ReplaceScope {
         }
     }
 
+    /// 执行 `body only` 内部处理逻辑（所属模块：`replace`）。
     pub fn body_only() -> Self {
         Self {
             body: true,
@@ -34,6 +36,7 @@ impl ReplaceScope {
         }
     }
 
+    /// 执行 `tables only` 内部处理逻辑（所属模块：`replace`）。
     pub fn tables_only() -> Self {
         Self {
             body: false,
@@ -42,6 +45,7 @@ impl ReplaceScope {
         }
     }
 
+    /// 执行 `headers footers only` 内部处理逻辑（所属模块：`replace`）。
     pub fn headers_footers_only() -> Self {
         Self {
             body: false,
@@ -52,6 +56,7 @@ impl ReplaceScope {
 }
 
 impl Default for ReplaceScope {
+    /// 返回 `replace` 结构的默认配置实例。
     fn default() -> Self {
         Self::all()
     }
@@ -67,6 +72,7 @@ pub struct ReplaceRule {
 }
 
 impl ReplaceRule {
+    /// 执行 `literal` 内部处理逻辑（所属模块：`replace`）。
     pub fn literal(pattern: impl Into<String>, replacement: impl Into<String>) -> Self {
         Self {
             pattern: pattern.into(),
@@ -76,6 +82,7 @@ impl ReplaceRule {
         }
     }
 
+    /// 执行 `regex` 内部处理逻辑（所属模块：`replace`）。
     pub fn regex(pattern: impl Into<String>, replacement: impl Into<String>) -> Self {
         Self {
             pattern: pattern.into(),
@@ -106,6 +113,7 @@ struct CompiledRule {
     expand_captures: bool,
 }
 
+/// 执行 `compile rules` 内部处理逻辑（所属模块：`replace`）。
 fn compile_rules(rules: &[ReplaceRule]) -> Result<Vec<CompiledRule>> {
     if rules.is_empty() {
         return Err(DocxError::InvalidInput(
@@ -141,6 +149,7 @@ fn compile_rules(rules: &[ReplaceRule]) -> Result<Vec<CompiledRule>> {
 
 /// Performs lossless batch find-and-replace on a `.docx` file, supporting literal and regex rules,
 /// selectable scopes (body / tables / headers & footers), and text split across multiple `<w:t>` runs.
+/// 替换 `in docx`（所属模块：`replace`）。
 pub fn replace_in_docx(
     input: &Path,
     output: &Path,
@@ -153,6 +162,7 @@ pub fn replace_in_docx(
 }
 
 /// In-memory archive variant used by `replace_in_docx` and `batch_fill_template`.
+/// 替换 `in archive`（所属模块：`replace`）。
 pub(crate) fn replace_in_archive(
     archive: &mut DocxArchive,
     options: &ReplaceOptions,

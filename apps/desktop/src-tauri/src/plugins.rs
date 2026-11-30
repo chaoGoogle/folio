@@ -30,6 +30,7 @@ static DOWNLOAD_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 #[cfg(target_os = "windows")]
 static PREV_CPU_TIMES: OnceLock<Mutex<Option<(u64, u64, u64)>>> = OnceLock::new();
 
+/// 执行 `probe agent` 内部处理逻辑（所属模块：`plugins`）。
 fn probe_agent() -> &'static ureq::Agent {
     PROBE_AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
@@ -39,6 +40,7 @@ fn probe_agent() -> &'static ureq::Agent {
     })
 }
 
+/// 下载 `agent`（所属模块：`plugins`）。
 fn download_agent() -> &'static ureq::Agent {
     DOWNLOAD_AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
@@ -50,12 +52,14 @@ fn download_agent() -> &'static ureq::Agent {
 
 struct ActiveConvertGuard;
 impl ActiveConvertGuard {
+    /// 执行 `enter` 内部处理逻辑（所属模块：`plugins`）。
     fn enter() -> Self {
         ACTIVE_PP_CONVERTS.fetch_add(1, Ordering::SeqCst);
         Self
     }
 }
 impl Drop for ActiveConvertGuard {
+    /// 对象析构时自动释放 `plugins` 占用的锁或系统资源。
     fn drop(&mut self) {
         ACTIVE_PP_CONVERTS.fetch_sub(1, Ordering::SeqCst);
     }
@@ -66,14 +70,17 @@ struct TempPathGuard {
     disarmed: bool,
 }
 impl TempPathGuard {
+    /// 构造并初始化 `plugins` 模块实例。
     fn new(paths: Vec<PathBuf>) -> Self {
         Self { paths, disarmed: false }
     }
+    /// 执行 `disarm` 内部处理逻辑（所属模块：`plugins`）。
     fn disarm(&mut self) {
         self.disarmed = true;
     }
 }
 impl Drop for TempPathGuard {
+    /// 对象析构时自动释放 `plugins` 占用的锁或系统资源。
     fn drop(&mut self) {
         if self.disarmed {
             return;
@@ -88,6 +95,7 @@ impl Drop for TempPathGuard {
     }
 }
 
+/// 执行 `active downloads map` 内部处理逻辑（所属模块：`plugins`）。
 fn active_downloads_map() -> &'static Mutex<HashMap<String, PluginProgressEvent>> {
     ACTIVE_DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -97,6 +105,7 @@ struct ActiveDownloadGuard {
 }
 
 impl ActiveDownloadGuard {
+    /// 执行 `acquire` 内部处理逻辑（所属模块：`plugins`）。
     fn acquire(id: &str) -> Result<Self, String> {
         let mut map = active_downloads_map()
             .lock()
@@ -119,6 +128,7 @@ impl ActiveDownloadGuard {
 }
 
 impl Drop for ActiveDownloadGuard {
+    /// 对象析构时自动释放 `plugins` 占用的锁或系统资源。
     fn drop(&mut self) {
         if let Ok(mut map) = active_downloads_map().lock() {
             map.remove(&self.id);
@@ -126,6 +136,7 @@ impl Drop for ActiveDownloadGuard {
     }
 }
 
+/// 记录 `download progress`（所属模块：`plugins`）。
 fn record_download_progress(ev: &PluginProgressEvent) {
     if let Ok(mut map) = active_downloads_map().lock() {
         map.insert(ev.id.clone(), ev.clone());
@@ -175,6 +186,7 @@ pub struct HardwareProfile {
     pub reason: String,
 }
 
+/// 检测 `hardware profile`（所属模块：`plugins`）。
 pub fn detect_hardware_profile() -> HardwareProfile {
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -223,6 +235,7 @@ pub fn detect_hardware_profile() -> HardwareProfile {
     }
 }
 
+/// 解析确定 `pp tier`（所属模块：`plugins`）。
 pub fn resolve_pp_tier(setting_tier: &str) -> &'static str {
     match setting_tier.trim().to_ascii_lowercase().as_str() {
         "full" => "full",
@@ -261,7 +274,9 @@ struct FileTime {
 
 #[cfg(target_os = "windows")]
 extern "system" {
+    /// 执行 `GlobalMemoryStatusEx` 内部处理逻辑（所属模块：`plugins`）。
     fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    /// 执行 `GetSystemTimes` 内部处理逻辑（所属模块：`plugins`）。
     fn GetSystemTimes(
         lp_idle_time: *mut FileTime,
         lp_kernel_time: *mut FileTime,
@@ -269,6 +284,7 @@ extern "system" {
     ) -> i32;
 }
 
+/// 执行 `win32 memory gb` 内部处理逻辑（所属模块：`plugins`）。
 #[cfg(target_os = "windows")]
 fn win32_memory_gb() -> Option<(f64, f64)> {
     let mut mem = MemoryStatusEx {
@@ -293,6 +309,7 @@ fn win32_memory_gb() -> Option<(f64, f64)> {
     }
 }
 
+/// 执行 `win32 cpu percent` 内部处理逻辑（所属模块：`plugins`）。
 #[cfg(target_os = "windows")]
 fn win32_cpu_percent() -> f32 {
     let mut idle = FileTime::default();
@@ -326,6 +343,7 @@ fn win32_cpu_percent() -> f32 {
     pct
 }
 
+/// 检测 `total ram gb`（所属模块：`plugins`）。
 fn detect_total_ram_gb() -> f64 {
     *TOTAL_RAM_CACHE.get_or_init(|| {
         #[cfg(target_os = "windows")]
@@ -357,6 +375,7 @@ fn detect_total_ram_gb() -> f64 {
     })
 }
 
+/// 查找 `nvidia smi`（所属模块：`plugins`）。
 fn find_nvidia_smi() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -373,10 +392,12 @@ fn find_nvidia_smi() -> PathBuf {
     PathBuf::from("nvidia-smi")
 }
 
+/// 检测是否存在 `nvidia gpu`（所属模块：`plugins`）。
 pub fn has_nvidia_gpu() -> bool {
     detect_nvidia_gpu().0
 }
 
+/// 检测 `nvidia gpu`（所属模块：`plugins`）。
 fn detect_nvidia_gpu() -> (bool, String, String) {
     NVIDIA_GPU_CACHE
         .get_or_init(|| {
@@ -441,6 +462,7 @@ pub struct SystemUsage {
     pub paddle_cuda_enabled: bool,
 }
 
+/// 判断是否 `paddle cuda installed`（所属模块：`plugins`）。
 pub fn is_paddle_cuda_installed() -> bool {
     if !ppstructure_python_path().is_file() {
         return false;
@@ -475,6 +497,7 @@ pub fn is_paddle_cuda_installed() -> bool {
     false
 }
 
+/// 获取 `system usage`（所属模块：`plugins`）。
 pub fn get_system_usage() -> SystemUsage {
     let mut cpu_percent = 0.0f32;
     let mut ram_total_gb = detect_total_ram_gb();
@@ -549,6 +572,7 @@ pub fn get_system_usage() -> SystemUsage {
     }
 }
 
+/// 执行 `plugins dir` 内部处理逻辑（所属模块：`plugins`）。
 pub fn plugins_dir() -> PathBuf {
     let custom = storage::load_settings().plugin_dir;
     let trimmed = custom.trim();
@@ -558,10 +582,12 @@ pub fn plugins_dir() -> PathBuf {
     storage::default_plugin_dir()
 }
 
+/// 执行 `x2t dir` 内部处理逻辑（所属模块：`plugins`）。
 pub fn x2t_dir() -> PathBuf {
     plugins_dir().join("x2t")
 }
 
+/// 执行 `x2t bin filename` 内部处理逻辑（所属模块：`plugins`）。
 pub fn x2t_bin_filename() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -573,10 +599,12 @@ pub fn x2t_bin_filename() -> &'static str {
     }
 }
 
+/// 执行 `x2t bin path` 内部处理逻辑（所属模块：`plugins`）。
 pub fn x2t_bin_path() -> PathBuf {
     x2t_dir().join(x2t_bin_filename())
 }
 
+/// 执行 `x2t archive filename` 内部处理逻辑（所属模块：`plugins`）。
 fn x2t_archive_filename() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -588,10 +616,12 @@ fn x2t_archive_filename() -> &'static str {
     }
 }
 
+/// 执行 `ppstructure dir` 内部处理逻辑（所属模块：`plugins`）。
 pub fn ppstructure_dir() -> PathBuf {
     plugins_dir().join("pp-structurev3")
 }
 
+/// 执行 `ppstructure python path` 内部处理逻辑（所属模块：`plugins`）。
 pub fn ppstructure_python_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -603,10 +633,12 @@ pub fn ppstructure_python_path() -> PathBuf {
     }
 }
 
+/// 执行 `ppstructure worker path` 内部处理逻辑（所属模块：`plugins`）。
 pub fn ppstructure_worker_path() -> PathBuf {
     ppstructure_dir().join("pp_structure_worker.py")
 }
 
+/// 执行 `ppstructure models dir` 内部处理逻辑（所属模块：`plugins`）。
 pub fn ppstructure_models_dir() -> PathBuf {
     let new_dir = plugins_dir().join("pp-structurev3-models");
     let legacy_dir = ppstructure_dir().join("models");
@@ -620,6 +652,7 @@ pub fn ppstructure_models_dir() -> PathBuf {
     new_dir
 }
 
+/// 同步 `pp worker script`（所属模块：`plugins`）。
 pub fn sync_pp_worker_script() -> Result<PathBuf, String> {
     let worker = ppstructure_worker_path();
     let needs_write = match fs::read_to_string(&worker) {
@@ -638,10 +671,12 @@ pub fn sync_pp_worker_script() -> Result<PathBuf, String> {
     Ok(worker)
 }
 
+/// 执行 `ppstructure archive filename` 内部处理逻辑（所属模块：`plugins`）。
 fn ppstructure_archive_filename() -> &'static str {
     "folio-ppstructurev3-win-x64.zip"
 }
 
+/// 执行 `dir size bytes` 内部处理逻辑（所属模块：`plugins`）。
 fn dir_size_bytes(dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
@@ -658,6 +693,7 @@ fn dir_size_bytes(dir: &Path) -> u64 {
     total
 }
 
+/// 下载 `and extract zip`（所属模块：`plugins`）。
 fn download_and_extract_zip<F>(
     plugin_id: &str,
     archive_name: &str,
@@ -908,6 +944,7 @@ where
     Ok(())
 }
 
+/// 校验 `x2t`（所属模块：`plugins`）。
 pub fn verify_x2t() -> Result<PathBuf, String> {
     let target = x2t_bin_path();
     let part_zip = plugins_dir().join("x2t.zip.part");
@@ -943,6 +980,7 @@ pub fn verify_x2t() -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// 判断是否 `plugin downloading`（所属模块：`plugins`）。
 fn is_plugin_downloading(id: &str) -> bool {
     active_downloads_map()
         .lock()
@@ -950,6 +988,7 @@ fn is_plugin_downloading(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 删除 `x2t`（所属模块：`plugins`）。
 pub fn delete_x2t() -> Result<(), String> {
     if is_plugin_downloading("x2t") {
         return Err("ONLYOFFICE x2t 正在下载中，请等待完成后再删除".to_string());
@@ -975,6 +1014,7 @@ pub fn delete_x2t() -> Result<(), String> {
     Ok(())
 }
 
+/// 确保就绪 `x2t`（所属模块：`plugins`）。
 pub fn ensure_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
     if let Ok(p) = verify_x2t() {
         return Ok(p);
@@ -982,6 +1022,7 @@ pub fn ensure_x2t(use_cn_mirror: bool) -> Result<PathBuf, String> {
     install_x2t_with_progress(use_cn_mirror, |_| {})
 }
 
+/// 下载并安装 `x2t with progress`（所属模块：`plugins`）。
 pub fn install_x2t_with_progress<F>(use_cn_mirror: bool, mut on_progress: F) -> Result<PathBuf, String>
 where
     F: FnMut(PluginProgressEvent),
@@ -1024,6 +1065,7 @@ where
     Ok(verified)
 }
 
+/// 检查并分析 `pp models inner`（所属模块：`plugins`）。
 fn inspect_pp_models_inner(prune: bool) -> (usize, u64, usize) {
     let official_dir = ppstructure_models_dir().join("official_models");
     if !official_dir.is_dir() {
@@ -1072,6 +1114,7 @@ pub fn inspect_and_prune_pp_models() -> (usize, u64, usize) {
     inspect_pp_models_inner(true)
 }
 
+/// 校验 `ppstructure`（所属模块：`plugins`）。
 pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
     let py = ppstructure_python_path();
     let worker = ppstructure_worker_path();
@@ -1088,6 +1131,7 @@ pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
     Ok((py, worker))
 }
 
+/// 删除 `ppstructure`（所属模块：`plugins`）。
 pub fn delete_ppstructure() -> Result<(), String> {
     shutdown_pp_daemon();
     if is_plugin_downloading("pp-structurev3") {
@@ -1114,6 +1158,7 @@ pub fn delete_ppstructure() -> Result<(), String> {
     Ok(())
 }
 
+/// 下载并安装 `ppstructure with progress`（所属模块：`plugins`）。
 pub fn install_ppstructure_with_progress<F>(
     use_cn_mirror: bool,
     mut on_progress: F,
@@ -1324,6 +1369,7 @@ where
     Ok(())
 }
 
+/// 流式读取并转发 `lossy lines`（所属模块：`plugins`）。
 fn pump_lossy_lines<R: Read>(reader: R, is_stderr: bool, tx: mpsc::Sender<(bool, String)>) {
     let mut br = BufReader::new(reader);
     let mut buf = Vec::with_capacity(512);
@@ -1354,10 +1400,12 @@ struct PpDaemon {
 
 static PP_DAEMON: OnceLock<Mutex<Option<PpDaemon>>> = OnceLock::new();
 
+/// 执行 `pp daemon slot` 内部处理逻辑（所属模块：`plugins`）。
 fn pp_daemon_slot() -> &'static Mutex<Option<PpDaemon>> {
     PP_DAEMON.get_or_init(|| Mutex::new(None))
 }
 
+/// 优雅关闭 `pp daemon`（所属模块：`plugins`）。
 pub fn shutdown_pp_daemon() {
     if let Ok(mut guard) = pp_daemon_slot().lock() {
         if let Some(mut d) = guard.take() {
@@ -1369,6 +1417,7 @@ pub fn shutdown_pp_daemon() {
     }
 }
 
+/// 启动子进程 `pp daemon`（所属模块：`plugins`）。
 fn spawn_pp_daemon(py: &Path, worker: &Path, models_dir: &Path, use_cn_mirror: bool) -> Result<PpDaemon, String> {
     let mut cmd = Command::new(py);
     cmd.current_dir(ppstructure_dir())
@@ -1441,6 +1490,7 @@ fn spawn_pp_daemon(py: &Path, worker: &Path, models_dir: &Path, use_cn_mirror: b
     }
 }
 
+/// 执行 `ppstructure convert`（所属模块：`plugins`）。
 pub fn run_ppstructure_convert<F>(
     input: &Path,
     output: &Path,
@@ -1567,6 +1617,7 @@ where
     Ok(actual_device)
 }
 
+/// 执行 `plugin statuses` 内部处理逻辑（所属模块：`plugins`）。
 pub fn plugin_statuses() -> Vec<PluginStatus> {
     let active_snapshot = active_downloads_map()
         .lock()

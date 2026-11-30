@@ -47,6 +47,7 @@ pub struct BatchImageOptions {
 }
 
 impl Default for BatchImageOptions {
+    /// 返回 `image_batch` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             output_dir: PathBuf::from("output"),
@@ -130,6 +131,7 @@ pub fn batch_process_images(
     })
 }
 
+/// 执行 `process single image` 内部处理逻辑（所属模块：`image_batch`）。
 fn process_single_image(
     input: &Path,
     options: &BatchImageOptions,
@@ -176,6 +178,7 @@ fn process_single_image(
     })
 }
 
+/// 应用 `resize`（所属模块：`image_batch`）。
 fn apply_resize(img: &DynamicImage, mode: ResizeMode) -> Result<DynamicImage, BatchError> {
     match mode {
         ResizeMode::None => Ok(img.clone()),
@@ -211,6 +214,7 @@ fn apply_resize(img: &DynamicImage, mode: ResizeMode) -> Result<DynamicImage, Ba
     }
 }
 
+/// 解析确定 `output format`（所属模块：`image_batch`）。
 fn resolve_output_format(input: &Path, target: TargetImageFormat) -> TargetImageFormat {
     if target != TargetImageFormat::KeepOriginal {
         return target;
@@ -227,6 +231,7 @@ fn resolve_output_format(input: &Path, target: TargetImageFormat) -> TargetImage
     }
 }
 
+/// 格式化 `extension`（所属模块：`image_batch`）。
 fn format_extension(fmt: TargetImageFormat) -> &'static str {
     match fmt {
         TargetImageFormat::Png | TargetImageFormat::KeepOriginal => "png",
@@ -235,6 +240,7 @@ fn format_extension(fmt: TargetImageFormat) -> &'static str {
     }
 }
 
+/// 保存 `image with quality`（所属模块：`image_batch`）。
 fn save_image_with_quality(
     img: &DynamicImage,
     output_path: &Path,
@@ -335,6 +341,7 @@ pub struct StitchOptions {
 }
 
 impl Default for StitchOptions {
+    /// 返回 `image_batch` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             spacing_px: 0,

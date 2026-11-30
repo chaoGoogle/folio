@@ -17,6 +17,7 @@ pub struct PageRange {
 
 impl PageRange {
     /// Construct a validated 1-based inclusive page range.
+    /// 构造并初始化 `merge_split` 模块实例。
     pub fn new(start: u32, end: u32) -> Result<Self> {
         if start == 0 || end < start {
             return Err(PdfError::InvalidPageRange(format!(
@@ -28,6 +29,7 @@ impl PageRange {
 }
 
 /// Parse a comma-separated range specification like `"1-3, 5, 7-9"` into `Vec<PageRange>`.
+/// 解析 `page ranges`（所属模块：`merge_split`）。
 pub fn parse_page_ranges(spec: &str) -> Result<Vec<PageRange>> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -72,6 +74,7 @@ pub enum Rotation {
 impl TryFrom<i32> for Rotation {
     type Error = PdfError;
 
+    /// 执行 `try from` 内部处理逻辑（所属模块：`merge_split`）。
     fn try_from(value: i32) -> Result<Self> {
         match value {
             90 => Ok(Rotation::Deg90),
@@ -93,6 +96,7 @@ pub struct PageEditOptions {
 
 /// Merge multiple PDF files into a single PDF while preserving the input file and page order.
 /// Returns the total number of pages in the merged PDF.
+/// 合并 `pdfs`（所属模块：`merge_split`）。
 pub fn merge_pdfs<P: AsRef<Path> + Sync, Q: AsRef<Path>>(
     inputs: &[P],
     output: Q,
@@ -199,6 +203,7 @@ pub fn merge_pdfs<P: AsRef<Path> + Sync, Q: AsRef<Path>>(
 
 /// Split a PDF into multiple files according to explicit 1-based inclusive page ranges.
 /// Returns the generated output file paths in the same order as `ranges`.
+/// 拆分 `pdf by ranges`（所属模块：`merge_split`）。
 pub fn split_pdf_by_ranges<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     ranges: &[PageRange],
@@ -216,6 +221,7 @@ pub fn split_pdf_by_ranges<P: AsRef<Path>, Q: AsRef<Path>>(
 
 /// Split a PDF into chunks of `n` pages each (the final chunk may have fewer than `n` pages).
 /// Returns the generated output file paths in page order.
+/// 拆分 `pdf every n`（所属模块：`merge_split`）。
 pub fn split_pdf_every_n<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     n: u32,
@@ -245,6 +251,7 @@ pub fn split_pdf_every_n<P: AsRef<Path>, Q: AsRef<Path>>(
     split_document_by_ranges(&doc, &ranges, output_dir.as_ref(), prefix)
 }
 
+/// 拆分 `document by ranges`（所属模块：`merge_split`）。
 fn split_document_by_ranges(
     source: &Document,
     ranges: &[PageRange],
@@ -303,6 +310,7 @@ fn split_document_by_ranges(
 
 /// Rotate selected pages (90/180/270 degrees clockwise) and/or delete selected pages.
 /// Returns the remaining page count of the edited PDF.
+/// 执行 `edit pdf pages` 内部处理逻辑（所属模块：`merge_split`）。
 pub fn edit_pdf_pages<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     output: Q,

@@ -13,14 +13,17 @@ pub struct IpcResponse<T> {
 }
 
 impl<T> IpcResponse<T> {
+    /// 执行 `success` 内部处理逻辑（所属模块：`lib`）。
     pub fn success(data: T) -> Self {
         Self { ok: true, data: Some(data), error: None }
     }
+    /// 执行 `fail` 内部处理逻辑（所属模块：`lib`）。
     pub fn fail(err: impl ToString) -> Self {
         Self { ok: false, data: None, error: Some(err.to_string()) }
     }
 }
 
+/// 执行 `ipc detect engines` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_detect_engines() -> IpcResponse<Vec<core_convert::EngineInfo>> {
     IpcResponse::success(core_convert::detect_available_engines())
 }
@@ -31,6 +34,7 @@ pub struct PdfMergeReq {
     pub output: String,
 }
 
+/// 执行 `ipc merge pdfs` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_merge_pdfs(req: PdfMergeReq) -> IpcResponse<usize> {
     let paths: Vec<PathBuf> = req.inputs.into_iter().map(PathBuf::from).collect();
     match core_pdf::merge_pdfs(&paths, PathBuf::from(req.output)) {
@@ -47,6 +51,7 @@ pub struct PdfSplitRangesReq {
     pub prefix: String,
 }
 
+/// 执行 `ipc split pdf ranges` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_split_pdf_ranges(req: PdfSplitRangesReq) -> IpcResponse<Vec<String>> {
     let ranges = match core_pdf::parse_page_ranges(&req.ranges_spec) {
         Ok(r) => r,
@@ -71,6 +76,7 @@ pub struct PdfEditReq {
     pub delete_pages: Vec<u32>,
 }
 
+/// 执行 `ipc edit pdf pages` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_edit_pdf_pages(req: PdfEditReq) -> IpcResponse<usize> {
     let mut rots = Vec::with_capacity(req.rotations.len());
     for (page, deg) in req.rotations {
@@ -99,6 +105,7 @@ pub struct PdfWatermarkReq {
     pub font_size: Option<f32>,
 }
 
+/// 执行 `ipc add watermark` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
     let mut opts = core_pdf::WatermarkOptions::new(req.text);
     if let Some(o) = req.opacity { opts.opacity = o; }
@@ -123,6 +130,7 @@ pub struct CompressPdfData {
     pub pruned_objects: usize,
 }
 
+/// 执行 `ipc compress pdf` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
     match core_pdf::compress_pdf(PathBuf::from(req.input), PathBuf::from(req.output)) {
         Ok(s) => IpcResponse::success(CompressPdfData {
@@ -134,6 +142,7 @@ pub fn ipc_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
     }
 }
 
+/// 执行 `ipc remove watermark` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_remove_watermark(req: PathPairReq) -> IpcResponse<usize> {
     match core_pdf::remove_watermark_annotations(PathBuf::from(req.input), PathBuf::from(req.output)) {
         Ok(n) => IpcResponse::success(n),
@@ -149,6 +158,7 @@ pub struct DocxReplaceReq {
     pub use_regex: bool,
 }
 
+/// 执行 `ipc replace docx` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_replace_docx(req: DocxReplaceReq) -> IpcResponse<core_docx::ReplaceReport> {
     let rules = req
         .rules
@@ -171,6 +181,7 @@ pub fn ipc_replace_docx(req: DocxReplaceReq) -> IpcResponse<core_docx::ReplaceRe
     }
 }
 
+/// 执行 `ipc clean docx` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_clean_docx(req: PathPairReq) -> IpcResponse<core_docx::CleanMetadataReport> {
     match core_docx::clean_docx_metadata(
         &PathBuf::from(req.input),
@@ -182,6 +193,7 @@ pub fn ipc_clean_docx(req: PathPairReq) -> IpcResponse<core_docx::CleanMetadataR
     }
 }
 
+/// 执行 `ipc slim docx` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_slim_docx(req: PathPairReq) -> IpcResponse<core_docx::SlimReport> {
     match core_docx::slim_docx(
         &PathBuf::from(req.input),
@@ -199,6 +211,7 @@ pub struct DocxDiffReq {
     pub right: String,
 }
 
+/// 执行 `ipc diff docx` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_diff_docx(req: DocxDiffReq) -> IpcResponse<core_docx::DocxDiffReport> {
     match core_docx::diff_docx(&PathBuf::from(req.left), &PathBuf::from(req.right)) {
         Ok(rep) => IpcResponse::success(rep),
@@ -206,6 +219,7 @@ pub fn ipc_diff_docx(req: DocxDiffReq) -> IpcResponse<core_docx::DocxDiffReport>
     }
 }
 
+/// 执行 `ipc repair docx` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairReport> {
     match core_docx::repair_docx(&PathBuf::from(req.input), &PathBuf::from(req.output)) {
         Ok(rep) => IpcResponse::success(rep),
@@ -213,6 +227,7 @@ pub fn ipc_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairReport>
     }
 }
 
+/// 执行 `ipc pdf to markdown` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
     match core_convert::pdf_to_markdown_file(
         &PathBuf::from(req.input),
@@ -224,6 +239,7 @@ pub fn ipc_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToM
     }
 }
 
+/// 执行 `ipc pdf to docx` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxResult> {
     match core_convert::pdf_to_docx_high_fidelity(
         &PathBuf::from(&req.input),
@@ -246,6 +262,7 @@ pub fn ipc_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxR
     }
 }
 
+/// 执行 `ipc ofd to pdf` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfResult> {
     match core_convert::ofd_to_pdf(
         &PathBuf::from(req.input),
@@ -265,6 +282,7 @@ pub struct BatchRenameReq {
     pub index_digits: usize,
 }
 
+/// 执行 `expand batch paths` 内部处理逻辑（所属模块：`lib`）。
 fn expand_batch_paths(files: Vec<String>) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for raw in files {
@@ -286,6 +304,7 @@ fn expand_batch_paths(files: Vec<String>) -> Vec<PathBuf> {
     paths
 }
 
+/// 执行 `ipc preview batch rename` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
     let paths = expand_batch_paths(req.files);
     let rule = core_batch::BatchRenameRule {
@@ -300,6 +319,7 @@ pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::
     }
 }
 
+/// 执行 `ipc execute batch rename` 内部处理逻辑（所属模块：`lib`）。
 pub fn ipc_execute_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenameReport> {
     let paths = expand_batch_paths(req.files);
     let rule = core_batch::BatchRenameRule {

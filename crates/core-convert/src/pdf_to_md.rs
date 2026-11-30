@@ -18,6 +18,7 @@ pub struct PdfToMarkdownOptions {
 }
 
 impl Default for PdfToMarkdownOptions {
+    /// 返回 `pdf_to_md` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             include_page_headers: true,

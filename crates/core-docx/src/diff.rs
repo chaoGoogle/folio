@@ -24,6 +24,7 @@ pub struct DocxDiffReport {
 
 impl DocxDiffReport {
     /// Formats the diff into a readable unified-style string (` `, `-`, `+` prefixes).
+    /// 执行 `to unified string` 内部处理逻辑（所属模块：`diff`）。
     pub fn to_unified_string(&self) -> String {
         let mut out = String::new();
         for item in &self.items {
@@ -48,6 +49,7 @@ impl DocxDiffReport {
         out
     }
 
+    /// 判断是否 `identical`（所属模块：`diff`）。
     pub fn is_identical(&self) -> bool {
         self.added == 0 && self.removed == 0
     }
@@ -55,6 +57,7 @@ impl DocxDiffReport {
 
 /// Compares the extracted structured text (paragraphs and table rows) of two `.docx` files
 /// using a pure-Rust Longest Common Subsequence (LCS) algorithm.
+/// 比对差异 `docx`（所属模块：`diff`）。
 pub fn diff_docx(doc_a: &Path, doc_b: &Path) -> Result<DocxDiffReport> {
     let archive_a = DocxArchive::read_from_path(doc_a)?;
     let archive_b = DocxArchive::read_from_path(doc_b)?;
@@ -72,6 +75,7 @@ pub fn diff_docx(doc_a: &Path, doc_b: &Path) -> Result<DocxDiffReport> {
     Ok(compute_lcs_diff(&lines_a, &lines_b))
 }
 
+/// 计算 `lcs diff`（所属模块：`diff`）。
 fn compute_lcs_diff(a: &[String], b: &[String]) -> DocxDiffReport {
     let n = a.len();
     let m = b.len();

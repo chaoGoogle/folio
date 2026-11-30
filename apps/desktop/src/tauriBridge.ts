@@ -101,10 +101,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   pp_device: "auto",
 };
 
+/** 执行 `isTauriRuntime` 内部处理逻辑（所属模块：`tauriBridge`）。 */
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+/** 获取应用版本号、默认插件目录与默认日志目录等基础信息。 */
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
@@ -133,6 +135,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   );
 }
 
+/** 读取持久化保存的应用设置。 */
 export async function getSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     try {
@@ -147,6 +150,7 @@ export async function getSettings(): Promise<AppSettings> {
   return res.data ?? { ...DEFAULT_SETTINGS };
 }
 
+/** 将最新应用设置持久化写入本地配置文件。 */
 export async function saveSettings(settings: AppSettings): Promise<IpcResponse<AppSettings>> {
   if (!isTauriRuntime()) {
     try {
@@ -159,33 +163,39 @@ export async function saveSettings(settings: AppSettings): Promise<IpcResponse<A
   return invoke<IpcResponse<AppSettings>>("cmd_save_settings", { settings });
 }
 
+/** 读取本地转换历史记录列表。 */
 export async function getHistory(): Promise<ConversionRecord[]> {
   if (!isTauriRuntime()) return [];
   const res = await invoke<IpcResponse<ConversionRecord[]>>("cmd_get_history");
   return res.data ?? [];
 }
 
+/** 清空本地转换历史记录。 */
 export async function clearHistory(): Promise<IpcResponse<boolean>> {
   if (!isTauriRuntime()) return { ok: true, data: true, error: null };
   return invoke<IpcResponse<boolean>>("cmd_clear_history");
 }
 
+/** 读取最近若干行本地运行日志内容。 */
 export async function getRecentLogs(maxLines = 120): Promise<string> {
   if (!isTauriRuntime()) return "[浏览器预览模式] 运行日志默认保存在当前程序安装目录的 logs 文件夹内，可在上方自定义路径";
   const res = await invoke<IpcResponse<string>>("cmd_get_recent_logs", { maxLines });
   return res.data ?? "暂无日志";
 }
 
+/** 请求系统安全打开指定本地文件或文件夹。 */
 export async function openPath(path: string): Promise<IpcResponse<boolean>> {
   if (!isTauriRuntime()) return { ok: true, data: true, error: null };
   return invoke<IpcResponse<boolean>>("cmd_open_path", { path });
 }
 
+/** 执行窗口关闭动作（最小化到系统托盘或直接退出）并可记住偏好。 */
 export async function performClose(action: "tray" | "exit", remember: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("cmd_perform_close", { action, remember });
 }
 
+/** 执行 `subscribeCloseRequested` 内部处理逻辑（所属模块：`tauriBridge`）。 */
 export async function subscribeCloseRequested(onCloseRequested: () => void): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
@@ -195,6 +205,7 @@ export async function subscribeCloseRequested(onCloseRequested: () => void): Pro
   }
 }
 
+/** 调用系统原生文件选择器选取一个或多个本地文件。 */
 export async function pickFiles(
   title: string,
   extensions: string[],
@@ -212,6 +223,7 @@ export async function pickFiles(
   return res.data ?? [];
 }
 
+/** 调用系统原生目录选择器选取本地文件夹。 */
 export async function pickFolder(title: string): Promise<string | null> {
   if (!isTauriRuntime()) {
     return "D:\\文档\\输出目录";
@@ -220,6 +232,7 @@ export async function pickFolder(title: string): Promise<string | null> {
   return res.data ?? null;
 }
 
+/** 执行 `pickSaveFile` 内部处理逻辑（所属模块：`tauriBridge`）。 */
 export async function pickSaveFile(
   title: string,
   defaultName: string,
@@ -234,6 +247,7 @@ export async function pickSaveFile(
   return res.data ?? null;
 }
 
+/** 执行 `subscribeNativeDragDrop` 内部处理逻辑（所属模块：`tauriBridge`）。 */
 export async function subscribeNativeDragDrop(
   onDrop: (paths: string[]) => void,
   onHoverChange?: (hovering: boolean) => void
@@ -258,6 +272,7 @@ export async function subscribeNativeDragDrop(
   }
 }
 
+/** 探测本机安装的 Word COM、WPS COM 与 LibreOffice 转换引擎。 */
 export async function detectEngines(force = false): Promise<EngineInfo[]> {
   if (!isTauriRuntime()) {
     return [
@@ -270,6 +285,7 @@ export async function detectEngines(force = false): Promise<EngineInfo[]> {
   return res.data ?? [];
 }
 
+/** 获取所有按需扩展插件的安装、校验与下载进度状态。 */
 export async function getPluginStatus(): Promise<PluginStatus[]> {
   if (!isTauriRuntime()) {
     return [
@@ -297,6 +313,7 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
   return res.data ?? [];
 }
 
+/** 校验指定按需插件的核心文件与模型权重完整性。 */
 export async function verifyPlugin(id: string): Promise<IpcResponse<PluginStatus>> {
   if (!isTauriRuntime()) {
     return {
@@ -316,6 +333,7 @@ export async function verifyPlugin(id: string): Promise<IpcResponse<PluginStatus
   return invoke<IpcResponse<PluginStatus>>("cmd_verify_plugin", { id });
 }
 
+/** 按需下载、解压并校验指定扩展插件。 */
 export async function installPlugin(id: string): Promise<IpcResponse<PluginStatus>> {
   if (!isTauriRuntime()) {
     return { ok: false, data: null, error: "请在桌面客户端中安装插件。" };
@@ -323,6 +341,7 @@ export async function installPlugin(id: string): Promise<IpcResponse<PluginStatu
   return invoke<IpcResponse<PluginStatus>>("cmd_install_plugin", { id });
 }
 
+/** 卸载并清理指定按需扩展插件释放磁盘空间。 */
 export async function deletePlugin(id: string): Promise<IpcResponse<PluginStatus>> {
   if (!isTauriRuntime()) {
     return { ok: false, data: null, error: "请在桌面客户端中删除插件。" };
@@ -330,6 +349,7 @@ export async function deletePlugin(id: string): Promise<IpcResponse<PluginStatus
   return invoke<IpcResponse<PluginStatus>>("cmd_delete_plugin", { id });
 }
 
+/** 请求后端检查最新版本信息与可用下载源。 */
 export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>> {
   if (!isTauriRuntime()) {
     return {
@@ -353,6 +373,7 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
   return invoke<IpcResponse<UpdateCheckResult>>("cmd_check_for_updates");
 }
 
+/** 请求后端下载更新包并启动静默安装或原地热替换。 */
 export async function pullUpdate(
   download_url: string,
   file_name: string,
@@ -370,6 +391,7 @@ export async function pullUpdate(
   });
 }
 
+/** 统一调用后端 Tauri IPC 命令并处理非桌面环境的降级返回。 */
 export async function callIpc<T>(
   cmd: string,
   req: Record<string, unknown>
@@ -392,6 +414,7 @@ export interface PluginProgressEvent {
   total_bytes: number;
 }
 
+/** 订阅后端推送的插件下载与解压实时进度事件。 */
 export async function subscribePluginProgress(
   onProgress: (ev: PluginProgressEvent) => void
 ): Promise<() => void> {
@@ -402,6 +425,7 @@ export async function subscribePluginProgress(
   return unlisten;
 }
 
+/** 为 NVIDIA 独显设备按需安装并自检飞桨 CUDA GPU 加速组件。 */
 export async function upgradePpCuda(): Promise<IpcResponse<PluginStatus>> {
   if (!isTauriRuntime()) {
     return {
@@ -432,6 +456,7 @@ export interface HardwareProfile {
   reason: string;
 }
 
+/** 获取本机 CPU 核数、物理内存与 NVIDIA GPU 硬件画像。 */
 export async function getHardwareProfile(): Promise<HardwareProfile> {
   if (!isTauriRuntime()) {
     return {
@@ -469,6 +494,7 @@ export interface SystemUsage {
   paddle_cuda_enabled: boolean;
 }
 
+/** 实时采样本机 CPU、内存与 NVIDIA GPU 算力及显存占用。 */
 export async function getSystemUsage(): Promise<SystemUsage> {
   if (!isTauriRuntime()) {
     return {
@@ -495,6 +521,7 @@ export async function getSystemUsage(): Promise<SystemUsage> {
   };
 }
 
+/** 订阅后端推送的飞桨深度排版转换实时进度事件。 */
 export async function subscribeConvertProgress(
   onProgress: (ev: { percent: number; message: string }) => void
 ): Promise<() => void> {

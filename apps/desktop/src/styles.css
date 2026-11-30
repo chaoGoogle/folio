@@ -118,11 +118,6 @@ body {
   color: var(--text);
 }
 
-.brand-sub {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 1px;
-}
 
 .nav-group {
   display: flex;
@@ -191,12 +186,6 @@ body {
   gap: 10px;
 }
 
-.update-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 
 .version-pill {
   font-size: 12px;
@@ -240,11 +229,6 @@ body {
   border-color: rgba(220, 38, 38, 0.28);
 }
 
-.sidebar-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
 
 /* Main Workspace */
 .main {
@@ -282,32 +266,8 @@ body {
   color: var(--text-muted);
 }
 
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
 
-.status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  box-shadow: var(--shadow-sm);
-}
 
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--success);
-  flex-shrink: 0;
-}
 
 /* Buttons */
 .btn {
@@ -390,9 +350,6 @@ body {
   flex: 1;
 }
 
-.btn-grow {
-  flex: 1;
-}
 
 /* Cards & Grids */
 .card {
@@ -662,18 +619,6 @@ body {
   color: var(--danger);
 }
 
-.result-pre {
-  margin-top: 10px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
 
 /* Engine List */
 .engine-list {
@@ -998,14 +943,6 @@ body {
   word-break: break-all;
 }
 
-.checkbox-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
 
 /* First-Launch Welcome Splash Animation */
 .splash-overlay {
@@ -1481,13 +1418,6 @@ input[type="number"] {
 }
 
 /* Human-readable Result Summary (Zero Raw JSON) */
-.result-summary-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
 .result-meta-chips {
   display: flex;
   flex-wrap: wrap;

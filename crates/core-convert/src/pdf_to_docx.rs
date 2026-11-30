@@ -27,6 +27,7 @@ pub struct PdfToDocxOptions {
 }
 
 impl Default for PdfToDocxOptions {
+    /// 返回 `pdf_to_docx` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             title: None,
@@ -115,6 +116,7 @@ enum PageElement {
 }
 
 impl PageElement {
+    /// 执行 `sort y` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn sort_y(&self) -> f32 {
         match self {
             PageElement::Line { y, .. } => *y,
@@ -135,6 +137,7 @@ struct Matrix {
 }
 
 impl Matrix {
+    /// 执行 `identity` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn identity() -> Self {
         Self {
             a: 1.0,
@@ -146,6 +149,7 @@ impl Matrix {
         }
     }
 
+    /// 执行 `multiply` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn multiply(&self, other: &Matrix) -> Matrix {
         Matrix {
             a: other.a * self.a + other.b * self.c,
@@ -157,6 +161,7 @@ impl Matrix {
         }
     }
 
+    /// 执行 `transform point` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
         (
             self.a * x + self.c * y + self.e,
@@ -164,11 +169,13 @@ impl Matrix {
         )
     }
 
+    /// 执行 `scale x` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn scale_x(&self) -> f32 {
         let sx = (self.a * self.a + self.b * self.b).sqrt();
         if sx > 0.001 { sx } else { 1.0 }
     }
 
+    /// 执行 `scale y` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn scale_y(&self) -> f32 {
         let sy = (self.c * self.c + self.d * self.d).sqrt();
         if sy > 0.001 {
@@ -189,6 +196,7 @@ struct GraphicsState {
 }
 
 impl Default for GraphicsState {
+    /// 返回 `pdf_to_docx` 结构的默认配置实例。
     fn default() -> Self {
         Self {
             ctm: Matrix::identity(),
@@ -657,6 +665,7 @@ pub fn pdf_to_docx(
     })
 }
 
+/// 获取 `page media box`（所属模块：`pdf_to_docx`）。
 fn get_page_media_box(doc: &Document, page_id: ObjectId) -> (f32, f32) {
     let mut cur = Some(page_id);
     while let Some(id) = cur {
@@ -684,6 +693,7 @@ fn get_page_media_box(doc: &Document, page_id: ObjectId) -> (f32, f32) {
     (595.28, 841.89)
 }
 
+/// 收集 `page fonts`（所属模块：`pdf_to_docx`）。
 fn collect_page_fonts(doc: &Document, page_id: ObjectId) -> HashMap<Vec<u8>, FontMeta> {
     let mut out = HashMap::new();
     let Ok(fonts) = doc.get_page_fonts(page_id) else {
@@ -696,6 +706,7 @@ fn collect_page_fonts(doc: &Document, page_id: ObjectId) -> HashMap<Vec<u8>, Fon
     out
 }
 
+/// 解析 `font meta`（所属模块：`pdf_to_docx`）。
 fn parse_font_meta(doc: &Document, font_dict: &lopdf::Dictionary) -> FontMeta {
     let base_font_raw = font_dict
         .get(b"BaseFont")
@@ -790,6 +801,7 @@ fn parse_font_meta(doc: &Document, font_dict: &lopdf::Dictionary) -> FontMeta {
     }
 }
 
+/// 映射 `pdf font family`（所属模块：`pdf_to_docx`）。
 fn map_pdf_font_family(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("yahei") {
@@ -825,6 +837,7 @@ fn map_pdf_font_family(raw: &str) -> String {
     }
 }
 
+/// 解析 `tounicode cmap`（所属模块：`pdf_to_docx`）。
 fn parse_tounicode_cmap(data: &[u8]) -> (HashMap<u32, String>, usize) {
     let text = String::from_utf8_lossy(data);
     let mut map = HashMap::new();
@@ -902,6 +915,7 @@ fn parse_tounicode_cmap(data: &[u8]) -> (HashMap<u32, String>, usize) {
     (map, code_byte_len)
 }
 
+/// 提取 `hex tokens`（所属模块：`pdf_to_docx`）。
 fn extract_hex_tokens(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = line;
@@ -920,6 +934,7 @@ fn extract_hex_tokens(line: &str) -> Vec<String> {
     out
 }
 
+/// 解码 `utf16be hex`（所属模块：`pdf_to_docx`）。
 fn decode_utf16be_hex(hex: &str) -> String {
     let mut bytes = Vec::with_capacity(hex.len() / 2);
     let chars: Vec<char> = hex.chars().collect();
@@ -943,6 +958,7 @@ fn decode_utf16be_hex(hex: &str) -> String {
     }
 }
 
+/// 收集 `page xobjects`（所属模块：`pdf_to_docx`）。
 fn collect_page_xobjects(doc: &Document, page_id: ObjectId) -> HashMap<Vec<u8>, ObjectId> {
     let mut map = HashMap::new();
     let Ok((res_opt, res_ids)) = doc.get_page_resources(page_id) else {
@@ -959,6 +975,7 @@ fn collect_page_xobjects(doc: &Document, page_id: ObjectId) -> HashMap<Vec<u8>, 
     map
 }
 
+/// 收集 `xobjects from resources`（所属模块：`pdf_to_docx`）。
 fn collect_xobjects_from_resources(
     doc: &Document,
     res: &lopdf::Dictionary,
@@ -975,6 +992,7 @@ fn collect_xobjects_from_resources(
     }
 }
 
+/// 解析 `content stream`（所属模块：`pdf_to_docx`）。
 #[allow(clippy::too_many_arguments)]
 fn parse_content_stream(
     doc: &Document,
@@ -1318,6 +1336,7 @@ fn parse_content_stream(
     }
 }
 
+/// 推送 `text span`（所属模块：`pdf_to_docx`）。
 fn emit_text_span(
     bytes: &[u8],
     fonts: &HashMap<Vec<u8>, FontMeta>,
@@ -1351,6 +1370,7 @@ fn emit_text_span(
     tm.e += w / state.ctm.scale_x().max(0.01);
 }
 
+/// 解码 `bytes with font`（所属模块：`pdf_to_docx`）。
 fn decode_bytes_with_font(bytes: &[u8], font_meta: Option<&FontMeta>) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let u16s: Vec<u16> = bytes[2..]
@@ -1405,6 +1425,7 @@ fn decode_bytes_with_font(bytes: &[u8], font_meta: Option<&FontMeta>) -> String 
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// 提取 `image xobject`（所属模块：`pdf_to_docx`）。
 fn extract_image_xobject(
     doc: &Document,
     stream: &Stream,
@@ -1548,6 +1569,7 @@ fn extract_image_xobject(
     })
 }
 
+/// 获取 `primary filter`（所属模块：`pdf_to_docx`）。
 fn get_primary_filter(doc: &Document, dict: &lopdf::Dictionary) -> Option<String> {
     let obj = dict.get(b"Filter").ok()?;
     let (_, resolved) = doc.dereference(obj).ok()?;
@@ -1561,6 +1583,7 @@ fn get_primary_filter(doc: &Document, dict: &lopdf::Dictionary) -> Option<String
     }
 }
 
+/// 获取 `color space name`（所属模块：`pdf_to_docx`）。
 fn get_color_space_name(doc: &Document, dict: &lopdf::Dictionary) -> Option<String> {
     let obj = dict.get(b"ColorSpace").ok()?;
     let (_, resolved) = doc.dereference(obj).ok()?;
@@ -1590,6 +1613,7 @@ fn get_color_space_name(doc: &Document, dict: &lopdf::Dictionary) -> Option<Stri
 }
 
 
+/// 执行 `cluster coords` 内部处理逻辑（所属模块：`pdf_to_docx`）。
 fn cluster_coords(mut vals: Vec<f32>, tol: f32) -> Vec<f32> {
     if vals.is_empty() {
         return Vec::new();
@@ -1610,6 +1634,7 @@ fn cluster_coords(mut vals: Vec<f32>, tol: f32) -> Vec<f32> {
     clusters.into_iter().map(|(c, _)| c).collect()
 }
 
+/// 检测 `tables from grid`（所属模块：`pdf_to_docx`）。
 fn detect_tables_from_grid(
     segments: &[LineSeg],
     spans: Vec<StyledSpan>,
@@ -1634,6 +1659,7 @@ fn detect_tables_from_grid(
     // Group intersecting h/v segments into connected table bounding boxes
     let n = h_lines.len() + v_lines.len();
     let mut parent: Vec<usize> = (0..n).collect();
+    /// 执行 `find` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn find(p: &mut [usize], mut x: usize) -> usize {
         while p[x] != x {
             p[x] = p[p[x]];
@@ -1641,6 +1667,7 @@ fn detect_tables_from_grid(
         }
         x
     }
+    /// 执行 `union` 内部处理逻辑（所属模块：`pdf_to_docx`）。
     fn union(p: &mut [usize], a: usize, b: usize) {
         let ra = find(p, a);
         let rb = find(p, b);
@@ -1730,6 +1757,7 @@ fn detect_tables_from_grid(
     (tables, remaining)
 }
 
+/// 渲染 `ooxml table`（所属模块：`pdf_to_docx`）。
 fn render_ooxml_table(tbl: &DetectedTable, max_width_pt: f32) -> String {
     let raw_total_w = (*tbl.x_cols.last().unwrap() - tbl.x_cols[0]).max(40.0);
     let scale = if raw_total_w > max_width_pt {
@@ -1776,6 +1804,7 @@ fn render_ooxml_table(tbl: &DetectedTable, max_width_pt: f32) -> String {
     )
 }
 
+/// 执行 `group spans into lines` 内部处理逻辑（所属模块：`pdf_to_docx`）。
 fn group_spans_into_lines(mut spans: Vec<StyledSpan>) -> Vec<PageElement> {
     spans.retain(|s| !s.text.is_empty());
     if spans.is_empty() {
@@ -1859,6 +1888,7 @@ fn group_spans_into_lines(mut spans: Vec<StyledSpan>) -> Vec<PageElement> {
     out
 }
 
+/// 执行 `infer alignment` 内部处理逻辑（所属模块：`pdf_to_docx`）。
 fn infer_alignment(x_min: f32, x_max: f32, page_width: f32) -> &'static str {
     if page_width <= 100.0 {
         return "left";
@@ -1877,6 +1907,7 @@ fn infer_alignment(x_min: f32, x_max: f32, page_width: f32) -> &'static str {
     "left"
 }
 
+/// 估算 `text width`（所属模块：`pdf_to_docx`）。
 fn estimate_text_width(text: &str, font_size_pt: f32) -> f32 {
     text.chars()
         .map(|c| {
@@ -1889,6 +1920,7 @@ fn estimate_text_width(text: &str, font_size_pt: f32) -> f32 {
         .sum()
 }
 
+/// 计算 `median`（所属模块：`pdf_to_docx`）。
 fn compute_median(vals: &mut [f32]) -> Option<f32> {
     if vals.is_empty() {
         return None;
@@ -1897,6 +1929,7 @@ fn compute_median(vals: &mut [f32]) -> Option<f32> {
     Some(vals[vals.len() / 2])
 }
 
+/// 执行 `rgb to optional hex` 内部处理逻辑（所属模块：`pdf_to_docx`）。
 fn rgb_to_optional_hex((r, g, b): (u8, u8, u8)) -> Option<String> {
     if r == 0 && g == 0 && b == 0 {
         None
@@ -1905,6 +1938,7 @@ fn rgb_to_optional_hex((r, g, b): (u8, u8, u8)) -> Option<String> {
     }
 }
 
+/// 执行 `obj f32` 内部处理逻辑（所属模块：`pdf_to_docx`）。
 fn obj_f32(obj: &Object) -> Option<f32> {
     match obj {
         Object::Real(v) => Some(*v),
@@ -1913,6 +1947,7 @@ fn obj_f32(obj: &Object) -> Option<f32> {
     }
 }
 
+/// 清洗并规范化 `xml 1 0`（所属模块：`pdf_to_docx`）。
 fn sanitize_xml_1_0(text: &str) -> String {
     text.chars()
         .filter(|&c| {
@@ -1924,6 +1959,7 @@ fn sanitize_xml_1_0(text: &str) -> String {
         .collect()
 }
 
+/// 渲染 `styled paragraph`（所属模块：`pdf_to_docx`）。
 fn render_styled_paragraph(
     spans: &[StyledSpan],
     style: Option<&str>,
@@ -1980,6 +2016,7 @@ fn render_styled_paragraph(
     format!(r#"<w:p><w:pPr>{p_pr}</w:pPr>{anchor_prefix}{runs}</w:p>"#)
 }
 
+/// 渲染 `simple paragraph`（所属模块：`pdf_to_docx`）。
 fn render_simple_paragraph(
     text: &str,
     style: Option<&str>,
@@ -1998,6 +2035,7 @@ fn render_simple_paragraph(
     )
 }
 
+/// 执行 `styles xml` 内部处理逻辑（所属模块：`pdf_to_docx`）。
 fn styles_xml(font_name: &str, size_half_pts: u32) -> String {
     let font = escape(font_name);
     format!(
