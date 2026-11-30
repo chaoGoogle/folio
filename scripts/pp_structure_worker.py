@@ -147,6 +147,14 @@ def run_convert(args: argparse.Namespace) -> int:
     if args.cn_mirror:
         os.environ["PADDLE_PDX_MODEL_SOURCE"] = "BOS"
     os.environ["FLAGS_use_mkldnn"] = "0"
+    import paddle
+    has_cuda = False
+    try:
+        has_cuda = bool(paddle.device.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0)
+    except Exception:
+        has_cuda = False
+    runtime_device = "gpu:0" if has_cuda else "cpu"
+    cpu_threads = min(os.cpu_count() or 4, 8)
 
     from paddleocr import PPStructureV3
 
@@ -160,6 +168,8 @@ def run_convert(args: argparse.Namespace) -> int:
             use_chart_recognition=False,
             enable_hpi=False,
             enable_mkldnn=False,
+            device=runtime_device,
+            cpu_threads=cpu_threads,
         )
     else:
         pipeline = PPStructureV3(
@@ -175,6 +185,8 @@ def run_convert(args: argparse.Namespace) -> int:
             use_chart_recognition=False,
             enable_hpi=False,
             enable_mkldnn=False,
+            device=runtime_device,
+            cpu_threads=cpu_threads,
         )
 
     in_path = Path(args.input).resolve()

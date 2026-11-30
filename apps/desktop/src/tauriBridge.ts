@@ -30,7 +30,6 @@ export interface AppSettings {
   close_action: "ask" | "tray" | "exit";
   gitee_repo: string;
   use_cn_mirror: boolean;
-  first_launch_done: boolean;
   auto_check_updates: boolean;
   enable_splash: boolean;
   plugin_dir: string;
@@ -80,6 +79,9 @@ export interface PluginStatus {
   path: string;
   size_bytes: number;
   approx_size_mb: number;
+  downloading?: boolean;
+  progress_percent?: number;
+  progress_phase?: string;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -87,7 +89,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   close_action: "ask",
   gitee_repo: "",
   use_cn_mirror: true,
-  first_launch_done: false,
   auto_check_updates: true,
   enable_splash: true,
   plugin_dir: "",
@@ -102,7 +103,7 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.6.3",
+      version: "0.6.4",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/folio",
@@ -115,7 +116,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.6.3",
+      version: "0.6.4",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/folio",
@@ -329,10 +330,10 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.6.3",
-        latest_version: "0.6.3",
+        current_version: "0.6.4",
+        latest_version: "0.6.4",
         has_update: false,
-        release_name: "Folio v0.6.3",
+        release_name: "Folio v0.6.4",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
         release_url: "https://github.com/chaoGoogle/folio/releases",
         published_at: new Date().toISOString(),

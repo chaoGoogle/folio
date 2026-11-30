@@ -68,7 +68,6 @@ let currentSettings: AppSettings = {
   close_action: "ask",
   gitee_repo: "",
   use_cn_mirror: true,
-  first_launch_done: true,
   auto_check_updates: true,
   enable_splash: true,
   plugin_dir: "",
@@ -731,7 +730,48 @@ async function loadHistoryUI() {
   }
 }
 
+const activePluginDownloads = new Map<string, PluginProgressEvent>();
+let pluginProgressSubscribed = false;
+
+function formatPluginBtnProgress(ev: PluginProgressEvent): { pct: number; text: string } {
+  const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
+  const text =
+    ev.phase === "extracting"
+      ? `解压校验 ${pct}%`
+      : ev.phase === "done"
+        ? "完成 100%"
+        : ev.phase === "connecting"
+          ? `连接中 ${pct}%`
+          : `下载中 ${pct}%`;
+  return { pct, text };
+}
+
+function applyPluginProgressToDOM(ev: PluginProgressEvent) {
+  const btn = document.querySelector<HTMLButtonElement>(`button[data-plugin-dl="${ev.id}"]`);
+  if (!btn) return;
+  const fillEl = btn.querySelector(".btn-prog-fill") as HTMLElement | null;
+  const labelEl = btn.querySelector(".btn-prog-label") as HTMLElement | null;
+  const { pct, text } = formatPluginBtnProgress(ev);
+  btn.disabled = true;
+  if (fillEl) fillEl.style.width = `${pct}%`;
+  if (labelEl) labelEl.textContent = text;
+}
+
+async function ensurePluginProgressListener() {
+  if (pluginProgressSubscribed) return;
+  pluginProgressSubscribed = true;
+  await subscribePluginProgress((ev: PluginProgressEvent) => {
+    if (ev.phase === "done") {
+      activePluginDownloads.delete(ev.id);
+    } else {
+      activePluginDownloads.set(ev.id, ev);
+    }
+    applyPluginProgressToDOM(ev);
+  });
+}
+
 async function renderPluginManager() {
+  void ensurePluginProgressListener();
   const container = $("plugin-manager-list");
   const plugins = await getPluginStatus();
   container.innerHTML = "";
@@ -757,41 +797,44 @@ async function renderPluginManager() {
     actions.style.display = "flex";
     actions.style.gap = "8px";
 
+    const liveEv = activePluginDownloads.get(p.id) ?? (
+      p.downloading
+        ? { id: p.id, phase: p.progress_phase || "downloading", percent: p.progress_percent || 5, downloaded_bytes: 0, total_bytes: 0 }
+        : undefined
+    );
+    if (liveEv) {
+      activePluginDownloads.set(p.id, liveEv);
+    }
+
     const dlBtn = document.createElement("button");
     dlBtn.className = "btn btn-primary btn-sm btn-prog";
     dlBtn.type = "button";
-    dlBtn.innerHTML = `<span class="btn-prog-fill"></span><span class="btn-prog-label">${p.valid ? "重新下载" : "下载插件"}</span>`;
+    dlBtn.dataset.pluginDl = p.id;
+    const initFill = liveEv ? `${Math.max(2, Math.round(liveEv.percent))}%` : "0%";
+    const initLabel = liveEv ? formatPluginBtnProgress(liveEv).text : (p.valid ? "重新下载" : "下载插件");
+    dlBtn.disabled = Boolean(liveEv);
+    dlBtn.innerHTML = `<span class="btn-prog-fill" style="width:${initFill};"></span><span class="btn-prog-label">${initLabel}</span>`;
+
     dlBtn.addEventListener("click", async () => {
-      dlBtn.disabled = true;
-      const fillEl = dlBtn.querySelector(".btn-prog-fill") as HTMLElement | null;
-      const labelEl = dlBtn.querySelector(".btn-prog-label") as HTMLElement | null;
-      if (fillEl) fillEl.style.width = "4%";
-      if (labelEl) labelEl.textContent = "连接中 2%";
-      showToast("info", "插件下载中…", 4000);
-      const unlisten = await subscribePluginProgress((ev: PluginProgressEvent) => {
-        if (ev.id !== p.id) return;
-        const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
-        if (fillEl) fillEl.style.width = `${pct}%`;
-        if (labelEl) {
-          labelEl.textContent = ev.phase === "extracting"
-            ? `解压校验 ${pct}%`
-            : ev.phase === "done"
-              ? "完成 100%"
-              : `下载中 ${pct}%`;
-        }
-      });
+      if (activePluginDownloads.has(p.id)) {
+        return showToast("info", "插件下载中…", 2000);
+      }
+      const startEv: PluginProgressEvent = { id: p.id, phase: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: 0 };
+      activePluginDownloads.set(p.id, startEv);
+      applyPluginProgressToDOM(startEv);
+      showToast("info", "插件下载中…", 3500);
       try {
         const res = await installPlugin(p.id);
+        activePluginDownloads.delete(p.id);
         if (res.ok) {
-          if (fillEl) fillEl.style.width = "100%";
-          if (labelEl) labelEl.textContent = "完成 100%";
           showToast("ok", `${p.name} 下载并校验完成`);
-          renderEngineCards(cachedExternalEngines, true);
+          if (p.id === "x2t") renderEngineCards(cachedExternalEngines, true);
         } else {
           showToast("err", res.error ?? "下载失败");
         }
-      } finally {
-        unlisten();
+      } catch {
+        activePluginDownloads.delete(p.id);
+        showToast("err", "下载异常中断，请重试");
       }
       await renderPluginManager();
     });

@@ -7,14 +7,12 @@ pub mod compress_stamp;
 pub mod error;
 pub mod images;
 pub mod merge_split;
-pub mod render;
 pub mod text_watermark;
 mod utils;
 
 pub use compress_stamp::{compress_pdf, stamp_pdf, CompressStats, StampOptions, StampPages};
 pub use error::{PdfError, Result};
 pub use images::{images_to_pdf, ImagesToPdfOptions, PageSizeMode};
-pub use render::{bind_pdfium, pdf_to_images, pdf_to_long_image, LongImageOptions, LongImageReport, PdfRenderOptions, RenderImageFormat};
 pub use merge_split::{
     edit_pdf_pages, merge_pdfs, parse_page_ranges, split_pdf_by_ranges, split_pdf_every_n,
     PageEditOptions, PageRange, Rotation,

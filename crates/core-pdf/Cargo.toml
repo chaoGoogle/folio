@@ -8,9 +8,7 @@ description = "Pure-Rust + Pdfium high-fidelity PDF processing core for Folio"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 lopdf = "0.47"
-pdfium-render = { version = "0.9", features = ["image_025"] }
 rayon = "1.12"
-serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 
 [dev-dependencies]

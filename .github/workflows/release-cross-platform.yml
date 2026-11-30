@@ -38,7 +38,7 @@ jobs:
 
       - name: Run Rust Workspace Tests
         if: matrix.run_tests
-        run: cargo test --workspace --target ${{ matrix.rust_target }} -- --skip test_pdfium_high_fidelity_pdf_to_images_and_long_image
+        run: cargo test --workspace --target ${{ matrix.rust_target }}
 
       - name: Build Frontend with Bun
         working-directory: apps/desktop

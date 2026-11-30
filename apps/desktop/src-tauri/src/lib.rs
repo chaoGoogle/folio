@@ -198,7 +198,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
                 let lower = asset.name.to_lowercase();
                 if arch_hints.is_empty() || arch_hints.iter().any(|h| lower.contains(h)) {
                     return Some((&asset.name, &asset.url, asset.size));
@@ -209,7 +209,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
                 return Some((&asset.name, &asset.url, asset.size));
             }
         }
@@ -823,6 +823,14 @@ async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     .await
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfToImagesReq {
+    pub input: String,
+    pub output_dir: String,
+    pub dpi: u32,
+    pub format: String,
+}
+
 #[tauri::command]
 async fn cmd_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
     blocking(move || {
@@ -887,11 +895,6 @@ async fn cmd_split_pdf_ranges(req: PdfSplitRangesReq) -> IpcResponse<Vec<String>
 }
 
 #[tauri::command]
-async fn cmd_edit_pdf_pages(req: PdfEditReq) -> IpcResponse<usize> {
-    blocking(move || ipc_edit_pdf_pages(req)).await
-}
-
-#[tauri::command]
 async fn cmd_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
     blocking(move || {
         let started = Instant::now();
@@ -903,11 +906,6 @@ async fn cmd_add_watermark(req: PdfWatermarkReq) -> IpcResponse<usize> {
         res
     })
     .await
-}
-
-#[tauri::command]
-async fn cmd_remove_watermark(req: PathPairReq) -> IpcResponse<usize> {
-    blocking(move || ipc_remove_watermark(req)).await
 }
 
 #[tauri::command]
@@ -976,11 +974,6 @@ async fn cmd_slim_docx(req: PathPairReq) -> IpcResponse<core_docx::SlimReport> {
         res
     })
     .await
-}
-
-#[tauri::command]
-async fn cmd_diff_docx(req: DocxDiffReq) -> IpcResponse<core_docx::DocxDiffReport> {
-    blocking(move || ipc_diff_docx(req)).await
 }
 
 #[tauri::command]
@@ -1275,14 +1268,11 @@ pub fn run() {
             cmd_pdf_to_images,
             cmd_merge_pdfs,
             cmd_split_pdf_ranges,
-            cmd_edit_pdf_pages,
             cmd_add_watermark,
-            cmd_remove_watermark,
             cmd_compress_pdf,
             cmd_replace_docx,
             cmd_clean_docx,
             cmd_slim_docx,
-            cmd_diff_docx,
             cmd_repair_docx,
             cmd_pdf_to_markdown,
             cmd_pdf_to_docx,

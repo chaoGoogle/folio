@@ -1,19 +1,69 @@
 //! 按需下载插件管理与本机硬件画像模块：
-//! - 负责 ONLYOFFICE x2t 与飞桨 PaddleOCR PP-StructureV3 的流式下载、解压、版本校验与清理
-//! - 自动检测 CPU/内存/GPU，为飞桨推荐「轻量模型」或「全量模型」档位
+//! - 支持 ONLYOFFICE x2t 与飞桨 PaddleOCR PP-StructureV3 的并发流式下载、解压、版本校验与清理
+//! - 维护全局活跃下载状态（ACTIVE_DOWNLOADS），防止同插件重复下载并支持 UI 切换后实时恢复进度条
+//! - 自动检测 CPU / 内存 / GPU，为飞桨推荐「轻量模型」或「全量模型」档位
 
 use crate::storage;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{copy, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MIN_X2T_BIN_BYTES: u64 = 5 * 1024 * 1024;
 const MIN_X2T_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 const MIN_PP_ZIP_BYTES: u64 = 20 * 1024 * 1024;
+const PP_RUNTIME_STAMP: &str = "v2-doc-parser-nomkldnn";
 const GITHUB_REPO: &str = "chaoGoogle/folio";
+
+static ACTIVE_DOWNLOADS: OnceLock<Mutex<HashMap<String, PluginProgressEvent>>> = OnceLock::new();
+
+fn active_downloads_map() -> &'static Mutex<HashMap<String, PluginProgressEvent>> {
+    ACTIVE_DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct ActiveDownloadGuard {
+    id: String,
+}
+
+impl ActiveDownloadGuard {
+    fn acquire(id: &str) -> Result<Self, String> {
+        let mut map = active_downloads_map()
+            .lock()
+            .map_err(|_| "插件下载锁异常".to_string())?;
+        if map.contains_key(id) {
+            return Err("该插件正在下载中，请勿重复点击".to_string());
+        }
+        map.insert(
+            id.to_string(),
+            PluginProgressEvent {
+                id: id.to_string(),
+                phase: "connecting".to_string(),
+                percent: 2,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+            },
+        );
+        Ok(Self { id: id.to_string() })
+    }
+}
+
+impl Drop for ActiveDownloadGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = active_downloads_map().lock() {
+            map.remove(&self.id);
+        }
+    }
+}
+
+fn record_download_progress(ev: &PluginProgressEvent) {
+    if let Ok(mut map) = active_downloads_map().lock() {
+        map.insert(ev.id.clone(), ev.clone());
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginStatus {
@@ -24,6 +74,12 @@ pub struct PluginStatus {
     pub path: String,
     pub size_bytes: u64,
     pub approx_size_mb: f64,
+    #[serde(default)]
+    pub downloading: bool,
+    #[serde(default)]
+    pub progress_percent: u8,
+    #[serde(default)]
+    pub progress_phase: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,27 +109,26 @@ pub fn detect_hardware_profile() -> HardwareProfile {
 
     let total_ram_gb = detect_total_ram_gb();
     let (has_nvidia_gpu, gpu_name) = detect_nvidia_gpu();
+    let gpu_note = if has_nvidia_gpu {
+        format!(" · 检测到 GPU: {}（当前便携包采用 CPU 多线程推理，免装 2 GB CUDA）", gpu_name)
+    } else {
+        " · 当前便携包采用 CPU 多线程推理（免装 CUDA）".to_string()
+    };
 
-    let (recommended_tier, reason) = if total_ram_gb >= 15.5 && (has_nvidia_gpu || cpu_cores >= 8) {
+    let (recommended_tier, reason) = if total_ram_gb >= 15.5 && cpu_cores >= 8 {
         (
             "full".to_string(),
             format!(
                 "检测到 {} 核 CPU / {:.1} GB 内存{}，推荐使用全量模型（最高排版与复杂表格精度）",
-                cpu_cores,
-                total_ram_gb,
-                if has_nvidia_gpu {
-                    format!(" / {}", gpu_name)
-                } else {
-                    String::new()
-                }
+                cpu_cores, total_ram_gb, gpu_note
             ),
         )
     } else {
         (
             "lite".to_string(),
             format!(
-                "检测到 {} 核 CPU / {:.1} GB 内存，自动推荐轻量模型（PP-DocLayout-M + PP-OCRv5_mobile，省内存且响应快）",
-                cpu_cores, total_ram_gb
+                "检测到 {} 核 CPU / {:.1} GB 内存{}，自动推荐轻量模型（PP-DocLayout-M + PP-OCRv5_mobile，省内存且响应快）",
+                cpu_cores, total_ram_gb, gpu_note
             ),
         )
     };
@@ -264,17 +319,26 @@ fn download_and_extract_zip<F>(
 where
     F: FnMut(PluginProgressEvent),
 {
+    let _guard = ActiveDownloadGuard::acquire(plugin_id)?;
+    let emit = |on_progress: &mut F, ev: PluginProgressEvent| {
+        record_download_progress(&ev);
+        on_progress(ev);
+    };
+
     let base_dir = plugins_dir();
     fs::create_dir_all(&base_dir)
         .map_err(|e| format!("创建插件目录失败 ({}): {}", base_dir.display(), e))?;
 
-    on_progress(PluginProgressEvent {
-        id: plugin_id.to_string(),
-        phase: "connecting".to_string(),
-        percent: 2,
-        downloaded_bytes: 0,
-        total_bytes: default_est_bytes,
-    });
+    emit(
+        on_progress,
+        PluginProgressEvent {
+            id: plugin_id.to_string(),
+            phase: "connecting".to_string(),
+            percent: 2,
+            downloaded_bytes: 0,
+            total_bytes: default_est_bytes,
+        },
+    );
 
     let settings = storage::load_settings();
     let official_url = format!(
@@ -360,16 +424,19 @@ where
                 .map_err(|e| format!("写入插件压缩包失败: {}", e))?;
             downloaded = downloaded.saturating_add(n as u64);
             let pct = (((downloaded as f64 / total_bytes.max(1) as f64) * 82.0) as u8).clamp(3, 85);
-            if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(150) {
+            if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(180) {
                 last_pct = pct;
                 last_emit = Instant::now();
-                on_progress(PluginProgressEvent {
-                    id: plugin_id.to_string(),
-                    phase: "downloading".to_string(),
-                    percent: pct,
-                    downloaded_bytes: downloaded,
-                    total_bytes,
-                });
+                emit(
+                    on_progress,
+                    PluginProgressEvent {
+                        id: plugin_id.to_string(),
+                        phase: "downloading".to_string(),
+                        percent: pct,
+                        downloaded_bytes: downloaded,
+                        total_bytes,
+                    },
+                );
             }
         }
     }
@@ -383,13 +450,16 @@ where
         ));
     }
 
-    on_progress(PluginProgressEvent {
-        id: plugin_id.to_string(),
-        phase: "extracting".to_string(),
-        percent: 87,
-        downloaded_bytes: zip_size,
-        total_bytes: zip_size,
-    });
+    emit(
+        on_progress,
+        PluginProgressEvent {
+            id: plugin_id.to_string(),
+            phase: "extracting".to_string(),
+            percent: 87,
+            downloaded_bytes: zip_size,
+            total_bytes: zip_size,
+        },
+    );
 
     let staging_dir = base_dir.join(format!("{}.staging", plugin_id));
     if staging_dir.exists() {
@@ -435,15 +505,18 @@ where
                 copy(&mut entry, &mut out_file)
                     .map_err(|e| format!("写入解压文件失败 ({}): {}", trimmed, e))?;
             }
-            if i % 8 == 0 {
+            if i % 20 == 0 {
                 let epct = 87 + (((i + 1) as f64 / total_entries as f64) * 11.0) as u8;
-                on_progress(PluginProgressEvent {
-                    id: plugin_id.to_string(),
-                    phase: "extracting".to_string(),
-                    percent: epct.clamp(87, 98),
-                    downloaded_bytes: zip_size,
-                    total_bytes: zip_size,
-                });
+                emit(
+                    on_progress,
+                    PluginProgressEvent {
+                        id: plugin_id.to_string(),
+                        phase: "extracting".to_string(),
+                        percent: epct.clamp(87, 98),
+                        downloaded_bytes: zip_size,
+                        total_bytes: zip_size,
+                    },
+                );
             }
         }
     }
@@ -455,20 +528,23 @@ where
     fs::rename(&staging_dir, target_dir)
         .map_err(|e| format!("安装插件目录失败: {}", e))?;
 
-    on_progress(PluginProgressEvent {
-        id: plugin_id.to_string(),
-        phase: "done".to_string(),
-        percent: 100,
-        downloaded_bytes: zip_size,
-        total_bytes: zip_size,
-    });
+    emit(
+        on_progress,
+        PluginProgressEvent {
+            id: plugin_id.to_string(),
+            phase: "done".to_string(),
+            percent: 100,
+            downloaded_bytes: zip_size,
+            total_bytes: zip_size,
+        },
+    );
     Ok(())
 }
 
 pub fn verify_x2t() -> Result<PathBuf, String> {
     let target = x2t_bin_path();
     let part_zip = plugins_dir().join("x2t.zip.part");
-    if part_zip.exists() {
+    if part_zip.exists() && !is_plugin_downloading("x2t") {
         let _ = fs::remove_file(&part_zip);
     }
     if !target.is_file() {
@@ -500,7 +576,17 @@ pub fn verify_x2t() -> Result<PathBuf, String> {
     Ok(target)
 }
 
+fn is_plugin_downloading(id: &str) -> bool {
+    active_downloads_map()
+        .lock()
+        .map(|m| m.contains_key(id))
+        .unwrap_or(false)
+}
+
 pub fn delete_x2t() -> Result<(), String> {
+    if is_plugin_downloading("x2t") {
+        return Err("ONLYOFFICE x2t 正在下载中，请等待完成后再删除".to_string());
+    }
     let dir = x2t_dir();
     let part_zip = plugins_dir().join("x2t.zip.part");
     let staging_dir = plugins_dir().join("x2t.staging");
@@ -562,8 +648,6 @@ where
     Ok(verified)
 }
 
-const PP_RUNTIME_STAMP: &str = "v2-doc-parser-nomkldnn";
-
 pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
     let py = ppstructure_python_path();
     let worker = ppstructure_worker_path();
@@ -584,6 +668,9 @@ pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
 }
 
 pub fn delete_ppstructure() -> Result<(), String> {
+    if is_plugin_downloading("pp-structurev3") {
+        return Err("飞桨 PP-StructureV3 正在下载中，请等待完成后再删除".to_string());
+    }
     let dir = ppstructure_dir();
     let part_zip = plugins_dir().join("pp-structurev3.zip.part");
     let staging_dir = plugins_dir().join("pp-structurev3.staging");
@@ -686,17 +773,24 @@ pub fn run_ppstructure_convert(
 }
 
 pub fn plugin_statuses() -> Vec<PluginStatus> {
+    let active_snapshot = active_downloads_map()
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+
     let x_dir = x2t_dir();
     let x_bin = x2t_bin_path();
     let x_installed = x_bin.is_file();
     let x_valid = verify_x2t().is_ok();
     let x_size = if x_dir.is_dir() { dir_size_bytes(&x_dir) } else { 0 };
+    let x_dl = active_snapshot.get("x2t");
 
     let p_dir = ppstructure_dir();
     let p_py = ppstructure_python_path();
     let p_installed = p_py.is_file();
     let p_valid = verify_ppstructure().is_ok();
     let p_size = if p_dir.is_dir() { dir_size_bytes(&p_dir) } else { 0 };
+    let p_dl = active_snapshot.get("pp-structurev3");
 
     vec![
         PluginStatus {
@@ -707,6 +801,9 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
             path: x_bin.to_string_lossy().to_string(),
             size_bytes: x_size,
             approx_size_mb: 47.5,
+            downloading: x_dl.is_some(),
+            progress_percent: x_dl.map(|e| e.percent).unwrap_or(0),
+            progress_phase: x_dl.map(|e| e.phase.clone()).unwrap_or_default(),
         },
         PluginStatus {
             id: "pp-structurev3".to_string(),
@@ -715,7 +812,10 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
             valid: p_valid,
             path: p_py.to_string_lossy().to_string(),
             size_bytes: p_size,
-            approx_size_mb: 280.0,
+            approx_size_mb: 288.6,
+            downloading: p_dl.is_some(),
+            progress_percent: p_dl.map(|e| e.percent).unwrap_or(0),
+            progress_phase: p_dl.map(|e| e.phase.clone()).unwrap_or_default(),
         },
     ]
 }
