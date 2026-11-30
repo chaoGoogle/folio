@@ -7,6 +7,8 @@ import {
   getAppInfo,
   getHistory,
   getHardwareProfile,
+  getSystemUsage,
+  subscribeConvertProgress,
   getPluginStatus,
   getRecentLogs,
   getSettings,
@@ -790,7 +792,7 @@ async function renderPluginManager() {
     info.className = "setting-info";
     info.innerHTML = `
       <div class="setting-label">${p.name} <span class="update-badge" style="margin-left:6px;${p.valid ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${statusText}</span></div>
-      <div class="setting-desc">${p.path}</div>
+      <div class="setting-desc">${p.detail ? `${p.detail} · ` : ""}${p.path}</div>
     `;
 
     const actions = document.createElement("div");
@@ -987,13 +989,53 @@ async function runTool(action: string) {
     const output = val("conv-p2w-output");
     if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
     const use_ppstructure = (document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null)?.checked ?? false;
-    const progressLabel = use_ppstructure
-      ? "正在全程使用飞桨 PP-StructureV3 执行深度排版与 OCR 恢复…"
-      : "正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…";
-    const res = await runWithProgress("result-convert", progressLabel, () =>
-      callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure })
-    );
-    return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
+    if (!use_ppstructure) {
+      const res = await runWithProgress("result-convert", "正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…", () =>
+        callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: false })
+      );
+      return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
+    }
+
+    let curPct = 5;
+    let curLabel = "正在启动飞桨 PP-StructureV3 深度排版引擎…";
+    let curSysLine = "正在读取 CPU / GPU 占用…";
+    const renderLiveBox = () => {
+      showTaskProgress("result-convert", `${curLabel}（${curSysLine}）`, curPct, "running");
+    };
+    renderLiveBox();
+
+    const updateSys = async () => {
+      const u = await getSystemUsage();
+      const gpuStr = u.gpu_percent !== null
+        ? `GPU ${u.gpu_percent}%${u.paddle_cuda_enabled ? " (CUDA)" : " (当前 CPU 推理版)"}`
+        : "无 NVIDIA GPU (CPU 推理)";
+      curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
+      renderLiveBox();
+    };
+    void updateSys();
+    const sysTimer = window.setInterval(() => void updateSys(), 1200);
+    const unlistenConv = await subscribeConvertProgress((ev) => {
+      curPct = Math.max(curPct, Math.min(99, ev.percent));
+      if (ev.message) curLabel = ev.message;
+      renderLiveBox();
+    });
+    const unlistenDl = await subscribePluginProgress((ev) => {
+      if (ev.id !== "pp-structurev3") return;
+      curPct = Math.max(2, Math.min(48, Math.round(ev.percent * 0.45)));
+      curLabel = ev.phase === "extracting"
+        ? `正在解压并校验飞桨运行时 (${ev.percent}%)…`
+        : `正在按需下载飞桨运行时 (${ev.percent}%)…`;
+      renderLiveBox();
+    });
+
+    try {
+      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: true });
+      return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
+    } finally {
+      window.clearInterval(sysTimer);
+      unlistenConv();
+      unlistenDl();
+    }
   }
 
   if (action === "pdf-to-images") {
@@ -1350,9 +1392,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   $("btn-refresh-plugins").addEventListener("click", async () => {
-    const res = await verifyPlugin("x2t");
+    const [r1, r2] = await Promise.all([verifyPlugin("x2t"), verifyPlugin("pp-structurev3")]);
     await renderPluginManager();
-    showToast(res.data?.valid ? "ok" : "info", res.data?.valid ? "ONLYOFFICE x2t 插件完整性校验通过" : "ONLYOFFICE x2t 插件未安装或不完整，可点击下载");
+    const ok1 = r1.data?.valid ?? false;
+    const ok2 = r2.data?.valid ?? false;
+    showToast(
+      ok1 ? "ok" : "info",
+      `校验完成：x2t ${ok1 ? "✓" : "未安装"} · 飞桨 ${ok2 ? "✓（含大模型权重校验）" : "未安装/待更新"}`
+    );
   });
 
   $("btn-refresh-logs").addEventListener("click", async () => {

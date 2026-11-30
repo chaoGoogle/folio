@@ -792,6 +792,11 @@ fn find_plugin_status(id: &str) -> Option<plugins::PluginStatus> {
 }
 
 #[tauri::command]
+async fn cmd_get_system_usage() -> IpcResponse<plugins::SystemUsage> {
+    blocking(|| IpcResponse::success(plugins::get_system_usage())).await
+}
+
+#[tauri::command]
 async fn cmd_get_hardware_profile() -> IpcResponse<plugins::HardwareProfile> {
     blocking(|| IpcResponse::success(plugins::detect_hardware_profile())).await
 }
@@ -1101,7 +1106,12 @@ async fn cmd_pdf_to_docx(
             }
             let tier = plugins::resolve_pp_tier(&settings.pp_tier);
             let tier_cn = if tier == "full" { "全量模型" } else { "轻量模型" };
-            let res = match plugins::run_ppstructure_convert(&in_pb, &out_pb, tier, settings.use_cn_mirror) {
+            let res = match {
+                let app_prog = app.clone();
+                plugins::run_ppstructure_convert(&in_pb, &out_pb, tier, settings.use_cn_mirror, move |percent, message| {
+                    let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
+                })
+            } {
                 Ok(()) => {
                     let quality = core_convert::inspect_docx_quality(&in_pb, &out_pb);
                     let size = std::fs::metadata(&out_pb).map(|m| m.len()).unwrap_or(0);
@@ -1299,6 +1309,7 @@ pub fn run() {
             cmd_check_for_updates,
             cmd_pull_update,
             detect_engines,
+            cmd_get_system_usage,
             cmd_get_hardware_profile,
             cmd_plugin_status,
             cmd_verify_plugin,

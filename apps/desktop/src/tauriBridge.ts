@@ -82,6 +82,7 @@ export interface PluginStatus {
   downloading?: boolean;
   progress_percent?: number;
   progress_phase?: string;
+  detail?: string;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -103,7 +104,7 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.6.4",
+      version: "0.6.5",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/folio",
@@ -116,7 +117,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.6.4",
+      version: "0.6.5",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/folio",
@@ -330,10 +331,10 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.6.4",
-        latest_version: "0.6.4",
+        current_version: "0.6.5",
+        latest_version: "0.6.5",
         has_update: false,
-        release_name: "Folio v0.6.4",
+        release_name: "Folio v0.6.5",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
         release_url: "https://github.com/chaoGoogle/folio/releases",
         published_at: new Date().toISOString(),
@@ -427,4 +428,52 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
     recommended_tier: "lite",
     reason: "默认推荐轻量模型",
   };
+}
+
+export interface SystemUsage {
+  cpu_percent: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+  gpu_percent: number | null;
+  gpu_vram_used_mb: number | null;
+  gpu_vram_total_mb: number | null;
+  gpu_name: string;
+  paddle_cuda_enabled: boolean;
+}
+
+export async function getSystemUsage(): Promise<SystemUsage> {
+  if (!isTauriRuntime()) {
+    return {
+      cpu_percent: 42.5,
+      ram_used_gb: 8.4,
+      ram_total_gb: 16.0,
+      gpu_percent: 0,
+      gpu_vram_used_mb: 512,
+      gpu_vram_total_mb: 8192,
+      gpu_name: "NVIDIA GeForce RTX（演示）",
+      paddle_cuda_enabled: false,
+    };
+  }
+  const res = await invoke<IpcResponse<SystemUsage>>("cmd_get_system_usage");
+  return res.data ?? {
+    cpu_percent: 0,
+    ram_used_gb: 0,
+    ram_total_gb: 8,
+    gpu_percent: null,
+    gpu_vram_used_mb: null,
+    gpu_vram_total_mb: null,
+    gpu_name: "",
+    paddle_cuda_enabled: false,
+  };
+}
+
+export async function subscribeConvertProgress(
+  onProgress: (ev: { percent: number; message: string }) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  const unlisten = await listen<{ percent: number; message: string }>("folio://convert-progress", (e) => {
+    if (e.payload) onProgress(e.payload);
+  });
+  return unlisten;
 }

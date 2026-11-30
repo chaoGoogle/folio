@@ -7,9 +7,9 @@ use crate::storage;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{copy, Read, Write};
+use std::io::{copy, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -80,6 +80,8 @@ pub struct PluginStatus {
     pub progress_percent: u8,
     #[serde(default)]
     pub progress_phase: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +224,121 @@ fn detect_nvidia_gpu() -> (bool, String) {
         }
     }
     (false, String::new())
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemUsage {
+    pub cpu_percent: f32,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub gpu_percent: Option<u32>,
+    pub gpu_vram_used_mb: Option<u64>,
+    pub gpu_vram_total_mb: Option<u64>,
+    pub gpu_name: String,
+    pub paddle_cuda_enabled: bool,
+}
+
+pub fn is_paddle_cuda_installed() -> bool {
+    let sp = ppstructure_dir().join("Lib").join("site-packages").join("paddle");
+    if let Ok(entries) = fs::read_dir(sp.join("libs")) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if n.contains("cudart") || n.contains("cublas") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn get_system_usage() -> SystemUsage {
+    let mut cpu_percent = 0.0f32;
+    let mut ram_total_gb = detect_total_ram_gb();
+    let mut ram_used_gb = 0.0f64;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = Command::new("powershell.exe")
+            .creation_flags(0x0800_0000)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$os = Get-CimInstance Win32_OperatingSystem; $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; "$cpu|$($os.TotalVisibleMemorySize)|$($os.FreePhysicalMemory)"",
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout);
+                let parts: Vec<&str> = s.trim().split('|').collect();
+                if parts.len() == 3 {
+                    cpu_percent = parts[0].trim().parse::<f32>().unwrap_or(0.0);
+                    let total_kb = parts[1].trim().parse::<f64>().unwrap_or(ram_total_gb * 1024.0 * 1024.0);
+                    let free_kb = parts[2].trim().parse::<f64>().unwrap_or(0.0);
+                    ram_total_gb = total_kb / (1024.0 * 1024.0);
+                    ram_used_gb = ((total_kb - free_kb).max(0.0)) / (1024.0 * 1024.0);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(mem) = fs::read_to_string("/proc/meminfo") {
+            let mut tot = 0.0f64;
+            let mut avail = 0.0f64;
+            for line in mem.lines() {
+                if let Some(r) = line.strip_prefix("MemTotal:") {
+                    tot = r.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                } else if let Some(r) = line.strip_prefix("MemAvailable:") {
+                    avail = r.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                }
+            }
+            if tot > 0.0 {
+                ram_total_gb = tot / (1024.0 * 1024.0);
+                ram_used_gb = (tot - avail).max(0.0) / (1024.0 * 1024.0);
+            }
+        }
+    }
+
+    let mut gpu_percent: Option<u32> = None;
+    let mut gpu_vram_used_mb: Option<u64> = None;
+    let mut gpu_vram_total_mb: Option<u64> = None;
+    let mut gpu_name = String::new();
+
+    let mut smi = Command::new("nvidia-smi");
+    smi.args(["--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        smi.creation_flags(0x0800_0000);
+    }
+    if let Ok(out) = smi.output() {
+        if out.status.success() {
+            if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                let cols: Vec<&str> = line.split(',').map(|c| c.trim()).collect();
+                if cols.len() >= 4 {
+                    gpu_name = cols[0].to_string();
+                    gpu_percent = cols[1].parse::<u32>().ok();
+                    gpu_vram_used_mb = cols[2].parse::<u64>().ok();
+                    gpu_vram_total_mb = cols[3].parse::<u64>().ok();
+                }
+            }
+        }
+    }
+
+    SystemUsage {
+        cpu_percent: (cpu_percent * 10.0).round() / 10.0,
+        ram_used_gb: (ram_used_gb * 10.0).round() / 10.0,
+        ram_total_gb: (ram_total_gb * 10.0).round() / 10.0,
+        gpu_percent,
+        gpu_vram_used_mb,
+        gpu_vram_total_mb,
+        gpu_name,
+        paddle_cuda_enabled: is_paddle_cuda_installed(),
+    }
 }
 
 pub fn plugins_dir() -> PathBuf {
@@ -665,6 +782,49 @@ where
     Ok(verified)
 }
 
+/// 校验已缓存的飞桨大模型权重目录（自动清理下载中断导致的残缺模型文件夹）
+pub fn inspect_and_prune_pp_models() -> (usize, u64, usize) {
+    let official_dir = ppstructure_models_dir().join("official_models");
+    if !official_dir.is_dir() {
+        return (0, 0, 0);
+    }
+    let mut valid_count = 0usize;
+    let mut valid_bytes = 0u64;
+    let mut pruned_count = 0usize;
+
+    if let Ok(entries) = fs::read_dir(&official_dir) {
+        for entry in entries.flatten() {
+            let mdir = entry.path();
+            if !mdir.is_dir() {
+                continue;
+            }
+            let has_weights = mdir.join("inference.pdiparams").metadata().map(|m| m.len() > 50 * 1024).unwrap_or(false)
+                || fs::read_dir(&mdir)
+                    .ok()
+                    .map(|it| {
+                        it.flatten().any(|f| {
+                            let n = f.file_name().to_string_lossy().to_ascii_lowercase();
+                            (n.ends_with(".pdiparams") || n.ends_with(".onnx") || n.ends_with(".safetensors"))
+                                && f.metadata().map(|m| m.len() > 50 * 1024).unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+            let has_cfg = mdir.join("inference.json").is_file()
+                || mdir.join("inference.pdmodel").is_file()
+                || mdir.join("inference.yml").is_file();
+            if has_weights && has_cfg {
+                valid_count += 1;
+                valid_bytes = valid_bytes.saturating_add(dir_size_bytes(&mdir));
+            } else {
+                pruned_count += 1;
+                let _ = fs::remove_dir_all(&mdir);
+                storage::log_line("WARN", "plugins", &format!("已清理残缺的飞桨模型目录: {}", mdir.display()));
+            }
+        }
+    }
+    (valid_count, valid_bytes, pruned_count)
+}
+
 pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
     let py = ppstructure_python_path();
     let worker = ppstructure_worker_path();
@@ -681,6 +841,7 @@ pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
     if !stamp_ok || !worker_ok {
         return Err("检测到旧版飞桨插件缺少 doc-parser 依赖，需要自动更新插件包".to_string());
     }
+    let _ = inspect_and_prune_pp_models();
     Ok((py, worker))
 }
 
@@ -746,18 +907,23 @@ where
     Ok(verified)
 }
 
-pub fn run_ppstructure_convert(
+pub fn run_ppstructure_convert<F>(
     input: &Path,
     output: &Path,
     tier: &str,
     use_cn_mirror: bool,
-) -> Result<(), String> {
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u8, String),
+{
     let (py, worker) = verify_ppstructure()?;
     let models_dir = ppstructure_models_dir();
     let _ = fs::create_dir_all(&models_dir);
 
     let mut cmd = Command::new(&py);
     cmd.current_dir(ppstructure_dir())
+        .arg("-u")
         .arg(&worker)
         .arg("convert")
         .arg(input)
@@ -765,7 +931,9 @@ pub fn run_ppstructure_convert(
         .arg("--tier")
         .arg(tier)
         .arg("--models-dir")
-        .arg(&models_dir);
+        .arg(&models_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if use_cn_mirror {
         cmd.arg("--cn-mirror");
     }
@@ -774,15 +942,50 @@ pub fn run_ppstructure_convert(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("启动 PaddleOCR PP-StructureV3 进程失败: {}", e))?;
-    if !out.status.success() || !core_convert::is_valid_docx_archive(output) {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let detail = stderr
-            .lines()
+
+    let stderr_handle = child.stderr.take().map(|err| {
+        std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            let reader = BufReader::new(err);
+            for line in reader.lines().map_while(Result::ok) {
+                lines.push(line);
+            }
+            lines
+        })
+    });
+
+    let mut model_step = 18u8;
+    if let Some(out) = child.stdout.take() {
+        let reader = BufReader::new(out);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(rest) = line.strip_prefix("FOLIO_PROGRESS:") {
+                if let Some((pct_s, msg)) = rest.split_once(':') {
+                    let pct = pct_s.trim().parse::<u8>().unwrap_or(50);
+                    on_progress(pct, msg.trim().to_string());
+                }
+            } else if line.contains("Creating model:") {
+                model_step = (model_step + 4).min(48);
+                on_progress(model_step, format!("正在加载/下载飞桨模型：{}", line.trim()));
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 PaddleOCR 进程退出失败: {}", e))?;
+    let err_lines = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    if !status.success() || !core_convert::is_valid_docx_archive(output) {
+        let detail = err_lines
+            .iter()
             .rev()
             .find(|l| !l.trim().is_empty())
+            .map(|s| s.as_str())
             .unwrap_or("转换输出无效");
         return Err(format!("PaddleOCR PP-StructureV3 深度恢复失败: {}", detail));
     }
@@ -809,6 +1012,23 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
     let p_size = if p_dir.is_dir() { dir_size_bytes(&p_dir) } else { 0 };
     let p_dl = active_snapshot.get("pp-structurev3");
 
+    let (pp_models_cnt, pp_models_bytes, _) = inspect_and_prune_pp_models();
+    let cuda_tag = if is_paddle_cuda_installed() { "CUDA GPU" } else { "CPU 多线程" };
+    let pp_detail = if p_valid {
+        if pp_models_cnt > 0 {
+            format!(
+                "运行时已校验（{}） · 已校验 {} 个大模型权重（{:.1} MB）",
+                cuda_tag,
+                pp_models_cnt,
+                pp_models_bytes as f64 / 1048576.0
+            )
+        } else {
+            format!("运行时已校验（{}） · 大模型权重将在首次启用飞桨转换时按需下载校验", cuda_tag)
+        }
+    } else {
+        "未安装或需升级（含 Python 3.11 + PaddleOCR 3.x + doc-parser）".to_string()
+    };
+
     vec![
         PluginStatus {
             id: "x2t".to_string(),
@@ -821,6 +1041,7 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
             downloading: x_dl.is_some(),
             progress_percent: x_dl.map(|e| e.percent).unwrap_or(0),
             progress_phase: x_dl.map(|e| e.phase.clone()).unwrap_or_default(),
+            detail: if x_valid { "核心可执行文件与动态库校验通过".to_string() } else { "未安装或文件不完整".to_string() },
         },
         PluginStatus {
             id: "pp-structurev3".to_string(),
@@ -833,6 +1054,7 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
             downloading: p_dl.is_some(),
             progress_percent: p_dl.map(|e| e.percent).unwrap_or(0),
             progress_phase: p_dl.map(|e| e.phase.clone()).unwrap_or_default(),
+            detail: pp_detail,
         },
     ]
 }
