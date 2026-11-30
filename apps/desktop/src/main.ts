@@ -595,15 +595,65 @@ function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
   }
 }
 
+function renderMarkdownNotesHtml(md: string): string {
+  const lines = md.split(/\r?\n/);
+  let html = "";
+  let inList = false;
+  const fmt = (t: string) =>
+    t
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, '<span class="rn-code">$1</span>');
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("### ") || line.startsWith("## ")) {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<div class="rn-section-title">${fmt(line.replace(/^#{2,3}\s+/, ""))}</div>`;
+    } else if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!inList) { html += '<ul class="rn-list">'; inList = true; }
+      html += `<li>${fmt(line.slice(2))}</li>`;
+    } else {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<p style="margin:4px 0;">${fmt(line)}</p>`;
+    }
+  }
+  if (inList) html += "</ul>";
+  return html;
+}
+
+function setUpdateModalBanner(kind: "none" | "ok" | "err", text = "") {
+  const banner = document.getElementById("update-modal-status");
+  const label = document.getElementById("update-modal-status-text");
+  if (!banner || !label) return;
+  if (kind === "none") {
+    banner.className = "update-status-banner";
+    label.textContent = "";
+  } else {
+    banner.className = `update-status-banner show ${kind}`;
+    label.textContent = text;
+  }
+}
+
 function openUpdateModal(info: UpdateCheckResult) {
   const modal = document.getElementById("update-modal");
   if (!modal) return;
   const sizeText = info.asset_size_bytes
-    ? ` · ${(info.asset_size_bytes / 1048576).toFixed(2)} MB`
-    : "";
+    ? `${(info.asset_size_bytes / 1048576).toFixed(2)} MB`
+    : "~3.7 MB";
   $("update-modal-title").textContent = `发现新版本 Folio v${info.latest_version}`;
-  $("update-modal-subtitle").textContent = `当前版本 v${info.current_version} → 最新版本 v${info.latest_version}${sizeText}，点击「立即更新」将自动退出、静默替换并重新打开软件。`;
-  $("update-modal-notes").textContent = info.release_notes || info.release_name || "包含功能优化与问题修复。";
+  const verPill = document.getElementById("update-modal-ver-pill");
+  if (verPill) verPill.textContent = `v${info.current_version} → v${info.latest_version}`;
+  const srcPill = document.getElementById("update-modal-source-pill");
+  if (srcPill) srcPill.textContent = info.source_used || "自动优选高速源";
+  const sizeEl = document.getElementById("update-modal-size");
+  if (sizeEl) sizeEl.textContent = sizeText;
+  $("update-modal-notes").innerHTML = renderMarkdownNotesHtml(
+    info.release_notes || info.release_name || "包含功能优化与问题修复。"
+  );
+  setUpdateModalBanner("none");
   modal.classList.add("open");
 }
 
@@ -699,7 +749,9 @@ async function runPullUpdate() {
         4500
       );
     } else {
-      showToast("err", res.error ?? "拉取更新失败");
+      const errMsg = res.error ?? "拉取更新失败";
+      setUpdateModalBanner("err", `${errMsg}，请稍后点击「立即更新」重试。`);
+      showToast("err", errMsg);
     }
   } finally {
     syncUpdateActionButton(latestUpdateInfo);
@@ -1377,8 +1429,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       void runCheckUpdates(false);
     }
   });
-  document.getElementById("btn-update-modal-later")?.addEventListener("click", () => {
-    document.getElementById("update-modal")?.classList.remove("open");
+  const closeUpdateModal = () => document.getElementById("update-modal")?.classList.remove("open");
+  document.getElementById("btn-update-modal-later")?.addEventListener("click", closeUpdateModal);
+  document.getElementById("btn-update-modal-close")?.addEventListener("click", closeUpdateModal);
+  document.getElementById("update-modal")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) closeUpdateModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeUpdateModal();
   });
   document.getElementById("btn-update-modal-install")?.addEventListener("click", () => {
     void runPullUpdate();

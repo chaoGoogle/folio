@@ -1,7 +1,7 @@
 {
   "name": "folio-desktop",
   "private": true,
-  "version": "0.6.6",
+  "version": "0.6.7",
   "type": "module",
   "scripts": {
     "build": "bun ./scripts/build.ts",
