@@ -330,12 +330,28 @@ fn resolve_engine_order(detected: &[EngineInfo], options: &WordToPdfOptions) -> 
 }
 
 #[cfg(windows)]
+fn strip_win_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+#[cfg(windows)]
 fn run_windows_com(prog_id: &str, input: &Path, output_pdf: &Path) -> Result<(), ConvertError> {
-    let abs_input = std::fs::canonicalize(input)?;
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let abs_input = strip_win_verbatim_prefix(std::fs::canonicalize(input)?);
     let abs_output_dir = output_pdf
         .parent()
         .map(std::fs::canonicalize)
         .transpose()?
+        .map(strip_win_verbatim_prefix)
         .unwrap_or_else(|| PathBuf::from("."));
     let abs_output = abs_output_dir.join(
         output_pdf
@@ -345,6 +361,7 @@ fn run_windows_com(prog_id: &str, input: &Path, output_pdf: &Path) -> Result<(),
 
     let script = build_windows_com_powershell_script(prog_id, &abs_input, &abs_output);
     let output = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()?;
 
@@ -380,9 +397,20 @@ fn run_libreoffice_convert(
     let profile_dir = tempfile::Builder::new()
         .prefix("folio_lo_")
         .tempdir()?;
-    let profile_url = format!("file://{}", profile_dir.path().to_string_lossy());
+    let norm_profile = profile_dir.path().to_string_lossy().replace('\\', "/");
+    let profile_url = if norm_profile.starts_with('/') {
+        format!("file://{norm_profile}")
+    } else {
+        format!("file:///{norm_profile}")
+    };
 
-    let output = Command::new(soffice_bin)
+    let mut cmd = Command::new(soffice_bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
         .env("HOME", profile_dir.path())
         .env("TMPDIR", profile_dir.path())
         .arg(format!("-env:UserInstallation={profile_url}"))

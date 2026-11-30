@@ -72,87 +72,109 @@ pub fn slim_docx(input: &Path, output: &Path, options: &SlimOptions) -> Result<S
         })?
         .len();
 
+    use rayon::prelude::*;
+
     let mut archive = DocxArchive::read_from_path(input)?;
-    let media_entries: Vec<(String, Vec<u8>)> = archive
+    let media_keys: Vec<String> = archive
         .entries()
-        .iter()
-        .filter(|(name, _)| name.starts_with("word/media/"))
-        .map(|(name, data)| (name.clone(), data.clone()))
+        .keys()
+        .filter(|name| name.starts_with("word/media/"))
+        .cloned()
+        .collect();
+
+    struct SlimItem {
+        zip_path: String,
+        processed: bool,
+        compressed: Option<(Vec<u8>, bool)>, // (bytes, convert_to_jpg)
+    }
+
+    let slim_results: Result<Vec<SlimItem>> = media_keys
+        .par_iter()
+        .map(|zip_path| {
+            let Some(orig_bytes) = archive.get(zip_path) else {
+                return Ok(SlimItem { zip_path: zip_path.clone(), processed: false, compressed: None });
+            };
+            if (orig_bytes.len() as u64) < options.min_size_bytes {
+                return Ok(SlimItem { zip_path: zip_path.clone(), processed: false, compressed: None });
+            }
+            let img = match image::load_from_memory(orig_bytes) {
+                Ok(i) => i,
+                Err(_) => return Ok(SlimItem { zip_path: zip_path.clone(), processed: false, compressed: None }),
+            };
+
+            let resized = if img.width() > options.max_dimension || img.height() > options.max_dimension {
+                img.resize(options.max_dimension, options.max_dimension, FilterType::Triangle)
+            } else {
+                img
+            };
+
+            let ext = Path::new(zip_path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_jpeg = matches!(ext.as_str(), "jpg" | "jpeg");
+            let can_convert_to_jpeg =
+                !is_jpeg && options.convert_opaque_png_to_jpeg && !has_transparency(&resized);
+
+            let (candidate_bytes, to_jpg) = if is_jpeg {
+                (encode_jpeg(&resized, options.jpeg_quality)?, false)
+            } else if can_convert_to_jpeg {
+                let jpeg_bytes = encode_jpeg(&resized, options.jpeg_quality)?;
+                if jpeg_bytes.len() < orig_bytes.len() {
+                    (jpeg_bytes, true)
+                } else {
+                    (encode_png(&resized)?, false)
+                }
+            } else {
+                (encode_png(&resized)?, false)
+            };
+
+            let compressed = if candidate_bytes.len() < orig_bytes.len() {
+                Some((candidate_bytes, to_jpg))
+            } else {
+                None
+            };
+            Ok(SlimItem {
+                zip_path: zip_path.clone(),
+                processed: true,
+                compressed,
+            })
+        })
         .collect();
 
     let mut images_processed = 0;
     let mut images_compressed = 0;
-    // Map old media relative target (e.g. "media/image1.png") -> new target ("media/image1.jpg")
     let mut target_renames: HashMap<String, String> = HashMap::new();
     let mut added_jpeg_ext = false;
 
-    for (zip_path, orig_bytes) in media_entries {
-        if (orig_bytes.len() as u64) < options.min_size_bytes {
-            continue;
+    for item in slim_results? {
+        if item.processed {
+            images_processed += 1;
         }
-        let img = match image::load_from_memory(&orig_bytes) {
-            Ok(i) => i,
-            Err(_) => continue,
-        };
-        images_processed += 1;
-
-        let resized = if img.width() > options.max_dimension || img.height() > options.max_dimension
-        {
-            img.resize(
-                options.max_dimension,
-                options.max_dimension,
-                FilterType::Triangle,
-            )
-        } else {
-            img
-        };
-
-        let ext = Path::new(&zip_path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        let is_jpeg = matches!(ext.as_str(), "jpg" | "jpeg");
-        let can_convert_to_jpeg =
-            !is_jpeg && options.convert_opaque_png_to_jpeg && !has_transparency(&resized);
-
-        let (candidate_bytes, new_zip_path) = if is_jpeg {
-            (encode_jpeg(&resized, options.jpeg_quality)?, zip_path.clone())
-        } else if can_convert_to_jpeg {
-            let jpeg_bytes = encode_jpeg(&resized, options.jpeg_quality)?;
-            let png_bytes = encode_png(&resized)?;
-            if jpeg_bytes.len() < png_bytes.len() {
-                let stem = zip_path
+        if let Some((candidate_bytes, to_jpg)) = item.compressed {
+            images_compressed += 1;
+            if to_jpg {
+                let stem = item
+                    .zip_path
                     .rsplit_once('.')
                     .map(|(s, _)| s)
-                    .unwrap_or(&zip_path);
-                let mut candidate_path = format!("{stem}.jpg");
+                    .unwrap_or(&item.zip_path);
+                let mut new_zip_path = format!("{stem}.jpg");
                 let mut suffix = 1;
-                while candidate_path != zip_path && archive.get(&candidate_path).is_some() {
-                    candidate_path = format!("{stem}_{suffix}.jpg");
+                while new_zip_path != item.zip_path && archive.get(&new_zip_path).is_some() {
+                    new_zip_path = format!("{stem}_{suffix}.jpg");
                     suffix += 1;
                 }
-                (jpeg_bytes, candidate_path)
-            } else {
-                (png_bytes, zip_path.clone())
-            }
-        } else {
-            (encode_png(&resized)?, zip_path.clone())
-        };
-
-        if candidate_bytes.len() < orig_bytes.len() {
-            images_compressed += 1;
-            if new_zip_path != zip_path {
-                archive.remove(&zip_path);
+                archive.remove(&item.zip_path);
                 archive.set(new_zip_path.clone(), candidate_bytes);
 
-                let old_rel = zip_path.trim_start_matches("word/").to_string();
+                let old_rel = item.zip_path.trim_start_matches("word/").to_string();
                 let new_rel = new_zip_path.trim_start_matches("word/").to_string();
                 target_renames.insert(old_rel, new_rel);
                 added_jpeg_ext = true;
             } else {
-                archive.set(zip_path, candidate_bytes);
+                archive.set(item.zip_path, candidate_bytes);
             }
         }
     }

@@ -321,8 +321,12 @@ fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
                     {
                         return (true, true);
                     }
+                } else {
+                    let _ = std::fs::remove_file(&staged_exe);
+                    storage::log_line("ERROR", "updater", "热更新压缩包解压校验失败，已终止安装");
                 }
             }
+            return (false, false);
         }
 
         // 2. Fallback for NSIS setup.exe (already compiled with SilentInstall silent + auto-launch hook)
@@ -457,49 +461,58 @@ async fn cmd_perform_close(
 
 #[tauri::command]
 async fn cmd_pick_files(req: PickFilesReq) -> IpcResponse<Vec<String>> {
-    let mut dialog = rfd::FileDialog::new().set_title(&req.title);
-    if !req.extensions.is_empty() {
-        let ext_refs: Vec<&str> = req.extensions.iter().map(|s| s.as_str()).collect();
-        dialog = dialog.add_filter("支持的文档", &ext_refs);
-    }
-    let paths = if req.multiple {
-        dialog
-            .pick_files()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect()
-    } else {
-        dialog
-            .pick_file()
-            .map(|p| vec![p.to_string_lossy().to_string()])
-            .unwrap_or_default()
-    };
-    IpcResponse::success(paths)
+    blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title(&req.title);
+        if !req.extensions.is_empty() {
+            let ext_refs: Vec<&str> = req.extensions.iter().map(|s| s.as_str()).collect();
+            dialog = dialog.add_filter("支持的文档", &ext_refs);
+        }
+        let paths = if req.multiple {
+            dialog
+                .pick_files()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect()
+        } else {
+            dialog
+                .pick_file()
+                .map(|p| vec![p.to_string_lossy().to_string()])
+                .unwrap_or_default()
+        };
+        IpcResponse::success(paths)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_pick_folder(title: String) -> IpcResponse<Option<String>> {
-    let picked = rfd::FileDialog::new()
-        .set_title(&title)
-        .pick_folder()
-        .map(|p| p.to_string_lossy().to_string());
-    IpcResponse::success(picked)
+    blocking(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title(&title)
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string());
+        IpcResponse::success(picked)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cmd_save_file(req: SaveFileReq) -> IpcResponse<Option<String>> {
-    let mut dialog = rfd::FileDialog::new()
-        .set_title(&req.title)
-        .set_file_name(&req.default_name);
-    if !req.extensions.is_empty() {
-        let ext_refs: Vec<&str> = req.extensions.iter().map(|s| s.as_str()).collect();
-        dialog = dialog.add_filter("输出文件", &ext_refs);
-    }
-    let picked = dialog
-        .save_file()
-        .map(|p| p.to_string_lossy().to_string());
-    IpcResponse::success(picked)
+    blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(&req.title)
+            .set_file_name(&req.default_name);
+        if !req.extensions.is_empty() {
+            let ext_refs: Vec<&str> = req.extensions.iter().map(|s| s.as_str()).collect();
+            dialog = dialog.add_filter("输出文件", &ext_refs);
+        }
+        let picked = dialog
+            .save_file()
+            .map(|p| p.to_string_lossy().to_string());
+        IpcResponse::success(picked)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -706,8 +719,9 @@ async fn cmd_pull_update(
         }
 
         let safe_name = sanitize_filename(&req.file_name);
-        let target_path = update_dir.join(safe_name);
-        let mut out = match File::create(&target_path) {
+        let target_path = update_dir.join(&safe_name);
+        let part_path = update_dir.join(format!("{}.part", safe_name));
+        let mut out = match File::create(&part_path) {
             Ok(f) => f,
             Err(e) => return IpcResponse::fail(format!("写入更新包失败: {}", e)),
         };
@@ -715,8 +729,17 @@ async fn cmd_pull_update(
         let mut reader = resp.into_body().into_reader();
         let bytes_written = match copy(&mut reader, &mut out) {
             Ok(n) => n,
-            Err(e) => return IpcResponse::fail(format!("下载更新包中断: {}", e)),
+            Err(e) => {
+                drop(out);
+                let _ = std::fs::remove_file(&part_path);
+                return IpcResponse::fail(format!("下载更新包中断: {}", e));
+            }
         };
+        drop(out);
+        if let Err(e) = std::fs::rename(&part_path, &target_path) {
+            let _ = std::fs::remove_file(&part_path);
+            return IpcResponse::fail(format!("保存更新包失败: {}", e));
+        }
 
         storage::log_line(
             "INFO",
@@ -806,12 +829,35 @@ async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         match id.as_str() {
             "x2t" => { let _ = plugins::verify_x2t(); }
-            "pp-structurev3" => { let _ = plugins::verify_ppstructure(); }
+            "pp-structurev3" => {
+                let _ = plugins::verify_ppstructure();
+                let _ = plugins::inspect_and_prune_pp_models();
+            }
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         }
         match find_plugin_status(&id) {
             Some(s) => IpcResponse::success(s),
             None => IpcResponse::fail(format!("未找到插件: {}", id)),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_upgrade_pp_cuda(app: tauri::AppHandle) -> IpcResponse<plugins::PluginStatus> {
+    blocking(move || {
+        let app_emit = app.clone();
+        match plugins::upgrade_ppstructure_to_cuda_with_progress(move |ev| {
+            let _ = app_emit.emit("folio://plugin-progress", ev);
+        }) {
+            Ok(()) => match find_plugin_status("pp-structurev3") {
+                Some(s) => IpcResponse::success(s),
+                None => IpcResponse::fail("未找到飞桨插件".to_string()),
+            },
+            Err(e) => {
+                storage::log_line("ERROR", "plugins", &e);
+                IpcResponse::fail(e)
+            }
         }
     })
     .await
@@ -1041,12 +1087,17 @@ async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfT
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
         let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
-            core_convert::x2t_pdf_to_markdown(
+            match core_convert::x2t_pdf_to_markdown(
                 &x2t_bin,
                 &PathBuf::from(&req.input),
                 &PathBuf::from(&req.output),
-            )
-            .ok()
+            ) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    storage::log_line("WARN", "convert", &format!("x2t PDF 转 Markdown 失败，回退纯 Rust: {}", e));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -1075,6 +1126,9 @@ pub struct PdfToDocxCmdReq {
     /// 为 true 时直接全程启用飞桨 PP-StructureV3 深度排版与 OCR 恢复；否则使用 ONLYOFFICE x2t
     #[serde(default)]
     pub use_ppstructure: bool,
+    /// 推理计算设备偏好："auto"（优先 NVIDIA GPU）| "gpu"（强制 NVIDIA CUDA）| "cpu"（仅 CPU）
+    #[serde(default)]
+    pub pp_device: Option<String>,
 }
 
 /// PDF 转 Word 统一入口：
@@ -1096,23 +1150,78 @@ async fn cmd_pdf_to_docx(
 
         // 路径 A：用户转换前已开启飞桨 -> 直接全程执行飞桨 PP-StructureV3 深度排版恢复
         if req.use_ppstructure {
-            let app_emit = app.clone();
-            if let Err(e) = plugins::install_ppstructure_with_progress(settings.use_cn_mirror, move |ev| {
-                let _ = app_emit.emit("folio://plugin-progress", ev);
-            }) {
-                let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
-                record_tool_run("pdf-to-docx", "PDF 转 Word（飞桨）", inputs, output, started, &fail, String::new());
-                return fail;
+            if plugins::verify_ppstructure().is_err() {
+                let app_emit = app.clone();
+                if let Err(e) = plugins::install_ppstructure_with_progress(settings.use_cn_mirror, move |ev| {
+                    let _ = app_emit.emit("folio://plugin-progress", ev);
+                }) {
+                    let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
+                    record_tool_run("pdf-to-docx", "PDF 转 Word（飞桨）", inputs, output, started, &fail, String::new());
+                    return fail;
+                }
             }
+            let _ = app.emit(
+                "folio://convert-progress",
+                serde_json::json!({ "percent": 4, "message": "飞桨运行时已就绪，正在检测 NVIDIA GPU / 硬件档位…" }),
+            );
+            let device_mode = req
+                .pp_device
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(settings.pp_device.as_str());
+            let want_gpu = device_mode != "cpu";
+            if want_gpu && plugins::has_nvidia_gpu() && !plugins::is_paddle_cuda_installed() {
+                let _ = app.emit(
+                    "folio://convert-progress",
+                    serde_json::json!({ "percent": 5, "message": "检测到 NVIDIA 独显，正在自动安装飞桨 CUDA GPU 加速组件（首次按需安装）…" }),
+                );
+                let app_cuda = app.clone();
+                if let Err(cuda_err) = plugins::upgrade_ppstructure_to_cuda_with_progress(move |ev| {
+                    let pct = (5 + (ev.percent as u16 * 30 / 100)).min(35) as u8;
+                    let msg = if ev.phase == "extracting" {
+                        format!("正在配置 NVIDIA CUDA GPU 加速环境 ({}%)…", ev.percent)
+                    } else {
+                        format!("正在为 NVIDIA 独显下载 CUDA GPU 加速组件 ({}%)…", ev.percent)
+                    };
+                    let _ = app_cuda.emit("folio://convert-progress", serde_json::json!({ "percent": pct, "message": msg }));
+                }) {
+                    storage::log_line("WARN", "plugins", &format!("自动启用 NVIDIA CUDA 加速失败: {}", cuda_err));
+                    if device_mode == "gpu" {
+                        let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(format!(
+                            "你选择了强制 NVIDIA GPU 模式，但 CUDA 加速组件安装失败：{}（可切换为「自动/CPU」或检查网络与 NVIDIA 驱动）",
+                            cuda_err
+                        ));
+                        record_tool_run("pdf-to-docx", "PDF 转 Word（飞桨）", inputs, output, started, &fail, String::new());
+                        return fail;
+                    }
+                    let _ = app.emit(
+                        "folio://convert-progress",
+                        serde_json::json!({ "percent": 8, "message": "CUDA 加速组件暂不可用，已自动回退多核 CPU 继续转换…" }),
+                    );
+                }
+            } else if device_mode == "gpu" && !plugins::has_nvidia_gpu() {
+                let _ = app.emit(
+                    "folio://convert-progress",
+                    serde_json::json!({ "percent": 5, "message": "未检测到 NVIDIA 独显（Windows 飞桨暂不支持核显 DirectML），已自动切换多核 CPU 推理…" }),
+                );
+            }
+
             let tier = plugins::resolve_pp_tier(&settings.pp_tier);
             let tier_cn = if tier == "full" { "全量模型" } else { "轻量模型" };
+            let cuda_ready = device_mode != "cpu" && plugins::is_paddle_cuda_installed();
+            let device_preview = if cuda_ready { "NVIDIA GPU (CUDA)" } else { "CPU 多线程" };
+            let _ = app.emit(
+                "folio://convert-progress",
+                serde_json::json!({ "percent": 8, "message": format!("已匹配 {} · {}，正在启动飞桨推理引擎…", tier_cn, device_preview) }),
+            );
             let res = match {
                 let app_prog = app.clone();
-                plugins::run_ppstructure_convert(&in_pb, &out_pb, tier, settings.use_cn_mirror, move |percent, message| {
+                plugins::run_ppstructure_convert(&in_pb, &out_pb, tier, device_mode, settings.use_cn_mirror, move |percent, message| {
                     let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
                 })
             } {
-                Ok(()) => {
+                Ok(actual_dev) => {
+                    let actual_tag = if actual_dev.starts_with("gpu") { "NVIDIA GPU (CUDA)" } else { "CPU 多线程" };
                     let quality = core_convert::inspect_docx_quality(&in_pb, &out_pb);
                     let size = std::fs::metadata(&out_pb).map(|m| m.len()).unwrap_or(0);
                     IpcResponse::success(core_convert::PdfToDocxResult {
@@ -1121,7 +1230,7 @@ async fn cmd_pdf_to_docx(
                         paragraph_count: quality.paragraph_count,
                         images_extracted: quality.image_count,
                         file_size_bytes: size,
-                        engine_used: format!("飞桨 PP-StructureV3 深度排版（{}）", tier_cn),
+                        engine_used: format!("飞桨 PP-StructureV3 深度排版（{} · {}）", tier_cn, actual_tag),
                         quality: Some(quality),
                     })
                 }
@@ -1138,10 +1247,11 @@ async fn cmd_pdf_to_docx(
 
         // 路径 B：默认走 ONLYOFFICE x2t 主转换引擎 + Folio 质量体检
         let x2t_bin = plugins::ensure_x2t(settings.use_cn_mirror).ok();
+        let req_engine = req.engine.as_deref().unwrap_or("auto");
         let res = match core_convert::pdf_to_docx_with_engine(
             &in_pb,
             &out_pb,
-            "auto",
+            req_engine,
             x2t_bin.as_deref(),
         ) {
             Ok(hf) => {
@@ -1178,7 +1288,13 @@ async fn cmd_ofd_to_pdf(req: PathPairReq) -> IpcResponse<core_convert::OfdToPdfR
         let output = req.output.clone();
         // Prefer ONLYOFFICE x2t native OFDFile.dll when installed; fallback to pure Rust
         let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
-            core_convert::x2t_ofd_to_pdf(&x2t_bin, &PathBuf::from(&req.input), &PathBuf::from(&req.output)).ok()
+            match core_convert::x2t_ofd_to_pdf(&x2t_bin, &PathBuf::from(&req.input), &PathBuf::from(&req.output)) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    storage::log_line("WARN", "convert", &format!("x2t OFD 转 PDF 失败，回退纯 Rust: {}", e));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -1314,6 +1430,7 @@ pub fn run() {
             cmd_plugin_status,
             cmd_verify_plugin,
             cmd_install_plugin,
+            cmd_upgrade_pp_cuda,
             cmd_delete_plugin,
             cmd_pdf_to_images,
             cmd_merge_pdfs,

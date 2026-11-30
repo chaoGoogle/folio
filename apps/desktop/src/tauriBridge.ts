@@ -35,6 +35,8 @@ export interface AppSettings {
   plugin_dir: string;
   log_dir: string;
   onboarding_completed: boolean;
+  pp_tier: "auto" | "lite" | "full";
+  pp_device: "auto" | "gpu" | "cpu";
 }
 
 export interface ConversionRecord {
@@ -86,7 +88,7 @@ export interface PluginStatus {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
-  theme: "light",
+  theme: "system",
   close_action: "ask",
   gitee_repo: "",
   use_cn_mirror: true,
@@ -95,6 +97,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   plugin_dir: "",
   log_dir: "",
   onboarding_completed: false,
+  pp_tier: "auto",
+  pp_device: "auto",
 };
 
 export function isTauriRuntime(): boolean {
@@ -104,7 +108,7 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.6.5",
+      version: "0.6.6",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/folio",
@@ -117,7 +121,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.6.5",
+      version: "0.6.6",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/folio",
@@ -331,10 +335,10 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.6.5",
-        latest_version: "0.6.5",
+        current_version: "0.6.6",
+        latest_version: "0.6.6",
         has_update: false,
-        release_name: "Folio v0.6.5",
+        release_name: "Folio v0.6.6",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
         release_url: "https://github.com/chaoGoogle/folio/releases",
         published_at: new Date().toISOString(),
@@ -392,11 +396,29 @@ export async function subscribePluginProgress(
   onProgress: (ev: PluginProgressEvent) => void
 ): Promise<() => void> {
   if (!isTauriRuntime()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
   const unlisten = await listen<PluginProgressEvent>("folio://plugin-progress", (e) => {
     if (e.payload) onProgress(e.payload);
   });
   return unlisten;
+}
+
+export async function upgradePpCuda(): Promise<IpcResponse<PluginStatus>> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: true,
+      data: {
+        id: "pp-structurev3",
+        name: "飞桨 PaddleOCR PP-StructureV3（NVIDIA CUDA）",
+        installed: true,
+        valid: true,
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\pp-structurev3\\python.exe",
+        size_bytes: 310 * 1024 * 1024,
+        approx_size_mb: 288.6,
+      },
+      error: null,
+    };
+  }
+  return invoke<IpcResponse<PluginStatus>>("cmd_upgrade_pp_cuda");
 }
 
 export interface HardwareProfile {
@@ -404,6 +426,8 @@ export interface HardwareProfile {
   total_ram_gb: number;
   has_nvidia_gpu: boolean;
   gpu_name: string;
+  nvidia_cuda_version?: string;
+  paddle_cuda_enabled?: boolean;
   recommended_tier: "full" | "lite";
   reason: string;
 }
@@ -413,10 +437,12 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
     return {
       cpu_cores: 8,
       total_ram_gb: 16.0,
-      has_nvidia_gpu: false,
-      gpu_name: "",
+      has_nvidia_gpu: true,
+      gpu_name: "NVIDIA GeForce RTX（演示）",
+      nvidia_cuda_version: "12.6",
+      paddle_cuda_enabled: false,
       recommended_tier: "full",
-      reason: "检测到 8 核 CPU / 16.0 GB 内存，推荐使用全量模型（最高排版与复杂表格精度）",
+      reason: "检测到 8 核 CPU / 16.0 GB 内存 · 检测到 NVIDIA 独显（可在设置页一键开启 NVIDIA GPU 加速），推荐使用全量模型",
     };
   }
   const res = await invoke<IpcResponse<HardwareProfile>>("cmd_get_hardware_profile");
@@ -425,6 +451,8 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
     total_ram_gb: 8.0,
     has_nvidia_gpu: false,
     gpu_name: "",
+    nvidia_cuda_version: "",
+    paddle_cuda_enabled: false,
     recommended_tier: "lite",
     reason: "默认推荐轻量模型",
   };
@@ -471,7 +499,6 @@ export async function subscribeConvertProgress(
   onProgress: (ev: { percent: number; message: string }) => void
 ): Promise<() => void> {
   if (!isTauriRuntime()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
   const unlisten = await listen<{ percent: number; message: string }>("folio://convert-progress", (e) => {
     if (e.payload) onProgress(e.payload);
   });

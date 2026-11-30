@@ -32,7 +32,43 @@ def emit_progress(pct: int, msg: str) -> None:
         sys.stdout.flush()
 
 
+_DLL_DIR_HANDLES = []
+
+
+def register_cuda_dll_dirs() -> None:
+    """Register bundled NVIDIA CUDA/cuDNN DLL directories for embedded Python on Windows."""
+    if sys.platform != "win32":
+        return
+    base = Path(sys.executable).resolve().parent
+    sp = base / "Lib" / "site-packages"
+    candidates: list[Path] = []
+    paddle_libs = sp / "paddle" / "libs"
+    if paddle_libs.is_dir():
+        candidates.append(paddle_libs)
+    nv_root = sp / "nvidia"
+    if nv_root.is_dir():
+        for sub in nv_root.iterdir():
+            for rel in ("bin", "lib"):
+                d = sub / rel
+                if d.is_dir():
+                    candidates.append(d)
+    path_entries = os.environ.get("PATH", "").split(os.pathsep)
+    added_path = []
+    for d in candidates:
+        s = str(d)
+        if hasattr(os, "add_dll_directory"):
+            try:
+                _DLL_DIR_HANDLES.append(os.add_dll_directory(s))
+            except Exception:
+                pass
+        if s not in path_entries:
+            added_path.append(s)
+    if added_path:
+        os.environ["PATH"] = os.pathsep.join(added_path + path_entries)
+
+
 def detect_paddle_cuda() -> bool:
+    register_cuda_dll_dirs()
     try:
         import paddle
         return bool(
@@ -52,21 +88,25 @@ def parse_args() -> argparse.Namespace:
     c.add_argument("input", help="Source PDF or image path")
     c.add_argument("output", help="Destination .docx path")
     c.add_argument("--tier", choices=["lite", "full"], default="lite")
+    c.add_argument("--device", choices=["auto", "gpu", "cpu"], default="auto")
     c.add_argument("--models-dir", default="", help="Persistent cache directory for PaddleX models")
     c.add_argument("--cn-mirror", action="store_true", help="Use Baidu BOS mirror for fast CN download")
     return p.parse_args()
 
 
 def self_check() -> int:
+    register_cuda_dll_dirs()
     import paddle
     import paddleocr
     from paddleocr import PPStructureV3  # noqa: F401
     import docx  # noqa: F401
     from bs4 import BeautifulSoup  # noqa: F401
 
-    cuda_ok = detect_paddle_cuda()
+    compiled_cuda = bool(paddle.device.is_compiled_with_cuda())
+    dev_count = int(paddle.device.cuda.device_count()) if compiled_cuda else 0
+    cuda_ok = compiled_cuda and dev_count > 0
     print(
-        f"OK paddle={paddle.__version__} paddleocr={getattr(paddleocr, '__version__', '3.x')} cuda={cuda_ok}",
+        f"OK paddle={paddle.__version__} paddleocr={getattr(paddleocr, '__version__', '3.x')} compiled_cuda={compiled_cuda} gpu_count={dev_count} cuda={cuda_ok}",
         flush=True,
     )
     return 0
@@ -163,27 +203,11 @@ def markdown_bundle_to_docx(md_files: list[Path], out_docx: Path) -> None:
     doc.save(str(out_docx))
 
 
-def run_convert(args: argparse.Namespace) -> int:
-    emit_progress(8, "正在初始化飞桨 PP-StructureV3 环境…")
-    if args.models_dir:
-        models_dir = Path(args.models_dir)
-        models_dir.mkdir(parents=True, exist_ok=True)
-        os.environ["PADDLE_PDX_CACHE_HOME"] = str(models_dir)
-        os.environ["PADDLEOCR_HOME"] = str(models_dir)
-    if args.cn_mirror:
-        os.environ["PADDLE_PDX_MODEL_SOURCE"] = "BOS"
-    os.environ["FLAGS_use_mkldnn"] = "0"
-
-    has_cuda = detect_paddle_cuda()
-    runtime_device = "gpu:0" if has_cuda else "cpu"
-    device_cn = "NVIDIA GPU" if has_cuda else "CPU 多线程"
-    cpu_threads = min(os.cpu_count() or 4, 8)
-
-    emit_progress(15, f"正在加载/校验飞桨大模型（{args.tier} 档 · {device_cn}）…")
+def build_pipeline(tier: str, runtime_device: str, cpu_threads: int):
     from paddleocr import PPStructureV3
 
-    if args.tier == "full":
-        pipeline = PPStructureV3(
+    if tier == "full":
+        return PPStructureV3(
             use_doc_orientation_classify=True,
             use_doc_unwarping=False,
             use_table_recognition=True,
@@ -195,23 +219,52 @@ def run_convert(args: argparse.Namespace) -> int:
             device=runtime_device,
             cpu_threads=cpu_threads,
         )
+    return PPStructureV3(
+        layout_detection_model_name="PP-DocLayout-M",
+        text_detection_model_name="PP-OCRv5_mobile_det",
+        text_recognition_model_name="PP-OCRv5_mobile_rec",
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        use_textline_orientation=False,
+        use_table_recognition=True,
+        use_formula_recognition=False,
+        use_seal_recognition=False,
+        use_chart_recognition=False,
+        enable_hpi=False,
+        enable_mkldnn=False,
+        device=runtime_device,
+        cpu_threads=cpu_threads,
+    )
+
+
+def run_convert(args: argparse.Namespace) -> int:
+    emit_progress(6, "飞桨引擎已启动，正在检测 NVIDIA GPU / CPU 计算设备…")
+    if args.models_dir:
+        models_dir = Path(args.models_dir)
+        models_dir.mkdir(parents=True, exist_ok=True)
+        os.environ["PADDLE_PDX_CACHE_HOME"] = str(models_dir)
+        os.environ["PADDLEOCR_HOME"] = str(models_dir)
+    if args.cn_mirror:
+        os.environ["PADDLE_PDX_MODEL_SOURCE"] = "BOS"
+    os.environ["FLAGS_use_mkldnn"] = "0"
+
+    req_device = getattr(args, "device", "auto")
+    has_cuda = False if req_device == "cpu" else detect_paddle_cuda()
+    if req_device == "cpu":
+        runtime_device = "cpu"
+        device_cn = "CPU 多线程（已手动指定）"
+    elif has_cuda:
+        runtime_device = "gpu:0"
+        device_cn = "NVIDIA GPU (CUDA 优先)"
     else:
-        pipeline = PPStructureV3(
-            layout_detection_model_name="PP-DocLayout-M",
-            text_detection_model_name="PP-OCRv5_mobile_det",
-            text_recognition_model_name="PP-OCRv5_mobile_rec",
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=False,
-            use_table_recognition=True,
-            use_formula_recognition=False,
-            use_seal_recognition=False,
-            use_chart_recognition=False,
-            enable_hpi=False,
-            enable_mkldnn=False,
-            device=runtime_device,
-            cpu_threads=cpu_threads,
-        )
+        runtime_device = "cpu"
+        if req_device == "gpu":
+            emit_progress(10, "当前运行环境未检测到可用 CUDA GPU，自动回退 CPU 多线程…")
+            print("[WARN] --device gpu requested but detect_paddle_cuda() returned False; falling back to CPU", file=sys.stderr, flush=True)
+            device_cn = "CPU 多线程（CUDA 不可用回退）"
+        else:
+            device_cn = "CPU 多线程优化"
+    cpu_threads = min(os.cpu_count() or 4, 8)
 
     in_path = Path(args.input).resolve()
     out_docx = Path(args.output).resolve()
@@ -219,28 +272,57 @@ def run_convert(args: argparse.Namespace) -> int:
         print(f"Input file not found: {in_path}", file=sys.stderr)
         return 2
 
+    emit_progress(14, f"正在加载/校验飞桨大模型（{args.tier} 档 · {device_cn}）…")
+    try:
+        pipeline = build_pipeline(args.tier, runtime_device, cpu_threads)
+    except Exception as gpu_err:
+        if runtime_device.startswith("gpu"):
+            emit_progress(18, f"NVIDIA GPU 初始化异常，自动回退 CPU 多线程继续…")
+            print(f"[WARN] GPU init failed ({gpu_err}), falling back to CPU", file=sys.stderr, flush=True)
+            runtime_device = "cpu"
+            device_cn = "CPU 多线程（GPU 回退）"
+            pipeline = build_pipeline(args.tier, runtime_device, cpu_threads)
+        else:
+            raise
+
     emit_progress(52, f"模型已就绪（{device_cn}），开始逐页识别版面与表格…")
 
-    with tempfile.TemporaryDirectory(prefix="folio_pp_") as tmp:
-        tmp_dir = Path(tmp)
-        md_files: list[Path] = []
-        page_count = 0
-        for idx, res in enumerate(pipeline.predict(input=str(in_path))):
-            page_count += 1
-            pct = min(90, 54 + page_count * 6)
-            emit_progress(pct, f"正在深度识别第 {page_count} 页（{device_cn}）…")
-            page_dir = tmp_dir / f"page_{idx:04d}"
-            page_dir.mkdir(parents=True, exist_ok=True)
-            res.save_to_markdown(save_path=str(page_dir))
-            found = sorted(page_dir.glob("*.md"))
-            md_files.extend(found)
+    def run_predict(active_pipeline, active_device_cn: str) -> tuple[list[Path], int]:
+        with tempfile.TemporaryDirectory(prefix="folio_pp_") as tmp:
+            tmp_dir = Path(tmp)
+            md_files: list[Path] = []
+            page_count = 0
+            for idx, res in enumerate(active_pipeline.predict(input=str(in_path))):
+                page_count += 1
+                pct = min(90, 54 + page_count * 6)
+                emit_progress(pct, f"正在深度识别第 {page_count} 页（{active_device_cn}）…")
+                page_dir = tmp_dir / f"page_{idx:04d}"
+                page_dir.mkdir(parents=True, exist_ok=True)
+                res.save_to_markdown(save_path=str(page_dir))
+                found = sorted(page_dir.glob("*.md"))
+                md_files.extend(found)
+            if page_count == 0 or not md_files:
+                return [], 0
+            emit_progress(93, f"已识别 {page_count} 页，正在重建 Word 排版与表格…")
+            markdown_bundle_to_docx(md_files, out_docx)
+            return md_files, page_count
 
-        if page_count == 0 or not md_files:
-            print("PP-StructureV3 did not emit markdown output", file=sys.stderr)
-            return 4
+    try:
+        md_files, page_count = run_predict(pipeline, device_cn)
+    except Exception as pred_err:
+        if runtime_device.startswith("gpu"):
+            emit_progress(54, "NVIDIA GPU 显存不足或推理异常，自动切换 CPU 多线程重试…")
+            print(f"[WARN] GPU predict failed ({pred_err}), falling back to CPU", file=sys.stderr, flush=True)
+            runtime_device = "cpu"
+            device_cn = "CPU 多线程（GPU 回退）"
+            pipeline = build_pipeline(args.tier, runtime_device, cpu_threads)
+            md_files, page_count = run_predict(pipeline, device_cn)
+        else:
+            raise
 
-        emit_progress(93, f"已识别 {page_count} 页，正在重建 Word 排版与表格…")
-        markdown_bundle_to_docx(md_files, out_docx)
+    if page_count == 0 or not md_files:
+        print("PP-StructureV3 did not emit markdown output", file=sys.stderr)
+        return 4
 
     if not out_docx.is_file() or out_docx.stat().st_size < 500:
         print("Generated DOCX is missing or invalid", file=sys.stderr)

@@ -51,22 +51,26 @@ pub struct HighFidelityDocxResult {
     pub images_extracted: usize,
 }
 
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 fn find_soffice() -> Option<PathBuf> {
     for info in crate::engine::detect_available_engines() {
         if info.engine == crate::engine::ConvertEngine::LibreOffice && info.available {
             if let Some(p) = info.executable_path {
                 return Some(p);
             }
-        }
-    }
-    for cand in ["soffice", "libreoffice", "/usr/bin/soffice", "/usr/bin/libreoffice"] {
-        if Command::new(cand)
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
-            return Some(PathBuf::from(cand));
         }
     }
     None
@@ -141,13 +145,15 @@ fn find_x2t_cli() -> Option<PathBuf> {
 }
 
 fn run_x2t_pair(x2t_bin: &Path, input: &Path, output: &Path) -> Result<(), ConvertError> {
-    let in_abs = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
+    let in_abs = strip_verbatim_prefix(fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf()));
     let out_abs = if output.is_absolute() {
-        output.to_path_buf()
+        strip_verbatim_prefix(output.to_path_buf())
     } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(output)
+        strip_verbatim_prefix(
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(output),
+        )
     };
     if let Some(parent) = out_abs.parent() {
         if !parent.as_os_str().is_empty() {
@@ -188,9 +194,18 @@ fn try_word_com_pdf_to_docx(input: &Path, output: &Path) -> bool {
         return false;
     }
 
-    let in_abs = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
+    let in_abs = strip_verbatim_prefix(fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf()));
+    let out_abs = if output.is_absolute() {
+        strip_verbatim_prefix(output.to_path_buf())
+    } else {
+        strip_verbatim_prefix(
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(output),
+        )
+    };
     let in_str = in_abs.to_string_lossy().replace('\'', "''");
-    let out_str = output.to_string_lossy().replace('\'', "''");
+    let out_str = out_abs.to_string_lossy().replace('\'', "''");
 
     let script = format!(
         "$ErrorActionPreference = 'Stop'; \
@@ -327,46 +342,50 @@ pub fn pdf_to_docx_high_fidelity_with_cli(
 
     // 3. Try LibreOffice Writer PDF Import
     if let Some(soffice) = find_soffice() {
-        let tmp_profile = std::env::temp_dir().join(format!("lo_hf_{}", std::process::id()));
-        let tmp_out_dir = std::env::temp_dir().join(format!("lo_hf_out_{}", std::process::id()));
-        let _ = fs::create_dir_all(&tmp_out_dir);
-        let status = Command::new(soffice)
-            .arg(format!(
-                "-env:UserInstallation={}",
-                path_to_file_uri(&tmp_profile)
-            ))
-            .arg("--headless")
-            .arg("--nologo")
-            .arg("--nofirststartwizard")
-            .arg("--infilter=writer_pdf_import")
-            .arg("--convert-to")
-            .arg("docx")
-            .arg("--outdir")
-            .arg(&tmp_out_dir)
-            .arg(input)
-            .env("HOME", std::env::temp_dir())
-            .status();
+        if let (Ok(tmp_profile), Ok(tmp_out_dir)) = (
+            tempfile::Builder::new().prefix("lo_hf_prof_").tempdir(),
+            tempfile::Builder::new().prefix("lo_hf_out_").tempdir(),
+        ) {
+            let mut cmd = Command::new(soffice);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let status = cmd
+                .arg(format!(
+                    "-env:UserInstallation={}",
+                    path_to_file_uri(tmp_profile.path())
+                ))
+                .arg("--headless")
+                .arg("--nologo")
+                .arg("--nofirststartwizard")
+                .arg("--infilter=writer_pdf_import")
+                .arg("--convert-to")
+                .arg("docx")
+                .arg("--outdir")
+                .arg(tmp_out_dir.path())
+                .arg(input)
+                .env("HOME", std::env::temp_dir())
+                .status();
 
-        let stem = input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("output");
-        let generated = tmp_out_dir.join(format!("{stem}.docx"));
-        let ok = status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
-        if ok {
-            fs::copy(&generated, output)?;
-            let _ = fs::remove_dir_all(&tmp_out_dir);
-            let _ = fs::remove_dir_all(&tmp_profile);
-            return Ok(HighFidelityDocxResult {
-                output_path: output.to_path_buf(),
-                engine_used: PdfToDocxEngine::LibreOfficeWriterImport,
-                file_size_bytes: fs::metadata(output)?.len(),
-                page_count,
-                images_extracted: count_docx_media_images(output),
-            });
+            let stem = input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("output");
+            let generated = tmp_out_dir.path().join(format!("{stem}.docx"));
+            let ok = status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
+            if ok {
+                fs::copy(&generated, output)?;
+                return Ok(HighFidelityDocxResult {
+                    output_path: output.to_path_buf(),
+                    engine_used: PdfToDocxEngine::LibreOfficeWriterImport,
+                    file_size_bytes: fs::metadata(output)?.len(),
+                    page_count,
+                    images_extracted: count_docx_media_images(output),
+                });
+            }
         }
-        let _ = fs::remove_dir_all(&tmp_out_dir);
-        let _ = fs::remove_dir_all(&tmp_profile);
     }
 
     // 4. Built-in Pure-Rust Layout + Image + Style Engine (100% offline)
@@ -455,13 +474,18 @@ pub fn pdf_to_docx_with_engine(
             let soffice = find_soffice().ok_or_else(|| {
                 ConvertError::PdfError("本机未检测到 LibreOffice (soffice)，无法使用该引擎".to_string())
             })?;
-            let tmp_profile = std::env::temp_dir().join(format!("lo_hf_{}", std::process::id()));
-            let tmp_out_dir = std::env::temp_dir().join(format!("lo_hf_out_{}", std::process::id()));
-            let _ = fs::create_dir_all(&tmp_out_dir);
-            let status = Command::new(soffice)
+            let tmp_profile = tempfile::Builder::new().prefix("lo_hf_prof_").tempdir()?;
+            let tmp_out_dir = tempfile::Builder::new().prefix("lo_hf_out_").tempdir()?;
+            let mut cmd = Command::new(soffice);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let status = cmd
                 .arg(format!(
                     "-env:UserInstallation={}",
-                    path_to_file_uri(&tmp_profile)
+                    path_to_file_uri(tmp_profile.path())
                 ))
                 .arg("--headless")
                 .arg("--nologo")
@@ -470,7 +494,7 @@ pub fn pdf_to_docx_with_engine(
                 .arg("--convert-to")
                 .arg("docx")
                 .arg("--outdir")
-                .arg(&tmp_out_dir)
+                .arg(tmp_out_dir.path())
                 .arg(input)
                 .env("HOME", std::env::temp_dir())
                 .status();
@@ -478,13 +502,11 @@ pub fn pdf_to_docx_with_engine(
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("output");
-            let generated = tmp_out_dir.join(format!("{stem}.docx"));
+            let generated = tmp_out_dir.path().join(format!("{stem}.docx"));
             let ok =
                 status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
             if ok {
                 fs::copy(&generated, output)?;
-                let _ = fs::remove_dir_all(&tmp_out_dir);
-                let _ = fs::remove_dir_all(&tmp_profile);
                 Ok(HighFidelityDocxResult {
                     output_path: output.to_path_buf(),
                     engine_used: PdfToDocxEngine::LibreOfficeWriterImport,
@@ -493,8 +515,6 @@ pub fn pdf_to_docx_with_engine(
                     images_extracted: count_docx_media_images(output),
                 })
             } else {
-                let _ = fs::remove_dir_all(&tmp_out_dir);
-                let _ = fs::remove_dir_all(&tmp_profile);
                 Err(ConvertError::PdfError(
                     "LibreOffice PDF 导入转换失败或输出文件无效".to_string(),
                 ))

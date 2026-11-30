@@ -25,6 +25,7 @@ import {
   subscribePluginProgress,
   type PluginProgressEvent,
   subscribeNativeDragDrop,
+  upgradePpCuda,
   verifyPlugin,
   type AppInfo,
   type AppSettings,
@@ -166,7 +167,7 @@ function showToast(type: "ok" | "err" | "info", message: string, durationMs = 26
   container.appendChild(toast);
 
   activeToastTimer = window.setTimeout(() => {
-    toast.classList.add("fade-out");
+    toast.classList.add("hide");
     window.setTimeout(() => {
       if (toast.parentElement === container) toast.remove();
     }, 220);
@@ -176,18 +177,33 @@ function showToast(type: "ok" | "err" | "info", message: string, durationMs = 26
 
 function showTaskProgress(boxId: string, label: string, pct: number, state: "running" | "done" | "fail" = "running") {
   const box = $(boxId);
+  const clamped = Math.min(100, Math.max(0, pct));
   box.className = `result-box show ${state === "done" ? "ok" : state === "fail" ? "err" : ""}`;
-  box.innerHTML = `
-    <div class="task-progress" style="margin-bottom:0;background:transparent;border:none;padding:0;">
-      <div class="task-progress-head">
-        <span>${label}</span>
-        <span class="task-progress-pct">${Math.round(pct)}%</span>
+  let labelEl = box.querySelector<HTMLElement>(".task-progress-label");
+  let pctEl = box.querySelector<HTMLElement>(".task-progress-pct");
+  let fillEl = box.querySelector<HTMLElement>(".task-progress-fill");
+  if (!labelEl || !pctEl || !fillEl) {
+    box.innerHTML = `
+      <div class="task-progress" style="margin-bottom:0;background:transparent;border:none;padding:0;">
+        <div class="task-progress-head">
+          <span class="task-progress-label"></span>
+          <span class="task-progress-pct"></span>
+        </div>
+        <div class="task-progress-track">
+          <div class="task-progress-fill"></div>
+        </div>
       </div>
-      <div class="task-progress-track">
-        <div class="task-progress-fill ${state === "done" ? "done" : state === "fail" ? "fail" : ""}" style="width:${Math.min(100, Math.max(0, pct))}%"></div>
-      </div>
-    </div>
-  `;
+    `;
+    labelEl = box.querySelector<HTMLElement>(".task-progress-label");
+    pctEl = box.querySelector<HTMLElement>(".task-progress-pct");
+    fillEl = box.querySelector<HTMLElement>(".task-progress-fill");
+  }
+  if (labelEl) labelEl.textContent = label;
+  if (pctEl) pctEl.textContent = `${Math.round(clamped)}%`;
+  if (fillEl) {
+    fillEl.className = `task-progress-fill ${state === "done" ? "done" : state === "fail" ? "fail" : ""}`;
+    fillEl.style.width = `${clamped}%`;
+  }
 }
 
 function formatBytes(bytes: number): string {
@@ -765,9 +781,14 @@ async function ensurePluginProgressListener() {
   await subscribePluginProgress((ev: PluginProgressEvent) => {
     if (ev.phase === "done") {
       activePluginDownloads.delete(ev.id);
-    } else {
-      activePluginDownloads.set(ev.id, ev);
+      applyPluginProgressToDOM(ev);
+      const settingsEl = document.getElementById("section-settings");
+      if (settingsEl && !settingsEl.classList.contains("hidden")) {
+        void renderPluginManager();
+      }
+      return;
     }
+    activePluginDownloads.set(ev.id, ev);
     applyPluginProgressToDOM(ev);
   });
 }
@@ -842,6 +863,38 @@ async function renderPluginManager() {
     });
     actions.appendChild(dlBtn);
 
+    if (p.id === "pp-structurev3" && p.valid) {
+      const hw = await getHardwareProfile();
+      if (hw.has_nvidia_gpu && !hw.paddle_cuda_enabled) {
+        const cudaBtn = document.createElement("button");
+        cudaBtn.className = "btn btn-soft btn-sm";
+        cudaBtn.type = "button";
+        cudaBtn.textContent = "启用 NVIDIA GPU";
+        cudaBtn.title = `检测到 ${hw.gpu_name} (CUDA ${hw.nvidia_cuda_version || "11.8+"})，点击按需安装飞桨 CUDA GPU 加速版`;
+        cudaBtn.addEventListener("click", async () => {
+          if (activePluginDownloads.has("pp-structurev3")) {
+            return showToast("info", "飞桨正在处理中，请稍候…", 2000);
+          }
+          cudaBtn.disabled = true;
+          cudaBtn.textContent = "正在安装 CUDA…";
+          showToast("info", `正在为 ${hw.gpu_name} 安装飞桨 CUDA GPU 加速版…`, 4000);
+          try {
+            const res = await upgradePpCuda();
+            if (res.ok) {
+              showToast("ok", "飞桨 NVIDIA GPU (CUDA) 加速已就绪，转换将优先使用独显！");
+            } else {
+              showToast("err", res.error ?? "启用 NVIDIA GPU 加速失败");
+            }
+          } catch {
+            showToast("err", "启用 NVIDIA GPU 加速异常中断，请重试");
+          } finally {
+            await loadSettingsUI();
+          }
+        });
+        actions.appendChild(cudaBtn);
+      }
+    }
+
     if (p.installed) {
       const delBtn = document.createElement("button");
       delBtn.className = "btn btn-sm btn-danger-outline";
@@ -849,14 +902,22 @@ async function renderPluginManager() {
       delBtn.textContent = "删除";
       delBtn.addEventListener("click", async () => {
         delBtn.disabled = true;
-        const res = await deletePlugin(p.id);
-        if (res.ok) {
-          showToast("ok", `已删除 ${p.name}，释放本地空间`);
-          renderEngineCards(cachedExternalEngines, false);
-        } else {
-          showToast("err", res.error ?? "删除失败");
+        try {
+          const res = await deletePlugin(p.id);
+          if (res.ok) {
+            showToast("ok", `已删除 ${p.name}，释放本地空间`);
+            if (p.id === "x2t") {
+              renderEngineCards(cachedExternalEngines, false);
+            }
+          } else {
+            showToast("err", res.error ?? "删除失败");
+          }
+        } catch {
+          showToast("err", "删除插件异常，请重试");
+        } finally {
+          delBtn.disabled = false;
+          await renderPluginManager();
         }
-        await renderPluginManager();
       });
       actions.appendChild(delBtn);
     }
@@ -871,10 +932,17 @@ async function loadSettingsUI() {
   currentSettings = await getSettings();
   setVal("set-theme", currentSettings.theme);
   setVal("set-pp-tier", currentSettings.pp_tier || "auto");
+  setVal("set-pp-device", currentSettings.pp_device || "auto");
+  setVal("conv-p2w-pp-device", currentSettings.pp_device || "auto");
   void getHardwareProfile().then((hw) => {
     const badge = document.getElementById("hw-profile-badge");
     const desc = document.getElementById("hw-profile-desc");
-    if (badge) badge.textContent = `推荐：${hw.recommended_tier === "full" ? "全量档" : "轻量档"}（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB）`;
+    if (badge) {
+      const gpuBadge = hw.has_nvidia_gpu
+        ? (hw.paddle_cuda_enabled ? " · NVIDIA CUDA ✓" : " · NVIDIA 待启用 CUDA")
+        : " · CPU 优化";
+      badge.textContent = `推荐：${hw.recommended_tier === "full" ? "全量档" : "轻量档"}（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB${gpuBadge}）`;
+    }
     if (desc) desc.textContent = hw.reason;
   });
   setVal("set-close-action", currentSettings.close_action);
@@ -928,7 +996,9 @@ async function runTool(action: string) {
     if (!input || !ranges_spec || !output_dir) {
       return showToast("err", "请先选择源 PDF、页码范围与输出文件夹");
     }
-    const res = await callIpc<string[]>("cmd_split_pdf_ranges", { input, ranges_spec, output_dir, prefix });
+    const res = await runWithProgress("result-pdf", "正在按页码范围拆分 PDF…", () =>
+      callIpc<string[]>("cmd_split_pdf_ranges", { input, ranges_spec, output_dir, prefix })
+    );
     return showResult("result-pdf", res.ok, res.ok ? "拆分完成" : (res.error ?? "执行失败"), res.data);
   }
 
@@ -996,45 +1066,85 @@ async function runTool(action: string) {
       return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
     }
 
-    let curPct = 5;
+    let curPct = 4;
     let curLabel = "正在启动飞桨 PP-StructureV3 深度排版引擎…";
-    let curSysLine = "正在读取 CPU / GPU 占用…";
+    let curSysLine = "正在读取本机 CPU / 内存 / GPU 状态…";
+    let finished = false;
+    let sysInFlight = false;
+    let convStarted = false;
+    let sysTimer: number | null = null;
+    let unlistenConv: (() => void) | null = null;
+    let unlistenDl: (() => void) | null = null;
+
     const renderLiveBox = () => {
+      if (finished) return;
       showTaskProgress("result-convert", `${curLabel}（${curSysLine}）`, curPct, "running");
     };
     renderLiveBox();
 
     const updateSys = async () => {
-      const u = await getSystemUsage();
-      const gpuStr = u.gpu_percent !== null
-        ? `GPU ${u.gpu_percent}%${u.paddle_cuda_enabled ? " (CUDA)" : " (当前 CPU 推理版)"}`
-        : "无 NVIDIA GPU (CPU 推理)";
-      curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
-      renderLiveBox();
+      if (finished || sysInFlight) return;
+      sysInFlight = true;
+      try {
+        const u = await getSystemUsage();
+        if (finished) return;
+        const gpuStr = u.gpu_percent !== null
+          ? `NVIDIA GPU ${u.gpu_percent}%${u.paddle_cuda_enabled ? " (CUDA 加速)" : " (CPU 版 · 设置页可开启 CUDA)"}`
+          : "无 NVIDIA GPU (多核 CPU 优化)";
+        curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
+        renderLiveBox();
+      } catch {
+        // Ignore transient telemetry errors
+      } finally {
+        sysInFlight = false;
+      }
     };
-    void updateSys();
-    const sysTimer = window.setInterval(() => void updateSys(), 1200);
-    const unlistenConv = await subscribeConvertProgress((ev) => {
-      curPct = Math.max(curPct, Math.min(99, ev.percent));
-      if (ev.message) curLabel = ev.message;
-      renderLiveBox();
-    });
-    const unlistenDl = await subscribePluginProgress((ev) => {
-      if (ev.id !== "pp-structurev3") return;
-      curPct = Math.max(2, Math.min(48, Math.round(ev.percent * 0.45)));
-      curLabel = ev.phase === "extracting"
-        ? `正在解压并校验飞桨运行时 (${ev.percent}%)…`
-        : `正在按需下载飞桨运行时 (${ev.percent}%)…`;
-      renderLiveBox();
-    });
 
     try {
-      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: true });
+      void updateSys();
+      sysTimer = window.setInterval(() => void updateSys(), 1800);
+      unlistenConv = await subscribeConvertProgress((ev) => {
+        if (finished) return;
+        if (!convStarted) {
+          convStarted = true;
+          curPct = Math.max(4, Math.min(99, ev.percent));
+        } else {
+          curPct = Math.max(curPct, Math.min(99, ev.percent));
+        }
+        if (ev.message) curLabel = ev.message;
+        renderLiveBox();
+      });
+      unlistenDl = await subscribePluginProgress((ev) => {
+        if (finished || convStarted || ev.id !== "pp-structurev3") return;
+        if (ev.phase === "done") {
+          curPct = Math.max(curPct, 8);
+          curLabel = "飞桨运行时已就绪，正在启动推理引擎…";
+        } else if (ev.phase === "extracting") {
+          curPct = Math.max(curPct, Math.min(45, Math.round(ev.percent * 0.45)));
+          curLabel = `正在解压并校验飞桨运行时 (${ev.percent}%)…`;
+        } else {
+          curPct = Math.max(curPct, Math.min(40, Math.round(ev.percent * 0.4)));
+          curLabel = `正在按需下载飞桨运行时 (${ev.percent}%)…`;
+        }
+        renderLiveBox();
+      });
+
+      const pp_device = (val("conv-p2w-pp-device") || currentSettings.pp_device || "auto") as "auto" | "gpu" | "cpu";
+      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: true, pp_device });
+      finished = true;
+      if (sysTimer !== null) {
+        window.clearInterval(sysTimer);
+        sysTimer = null;
+      }
       return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
+    } catch (err) {
+      finished = true;
+      return showResult("result-convert", false, `飞桨转换调用异常：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      window.clearInterval(sysTimer);
-      unlistenConv();
-      unlistenDl();
+      finished = true;
+      if (sysTimer !== null) window.clearInterval(sysTimer);
+      if (unlistenConv) unlistenConv();
+      if (unlistenDl) unlistenDl();
     }
   }
 
@@ -1046,11 +1156,9 @@ async function runTool(action: string) {
     if (!input || !output_dir) {
       return showToast("err", "请先选择源 PDF 文件与输出文件夹");
     }
-    const check = await verifyPlugin("x2t");
-    if (!check.data?.valid) {
-      showResult("result-convert", true, "首次使用或依赖不完整：正在自动下载并校验 ONLYOFFICE x2t 全能引擎（约 46 MB）…");
-    }
-    const res = await callIpc<string[]>("cmd_pdf_to_images", { input, output_dir, dpi, format });
+    const res = await runWithProgress("result-convert", "正在通过 ONLYOFFICE x2t 导出高清图片…", () =>
+      callIpc<string[]>("cmd_pdf_to_images", { input, output_dir, dpi, format })
+    );
     if (res.ok) {
       renderEngineCards(cachedExternalEngines, true);
     }
@@ -1203,9 +1311,23 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Action buttons
+  // Action buttons (with re-entry guard and error recovery)
+  const runningActions = new Set<string>();
   document.querySelectorAll<HTMLButtonElement>("[data-run]").forEach((btn) => {
-    btn.addEventListener("click", () => void runTool(btn.dataset.run || ""));
+    btn.addEventListener("click", async () => {
+      const action = btn.dataset.run || "";
+      if (!action || runningActions.has(action)) return;
+      runningActions.add(action);
+      btn.disabled = true;
+      try {
+        await runTool(action);
+      } catch (err) {
+        showToast("err", `执行异常：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        runningActions.delete(action);
+        btn.disabled = false;
+      }
+    });
   });
 
 
@@ -1308,44 +1430,57 @@ document.addEventListener("DOMContentLoaded", async () => {
     dlBtn.disabled = true;
     dlBtn.textContent = "正在下载…";
     prog.classList.remove("hidden");
+    fill.classList.remove("done", "fail");
     fill.style.width = "3%";
     pctEl.textContent = "3%";
     labelEl.textContent = "正在连接并下载 ONLYOFFICE x2t 全能转换引擎（约 47.5 MB）…";
-    const unlistenOnb = await subscribePluginProgress((ev: PluginProgressEvent) => {
-      if (ev.id !== "x2t") return;
-      const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
-      fill.style.width = `${pct}%`;
-      pctEl.textContent = `${pct}%`;
-      if (ev.phase === "extracting") {
-        labelEl.textContent = "正在解压并校验 ONLYOFFICE x2t 动态库…";
-      } else if (ev.phase === "downloading" && ev.total_bytes > 0) {
-        const mbDone = (ev.downloaded_bytes / 1048576).toFixed(1);
-        const mbTot = (ev.total_bytes / 1048576).toFixed(1);
-        labelEl.textContent = `正在下载 ONLYOFFICE x2t（${mbDone} / ${mbTot} MB）…`;
+    let unlistenOnb: (() => void) | null = null;
+    try {
+      unlistenOnb = await subscribePluginProgress((ev: PluginProgressEvent) => {
+        if (ev.id !== "x2t") return;
+        const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
+        fill.style.width = `${pct}%`;
+        pctEl.textContent = `${pct}%`;
+        if (ev.phase === "extracting") {
+          labelEl.textContent = "正在解压并校验 ONLYOFFICE x2t 动态库…";
+        } else if (ev.phase === "downloading" && ev.total_bytes > 0) {
+          const mbDone = (ev.downloaded_bytes / 1048576).toFixed(1);
+          const mbTot = (ev.total_bytes / 1048576).toFixed(1);
+          labelEl.textContent = `正在下载 ONLYOFFICE x2t（${mbDone} / ${mbTot} MB）…`;
+        }
+      });
+      const res = await installPlugin("x2t");
+      if (res.ok) {
+        fill.style.width = "100%";
+        fill.classList.add("done");
+        pctEl.textContent = "100%";
+        labelEl.textContent = "ONLYOFFICE x2t 全能转换引擎下载并校验完成！";
+        $("onboarding-step-plugin").classList.remove("active");
+        $("onboarding-step-plugin").classList.add("done");
+        $("onboarding-plugin-desc").textContent = "已就绪！高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片均已永久离线解锁。";
+        dlBtn.classList.add("hidden");
+        finBtn.classList.remove("hidden");
+        renderEngineCards(cachedExternalEngines, true);
+        await renderPluginManager();
+      } else {
+        fill.style.width = "100%";
+        fill.classList.add("fail");
+        pctEl.textContent = "失败";
+        labelEl.textContent = "下载失败，可稍后在设置中重试";
+        showResult("onboarding-result", false, res.error ?? "下载失败，请检查网络或在设置中开启国内镜像加速");
+        dlBtn.disabled = false;
+        dlBtn.textContent = "重试下载";
       }
-    });
-    const res = await installPlugin("x2t");
-    unlistenOnb();
-    if (res.ok) {
-      fill.style.width = "100%";
-      fill.classList.add("done");
-      pctEl.textContent = "100%";
-      labelEl.textContent = "ONLYOFFICE x2t 全能转换引擎下载并校验完成！";
-      $("onboarding-step-plugin").classList.remove("active");
-      $("onboarding-step-plugin").classList.add("done");
-      $("onboarding-plugin-desc").textContent = "已就绪！高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片均已永久离线解锁。";
-      dlBtn.classList.add("hidden");
-      finBtn.classList.remove("hidden");
-      renderEngineCards(cachedExternalEngines, true);
-      await renderPluginManager();
-    } else {
+    } catch (err) {
       fill.style.width = "100%";
       fill.classList.add("fail");
       pctEl.textContent = "失败";
-      labelEl.textContent = "下载失败，可稍后在设置中重试";
-      showResult("onboarding-result", false, res.error ?? "下载失败，请检查网络或在设置中开启国内镜像加速");
+      labelEl.textContent = "下载异常中断，请重试";
+      showResult("onboarding-result", false, err instanceof Error ? err.message : String(err));
       dlBtn.disabled = false;
       dlBtn.textContent = "重试下载";
+    } finally {
+      if (unlistenOnb) unlistenOnb();
     }
   });
 
@@ -1356,8 +1491,28 @@ document.addEventListener("DOMContentLoaded", async () => {
     await loadHistoryUI();
   });
 
-  // Settings actions
-  $("btn-save-settings").addEventListener("click", async () => {
+  // Toggle PP-StructureV3 device row visibility on PDF -> Word panel
+  const usePpToggle = document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null;
+  const ppDevRow = document.getElementById("conv-p2w-device-row");
+  if (usePpToggle && ppDevRow) {
+    const syncPpRow = () => {
+      ppDevRow.classList.toggle("hidden", !usePpToggle.checked);
+    };
+    usePpToggle.addEventListener("change", syncPpRow);
+    syncPpRow();
+  }
+  const convPpDeviceSel = document.getElementById("conv-p2w-pp-device") as HTMLSelectElement | null;
+  if (convPpDeviceSel) {
+    convPpDeviceSel.addEventListener("change", () => {
+      const dev = (convPpDeviceSel.value === "gpu" ? "gpu" : convPpDeviceSel.value === "cpu" ? "cpu" : "auto") as "auto" | "gpu" | "cpu";
+      currentSettings = { ...currentSettings, pp_device: dev };
+      setVal("set-pp-device", dev);
+      void saveSettings(currentSettings);
+    });
+  }
+
+  // Settings actions (helper + auto-save on dropdown/toggle changes)
+  const persistSettingsFromUI = async (silent = false) => {
     const rawTheme = val("set-theme");
     const theme = (rawTheme === "dark" ? "dark" : rawTheme === "light" ? "light" : "system") as "system" | "light" | "dark";
     const close_action = (val("set-close-action") || "ask") as "ask" | "tray" | "exit";
@@ -1369,6 +1524,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     const plugin_dir = rawPluginDir === (currentAppInfo?.default_plugin_dir || "") ? "" : rawPluginDir;
     const rawPpTier = val("set-pp-tier") || "auto";
     const pp_tier = (rawPpTier === "full" ? "full" : rawPpTier === "lite" ? "lite" : "auto") as "auto" | "lite" | "full";
+    const rawPpDevice = val("set-pp-device") || "auto";
+    const pp_device = (rawPpDevice === "gpu" ? "gpu" : rawPpDevice === "cpu" ? "cpu" : "auto") as "auto" | "gpu" | "cpu";
     const rawLogDir = val("set-log-dir");
     const log_dir = rawLogDir === (currentAppInfo?.default_logs_dir || "") || rawLogDir === "<安装目录>\\logs" ? "" : rawLogDir;
 
@@ -1383,13 +1540,22 @@ document.addEventListener("DOMContentLoaded", async () => {
       plugin_dir,
       log_dir,
       pp_tier,
+      pp_device,
     };
+    setVal("conv-p2w-pp-device", pp_device);
     applyTheme(theme);
     const res = await saveSettings(currentSettings);
     const activeLogDir = log_dir || currentAppInfo?.default_logs_dir || "<安装目录>\\logs";
     $("set-logs-dir").textContent = `当前日志目录：${activeLogDir}`;
-    showToast(res.ok ? "ok" : "err", res.ok ? "设置已保存" : (res.error ?? "保存失败"));
-  });
+    if (!silent || !res.ok) {
+      showToast(res.ok ? "ok" : "err", res.ok ? "设置已保存" : (res.error ?? "保存失败"));
+    }
+  };
+
+  $("btn-save-settings").addEventListener("click", () => void persistSettingsFromUI(false));
+  for (const id of ["set-theme", "set-close-action", "set-pp-tier", "set-pp-device", "set-enable-splash", "set-auto-update", "set-cn-mirror"]) {
+    document.getElementById(id)?.addEventListener("change", () => void persistSettingsFromUI(true));
+  }
 
   $("btn-refresh-plugins").addEventListener("click", async () => {
     const [r1, r2] = await Promise.all([verifyPlugin("x2t"), verifyPlugin("pp-structurev3")]);

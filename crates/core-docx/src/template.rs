@@ -84,9 +84,31 @@ pub fn batch_fill_template(
 
     let total_rows = rows.len();
 
-    let results: Vec<Result<PathBuf>> = rows
-        .par_iter()
+    // Pre-compute deduplicated output paths sequentially before parallel writes
+    let mut used_stems: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let row_plans: Vec<(usize, &Vec<String>, PathBuf)> = rows
+        .iter()
         .map(|(row_num, values)| {
+            let base_stem = filename_col_idx
+                .and_then(|idx| values.get(idx))
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| sanitize_filename(s))
+                .unwrap_or_else(|| format!("{}_{:04}", options.filename_prefix, row_num));
+            let count = used_stems.entry(base_stem.clone()).or_insert(0);
+            *count += 1;
+            let unique_stem = if *count == 1 {
+                base_stem
+            } else {
+                format!("{base_stem}_{}", *count)
+            };
+            (*row_num, values, output_dir.join(format!("{unique_stem}.docx")))
+        })
+        .collect();
+
+    let results: Vec<Result<PathBuf>> = row_plans
+        .par_iter()
+        .map(|(_row_num, values, out_path)| {
             let mut archive = base_archive.clone();
             let mut rules = Vec::with_capacity(headers.len());
 
@@ -107,16 +129,8 @@ pub fn batch_fill_template(
                 replace_in_archive(&mut archive, &replace_opts)?;
             }
 
-            let raw_stem = filename_col_idx
-                .and_then(|idx| values.get(idx))
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| sanitize_filename(s))
-                .unwrap_or_else(|| format!("{}_{:04}", options.filename_prefix, row_num));
-
-            let out_path = output_dir.join(format!("{raw_stem}.docx"));
-            archive.write_to_path(&out_path)?;
-            Ok(out_path)
+            archive.write_to_path(out_path)?;
+            Ok(out_path.clone())
         })
         .collect();
 

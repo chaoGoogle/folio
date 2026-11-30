@@ -617,7 +617,7 @@ body {
 
 .textarea {
   min-height: 86px;
-  resize: vertical;
+  resize: none;
 }
 
 .form-row {
@@ -696,9 +696,10 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   font-weight: 600;
   font-size: 13.5px;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .engine-detail {
@@ -861,6 +862,28 @@ body {
 .main.home-fit .engine-detail {
   font-size: 12px;
   line-height: 1.45;
+}
+
+@media (max-height: 700px) {
+  .main.home-fit {
+    padding: 16px 24px;
+  }
+  .main.home-fit .main-inner {
+    gap: 12px;
+  }
+  .main.home-fit #section-home {
+    gap: 12px;
+  }
+  .main.home-fit .feature-card {
+    padding: 14px 16px;
+    gap: 6px;
+  }
+  .main.home-fit .card {
+    padding: 12px 16px;
+  }
+  .main.home-fit .engine-item {
+    padding: 8px 10px;
+  }
 }
 
 /* History & Settings */

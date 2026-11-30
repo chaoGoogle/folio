@@ -5,12 +5,13 @@
 
 use crate::storage;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{copy, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MIN_X2T_BIN_BYTES: u64 = 5 * 1024 * 1024;
@@ -18,8 +19,74 @@ const MIN_X2T_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 const MIN_PP_ZIP_BYTES: u64 = 20 * 1024 * 1024;
 const PP_RUNTIME_STAMP: &str = "v2-doc-parser-nomkldnn";
 const GITHUB_REPO: &str = "chaoGoogle/folio";
+const EMBEDDED_PP_WORKER_PY: &str = include_str!("../../../../scripts/pp_structure_worker.py");
 
 static ACTIVE_DOWNLOADS: OnceLock<Mutex<HashMap<String, PluginProgressEvent>>> = OnceLock::new();
+static ACTIVE_PP_CONVERTS: AtomicUsize = AtomicUsize::new(0);
+static NVIDIA_GPU_CACHE: OnceLock<(bool, String, String)> = OnceLock::new();
+static TOTAL_RAM_CACHE: OnceLock<f64> = OnceLock::new();
+static PROBE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static DOWNLOAD_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+#[cfg(target_os = "windows")]
+static PREV_CPU_TIMES: OnceLock<Mutex<Option<(u64, u64, u64)>>> = OnceLock::new();
+
+fn probe_agent() -> &'static ureq::Agent {
+    PROBE_AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(4)))
+            .build()
+            .into()
+    })
+}
+
+fn download_agent() -> &'static ureq::Agent {
+    DOWNLOAD_AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(600)))
+            .build()
+            .into()
+    })
+}
+
+struct ActiveConvertGuard;
+impl ActiveConvertGuard {
+    fn enter() -> Self {
+        ACTIVE_PP_CONVERTS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for ActiveConvertGuard {
+    fn drop(&mut self) {
+        ACTIVE_PP_CONVERTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct TempPathGuard {
+    paths: Vec<PathBuf>,
+    disarmed: bool,
+}
+impl TempPathGuard {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self { paths, disarmed: false }
+    }
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        for p in &self.paths {
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(p);
+            } else if p.is_file() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
 
 fn active_downloads_map() -> &'static Mutex<HashMap<String, PluginProgressEvent>> {
     ACTIVE_DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -99,6 +166,10 @@ pub struct HardwareProfile {
     pub total_ram_gb: f64,
     pub has_nvidia_gpu: bool,
     pub gpu_name: String,
+    #[serde(default)]
+    pub nvidia_cuda_version: String,
+    #[serde(default)]
+    pub paddle_cuda_enabled: bool,
     /// Recommended PP-StructureV3 tier: "full" | "lite"
     pub recommended_tier: String,
     pub reason: String,
@@ -110,14 +181,19 @@ pub fn detect_hardware_profile() -> HardwareProfile {
         .unwrap_or(4);
 
     let total_ram_gb = detect_total_ram_gb();
-    let (has_nvidia_gpu, gpu_name) = detect_nvidia_gpu();
+    let (has_nvidia_gpu, gpu_name, nvidia_cuda_version) = detect_nvidia_gpu();
+    let paddle_cuda_enabled = is_paddle_cuda_installed();
     let gpu_note = if has_nvidia_gpu {
-        format!(" · 检测到 GPU: {}（当前便携包采用 CPU 多线程推理，免装 2 GB CUDA）", gpu_name)
+        if paddle_cuda_enabled {
+            format!(" · NVIDIA 独显 {}（CUDA {} GPU 加速已就绪，优先使用独显推理）", gpu_name, nvidia_cuda_version)
+        } else {
+            format!(" · 检测到 NVIDIA 独显 {}（驱动支持 CUDA {}，当前为 CPU 便携版，可在设置页一键开启 NVIDIA GPU 加速）", gpu_name, nvidia_cuda_version)
+        }
     } else {
-        " · 当前便携包采用 CPU 多线程推理（免装 CUDA）".to_string()
+        " · 未检测到 NVIDIA 独显，自动回退多核 CPU 优化推理".to_string()
     };
 
-    let (recommended_tier, reason) = if total_ram_gb >= 15.5 && cpu_cores >= 8 {
+    let (recommended_tier, reason) = if total_ram_gb >= 15.5 && (has_nvidia_gpu || cpu_cores >= 8) {
         (
             "full".to_string(),
             format!(
@@ -140,6 +216,8 @@ pub fn detect_hardware_profile() -> HardwareProfile {
         total_ram_gb: (total_ram_gb * 10.0).round() / 10.0,
         has_nvidia_gpu,
         gpu_name,
+        nvidia_cuda_version,
+        paddle_cuda_enabled,
         recommended_tier,
         reason,
     }
@@ -159,71 +237,195 @@ pub fn resolve_pp_tier(setting_tier: &str) -> &'static str {
     }
 }
 
-fn detect_total_ram_gb() -> f64 {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let out = Command::new("powershell.exe")
-            .creation_flags(0x0800_0000)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
-            ])
-            .output();
-        if let Ok(o) = out {
-            if o.status.success() {
-                if let Ok(bytes) = String::from_utf8_lossy(&o.stdout).trim().parse::<u64>() {
-                    return bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-                }
-            }
-        }
-        8.0
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct FileTime {
+    dw_low_date_time: u32,
+    dw_high_date_time: u32,
+}
+
+#[cfg(target_os = "windows")]
+extern "system" {
+    fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    fn GetSystemTimes(
+        lp_idle_time: *mut FileTime,
+        lp_kernel_time: *mut FileTime,
+        lp_user_time: *mut FileTime,
+    ) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn win32_memory_gb() -> Option<(f64, f64)> {
+    let mut mem = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
+    if ok != 0 && mem.ull_total_phys > 0 {
+        let total = mem.ull_total_phys as f64 / (1024.0 * 1024.0 * 1024.0);
+        let used = mem.ull_total_phys.saturating_sub(mem.ull_avail_phys) as f64
+            / (1024.0 * 1024.0 * 1024.0);
+        Some((used, total))
+    } else {
+        None
     }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(content) = fs::read_to_string("/proc/meminfo") {
-            for line in content.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    if let Some(kb_str) = rest.split_whitespace().next() {
-                        if let Ok(kb) = kb_str.parse::<u64>() {
-                            return kb as f64 / (1024.0 * 1024.0);
+}
+
+#[cfg(target_os = "windows")]
+fn win32_cpu_percent() -> f32 {
+    let mut idle = FileTime::default();
+    let mut kernel = FileTime::default();
+    let mut user = FileTime::default();
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return 0.0;
+    }
+    let to_u64 = |ft: FileTime| ((ft.dw_high_date_time as u64) << 32) | (ft.dw_low_date_time as u64);
+    let cur = (to_u64(idle), to_u64(kernel), to_u64(user));
+    let lock = PREV_CPU_TIMES.get_or_init(|| Mutex::new(None));
+    let mut prev = match lock.lock() {
+        Ok(g) => g,
+        Err(_) => return 0.0,
+    };
+    let pct = if let Some((pi, pk, pu)) = *prev {
+        let di = cur.0.saturating_sub(pi);
+        let dk = cur.1.saturating_sub(pk);
+        let du = cur.2.saturating_sub(pu);
+        let total = dk.saturating_add(du);
+        if total > 0 {
+            (((total.saturating_sub(di)) as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    *prev = Some(cur);
+    pct
+}
+
+fn detect_total_ram_gb() -> f64 {
+    *TOTAL_RAM_CACHE.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some((_, total)) = win32_memory_gb() {
+                return total;
+            }
+            8.0
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(content) = fs::read_to_string("/proc/meminfo") {
+                for line in content.lines() {
+                    if let Some(rest) = line.strip_prefix("MemTotal:") {
+                        if let Some(kb_str) = rest.split_whitespace().next() {
+                            if let Ok(kb) = kb_str.parse::<u64>() {
+                                return kb as f64 / (1024.0 * 1024.0);
+                            }
                         }
                     }
                 }
             }
+            8.0
         }
-        8.0
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        8.0
-    }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            8.0
+        }
+    })
 }
 
-fn detect_nvidia_gpu() -> (bool, String) {
-    let mut cmd = Command::new("nvidia-smi");
-    cmd.args(["--query-gpu=name", "--format=csv,noheader"]);
-    #[cfg(windows)]
+fn find_nvidia_smi() -> PathBuf {
+    #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    if let Ok(out) = cmd.output() {
-        if out.status.success() {
-            let name = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if !name.is_empty() {
-                return (true, name);
+        for cand in [
+            r"C:\Windows\System32\nvidia-smi.exe",
+            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+        ] {
+            let p = PathBuf::from(cand);
+            if p.is_file() {
+                return p;
             }
         }
     }
-    (false, String::new())
+    PathBuf::from("nvidia-smi")
+}
+
+pub fn has_nvidia_gpu() -> bool {
+    detect_nvidia_gpu().0
+}
+
+fn detect_nvidia_gpu() -> (bool, String, String) {
+    NVIDIA_GPU_CACHE
+        .get_or_init(|| {
+            let smi_bin = find_nvidia_smi();
+            let mut cmd = Command::new(&smi_bin);
+            cmd.args(["--query-gpu=name", "--format=csv,noheader"]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    let name = String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !name.is_empty() {
+                        let mut cuda_ver = String::new();
+                        let mut vcmd = Command::new(&smi_bin);
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            vcmd.creation_flags(0x0800_0000);
+                        }
+                        if let Ok(vo) = vcmd.output() {
+                            let txt = String::from_utf8_lossy(&vo.stdout);
+                            if let Some(pos) = txt.find("CUDA Version:") {
+                                let rest = &txt[pos + "CUDA Version:".len()..];
+                                cuda_ver = rest
+                                    .split_whitespace()
+                                    .next()
+                                    .unwrap_or("")
+                                    .trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                                    .to_string();
+                            }
+                        }
+                        if cuda_ver.is_empty() {
+                            cuda_ver = "11.8+".to_string();
+                        }
+                        return (true, name, cuda_ver);
+                    }
+                }
+            }
+            (false, String::new(), String::new())
+        })
+        .clone()
 }
 
 
@@ -240,12 +442,33 @@ pub struct SystemUsage {
 }
 
 pub fn is_paddle_cuda_installed() -> bool {
-    let sp = ppstructure_dir().join("Lib").join("site-packages").join("paddle");
-    if let Ok(entries) = fs::read_dir(sp.join("libs")) {
+    if !ppstructure_python_path().is_file() {
+        return false;
+    }
+    let pp_dir = ppstructure_dir();
+    if pp_dir.join(".folio_pp_cuda").is_file() {
+        return true;
+    }
+    let site_packages = pp_dir.join("Lib").join("site-packages");
+    if let Ok(entries) = fs::read_dir(site_packages.join("paddle").join("libs")) {
         for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().to_ascii_lowercase();
             if n.contains("cudart") || n.contains("cublas") {
                 return true;
+            }
+        }
+    }
+    // Paddle 3.x GPU wheels install CUDA DLLs under site-packages/nvidia/*/bin/
+    if let Ok(nv_dirs) = fs::read_dir(site_packages.join("nvidia")) {
+        for d in nv_dirs.flatten() {
+            let bin_dir = d.path().join("bin");
+            if let Ok(files) = fs::read_dir(&bin_dir) {
+                for f in files.flatten() {
+                    let n = f.file_name().to_string_lossy().to_ascii_lowercase();
+                    if n.starts_with("cudart64_") || n.starts_with("cublas64_") {
+                        return true;
+                    }
+                }
             }
         }
     }
@@ -259,28 +482,10 @@ pub fn get_system_usage() -> SystemUsage {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        let out = Command::new("powershell.exe")
-            .creation_flags(0x0800_0000)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                r#"$os = Get-CimInstance Win32_OperatingSystem; $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; "$cpu|$($os.TotalVisibleMemorySize)|$($os.FreePhysicalMemory)""#,
-            ])
-            .output();
-        if let Ok(o) = out {
-            if o.status.success() {
-                let s = String::from_utf8_lossy(&o.stdout);
-                let parts: Vec<&str> = s.trim().split('|').collect();
-                if parts.len() == 3 {
-                    cpu_percent = parts[0].trim().parse::<f32>().unwrap_or(0.0);
-                    let total_kb = parts[1].trim().parse::<f64>().unwrap_or(ram_total_gb * 1024.0 * 1024.0);
-                    let free_kb = parts[2].trim().parse::<f64>().unwrap_or(0.0);
-                    ram_total_gb = total_kb / (1024.0 * 1024.0);
-                    ram_used_gb = ((total_kb - free_kb).max(0.0)) / (1024.0 * 1024.0);
-                }
-            }
+        cpu_percent = win32_cpu_percent();
+        if let Some((used, total)) = win32_memory_gb() {
+            ram_used_gb = used;
+            ram_total_gb = total;
         }
     }
 
@@ -306,24 +511,27 @@ pub fn get_system_usage() -> SystemUsage {
     let mut gpu_percent: Option<u32> = None;
     let mut gpu_vram_used_mb: Option<u64> = None;
     let mut gpu_vram_total_mb: Option<u64> = None;
-    let mut gpu_name = String::new();
+    let (has_nv, cached_gpu_name, _) = detect_nvidia_gpu();
+    let mut gpu_name = cached_gpu_name;
 
-    let mut smi = Command::new("nvidia-smi");
-    smi.args(["--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        smi.creation_flags(0x0800_0000);
-    }
-    if let Ok(out) = smi.output() {
-        if out.status.success() {
-            if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
-                let cols: Vec<&str> = line.split(',').map(|c| c.trim()).collect();
-                if cols.len() >= 4 {
-                    gpu_name = cols[0].to_string();
-                    gpu_percent = cols[1].parse::<u32>().ok();
-                    gpu_vram_used_mb = cols[2].parse::<u64>().ok();
-                    gpu_vram_total_mb = cols[3].parse::<u64>().ok();
+    if has_nv {
+        let mut smi = Command::new(find_nvidia_smi());
+        smi.args(["--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            smi.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = smi.output() {
+            if out.status.success() {
+                if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                    let cols: Vec<&str> = line.split(',').map(|c| c.trim()).collect();
+                    if cols.len() >= 4 {
+                        gpu_name = cols[0].to_string();
+                        gpu_percent = cols[1].parse::<u32>().ok();
+                        gpu_vram_used_mb = cols[2].parse::<u64>().ok();
+                        gpu_vram_total_mb = cols[3].parse::<u64>().ok();
+                    }
                 }
             }
         }
@@ -400,7 +608,34 @@ pub fn ppstructure_worker_path() -> PathBuf {
 }
 
 pub fn ppstructure_models_dir() -> PathBuf {
-    ppstructure_dir().join("models")
+    let new_dir = plugins_dir().join("pp-structurev3-models");
+    let legacy_dir = ppstructure_dir().join("models");
+    if !new_dir.exists() && legacy_dir.is_dir() {
+        if fs::rename(&legacy_dir, &new_dir).is_ok() {
+            storage::log_line("INFO", "plugins", "已迁移飞桨大模型缓存目录至独立路径以防升级清空");
+            return new_dir;
+        }
+        return legacy_dir;
+    }
+    new_dir
+}
+
+pub fn sync_pp_worker_script() -> Result<PathBuf, String> {
+    let worker = ppstructure_worker_path();
+    let needs_write = match fs::read_to_string(&worker) {
+        Ok(existing) => existing != EMBEDDED_PP_WORKER_PY,
+        Err(_) => true,
+    };
+    if needs_write {
+        if let Some(parent) = worker.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("创建飞桨脚本目录失败: {}", e))?;
+        }
+        fs::write(&worker, EMBEDDED_PP_WORKER_PY)
+            .map_err(|e| format!("同步最新飞桨转换脚本失败: {}", e))?;
+        storage::log_line("INFO", "plugins", "已自动同步最新内置 pp_structure_worker.py（无需重下运行时）");
+    }
+    Ok(worker)
 }
 
 fn ppstructure_archive_filename() -> &'static str {
@@ -475,11 +710,7 @@ where
     );
 
     // Fast 4s reachability check on Gitee first: if smooth, prefer domestic Gitee; otherwise fallback to GitHub
-    let probe_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(4)))
-        .build()
-        .into();
-    let gitee_ok = probe_agent
+    let gitee_ok = probe_agent()
         .head(&gitee_url)
         .header("User-Agent", &format!("Folio/{}", env!("CARGO_PKG_VERSION")))
         .call()
@@ -495,10 +726,7 @@ where
     }
     urls.push(official_url);
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(600)))
-        .build()
-        .into();
+    let agent = download_agent();
 
     let mut last_err = String::new();
     let mut resp_opt = None;
@@ -539,6 +767,8 @@ where
         .unwrap_or(default_est_bytes);
 
     let part_zip = base_dir.join(format!("{}.zip.part", plugin_id));
+    let staging_dir = base_dir.join(format!("{}.staging", plugin_id));
+    let mut temp_guard = TempPathGuard::new(vec![part_zip.clone(), staging_dir.clone()]);
     {
         let mut out =
             File::create(&part_zip).map_err(|e| format!("创建临时插件压缩包失败: {}", e))?;
@@ -595,7 +825,6 @@ where
         },
     );
 
-    let staging_dir = base_dir.join(format!("{}.staging", plugin_id));
     if staging_dir.exists() {
         let _ = fs::remove_dir_all(&staging_dir);
     }
@@ -611,10 +840,10 @@ where
             let mut entry = archive
                 .by_index(i)
                 .map_err(|e| format!("读取归档条目失败: {}", e))?;
-            let raw_name = entry
-                .name()
-                .map_err(|e| format!("读取条目名失败: {}", e))?
-                .replace('\\', "/");
+            let Some(enclosed) = entry.enclosed_name() else {
+                continue;
+            };
+            let raw_name = enclosed.to_string_lossy().replace('\\', "/");
             let mut trimmed = raw_name.as_str();
             for pfx in strip_prefixes {
                 if let Some(rest) = trimmed.strip_prefix(pfx) {
@@ -622,11 +851,11 @@ where
                     break;
                 }
             }
-            if trimmed.is_empty() || trimmed.contains("..") || trimmed.starts_with('/') {
+            if trimmed.is_empty() {
                 continue;
             }
             let out_path = staging_dir.join(trimmed);
-            if raw_name.ends_with('/') {
+            if entry.is_dir() {
                 fs::create_dir_all(&out_path)
                     .map_err(|e| format!("创建插件子目录失败: {}", e))?;
             } else {
@@ -656,22 +885,26 @@ where
     }
     let _ = fs::remove_file(&part_zip);
 
-    if target_dir.exists() {
-        let _ = fs::remove_dir_all(target_dir);
+    // Atomic backup-swap: preserve working install if rename fails on Windows
+    let backup_dir = base_dir.join(format!("{}.bak", plugin_id));
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
     }
-    fs::rename(&staging_dir, target_dir)
-        .map_err(|e| format!("安装插件目录失败: {}", e))?;
-
-    emit(
-        on_progress,
-        PluginProgressEvent {
-            id: plugin_id.to_string(),
-            phase: "done".to_string(),
-            percent: 100,
-            downloaded_bytes: zip_size,
-            total_bytes: zip_size,
-        },
-    );
+    let had_existing = target_dir.exists();
+    if had_existing {
+        fs::rename(target_dir, &backup_dir)
+            .map_err(|e| format!("备份旧插件目录失败（文件可能正在使用中）: {}", e))?;
+    }
+    if let Err(e) = fs::rename(&staging_dir, target_dir) {
+        if had_existing {
+            let _ = fs::rename(&backup_dir, target_dir);
+        }
+        return Err(format!("安装插件目录失败: {}", e));
+    }
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    temp_guard.disarm();
     Ok(())
 }
 
@@ -774,6 +1007,15 @@ where
         &mut on_progress,
     )?;
     let verified = verify_x2t()?;
+    let ev = PluginProgressEvent {
+        id: "x2t".to_string(),
+        phase: "done".to_string(),
+        percent: 100,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+    };
+    record_download_progress(&ev);
+    on_progress(ev);
     storage::log_line(
         "INFO",
         "plugins",
@@ -782,12 +1024,12 @@ where
     Ok(verified)
 }
 
-/// 校验已缓存的飞桨大模型权重目录（自动清理下载中断导致的残缺模型文件夹）
-pub fn inspect_and_prune_pp_models() -> (usize, u64, usize) {
+fn inspect_pp_models_inner(prune: bool) -> (usize, u64, usize) {
     let official_dir = ppstructure_models_dir().join("official_models");
     if !official_dir.is_dir() {
         return (0, 0, 0);
     }
+    let allow_prune = prune && ACTIVE_PP_CONVERTS.load(Ordering::SeqCst) == 0;
     let mut valid_count = 0usize;
     let mut valid_bytes = 0u64;
     let mut pruned_count = 0usize;
@@ -815,7 +1057,7 @@ pub fn inspect_and_prune_pp_models() -> (usize, u64, usize) {
             if has_weights && has_cfg {
                 valid_count += 1;
                 valid_bytes = valid_bytes.saturating_add(dir_size_bytes(&mdir));
-            } else {
+            } else if allow_prune {
                 pruned_count += 1;
                 let _ = fs::remove_dir_all(&mdir);
                 storage::log_line("WARN", "plugins", &format!("已清理残缺的飞桨模型目录: {}", mdir.display()));
@@ -823,6 +1065,11 @@ pub fn inspect_and_prune_pp_models() -> (usize, u64, usize) {
         }
     }
     (valid_count, valid_bytes, pruned_count)
+}
+
+/// 校验已缓存的飞桨大模型权重目录（仅在无活跃转换时自动清理残缺模型文件夹）
+pub fn inspect_and_prune_pp_models() -> (usize, u64, usize) {
+    inspect_pp_models_inner(true)
 }
 
 pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
@@ -835,13 +1082,9 @@ pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
     let stamp_ok = fs::read_to_string(&stamp)
         .map(|s| s.trim() == PP_RUNTIME_STAMP)
         .unwrap_or(false);
-    let worker_ok = fs::read_to_string(&worker)
-        .map(|s| s.contains("enable_mkldnn=False"))
-        .unwrap_or(false);
-    if !stamp_ok || !worker_ok {
+    if !stamp_ok {
         return Err("检测到旧版飞桨插件缺少 doc-parser 依赖，需要自动更新插件包".to_string());
     }
-    let _ = inspect_and_prune_pp_models();
     Ok((py, worker))
 }
 
@@ -897,8 +1140,19 @@ where
         use_cn_mirror,
         &mut on_progress,
     )?;
-    let _ = fs::write(ppstructure_dir().join(".folio_pp_ver"), PP_RUNTIME_STAMP);
+    fs::write(ppstructure_dir().join(".folio_pp_ver"), PP_RUNTIME_STAMP)
+        .map_err(|e| format!("写入飞桨插件版本标记失败: {}", e))?;
+    let _ = sync_pp_worker_script()?;
     let verified = verify_ppstructure()?;
+    let ev = PluginProgressEvent {
+        id: "pp-structurev3".to_string(),
+        phase: "done".to_string(),
+        percent: 100,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+    };
+    record_download_progress(&ev);
+    on_progress(ev);
     storage::log_line(
         "INFO",
         "plugins",
@@ -907,19 +1161,202 @@ where
     Ok(verified)
 }
 
+/// 为已检测到 NVIDIA 独显的机器按需安装飞桨 CUDA GPU 加速版（无需重装主包）
+pub fn upgrade_ppstructure_to_cuda_with_progress<F>(mut on_progress: F) -> Result<(), String>
+where
+    F: FnMut(PluginProgressEvent),
+{
+    let (has_nv, gpu_name, cuda_ver) = detect_nvidia_gpu();
+    if !has_nv {
+        return Err("未检测到 NVIDIA 独立显卡，无法启用 CUDA GPU 加速（将继续使用多核 CPU 推理）".to_string());
+    }
+    let (py, worker) = verify_ppstructure()?;
+    let _guard = ActiveDownloadGuard::acquire("pp-structurev3")?;
+    let mut emit = |phase: &str, percent: u8| {
+        let ev = PluginProgressEvent {
+            id: "pp-structurev3".to_string(),
+            phase: phase.to_string(),
+            percent,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+        };
+        record_download_progress(&ev);
+        on_progress(ev);
+    };
+
+    let major_minor: f32 = cuda_ver.parse::<f32>().unwrap_or(11.8);
+    let (cuda_tag, index_url) = if major_minor >= 12.6 {
+        ("cu126", "https://www.paddlepaddle.org.cn/packages/stable/cu126/")
+    } else {
+        ("cu118", "https://www.paddlepaddle.org.cn/packages/stable/cu118/")
+    };
+    storage::log_line(
+        "INFO",
+        "plugins",
+        &format!("开始为 NVIDIA {} (CUDA {}) 安装飞桨 GPU 版 ({})", gpu_name, cuda_ver, cuda_tag),
+    );
+    emit("connecting", 5);
+
+    // Step 1: Cleanly uninstall CPU paddlepaddle first so it never conflicts with paddlepaddle-gpu
+    let mut uninst = Command::new(&py);
+    uninst
+        .current_dir(ppstructure_dir())
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .args(["-m", "pip", "uninstall", "-y", "paddlepaddle"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        uninst.creation_flags(0x0800_0000);
+    }
+    let _ = uninst.output();
+    emit("downloading", 10);
+
+    // Step 2: Install paddlepaddle-gpu with Paddle CUDA index + PyPI/Tsinghua extra index for nvidia-* deps
+    let mut cmd = Command::new(&py);
+    cmd.current_dir(ppstructure_dir())
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .args([
+            "-m",
+            "pip",
+            "install",
+            "--no-cache-dir",
+            "--no-warn-script-location",
+            "paddlepaddle-gpu",
+            "-i",
+            index_url,
+            "--extra-index-url",
+            "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "--extra-index-url",
+            "https://pypi.org/simple",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动飞桨 CUDA 加速安装进程失败: {}", e))?;
+
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    if let Some(out) = child.stdout.take() {
+        let tx_out = tx.clone();
+        std::thread::spawn(move || pump_lossy_lines(out, false, tx_out));
+    }
+    if let Some(err) = child.stderr.take() {
+        let tx_err = tx.clone();
+        std::thread::spawn(move || pump_lossy_lines(err, true, tx_err));
+    }
+    drop(tx);
+
+    let mut pct: u8 = 10;
+    let mut err_tail: VecDeque<String> = VecDeque::with_capacity(64);
+    for (is_err, line) in rx {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if is_err {
+            if err_tail.len() >= 64 {
+                err_tail.pop_front();
+            }
+            err_tail.push_back(t.to_string());
+        }
+        let lower = t.to_ascii_lowercase();
+        if lower.contains("downloading") {
+            pct = (pct + 6).min(68);
+            emit("downloading", pct);
+        } else if lower.contains("installing collected") || lower.contains("unpacking") {
+            pct = (pct + 10).min(88);
+            emit("extracting", pct);
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 CUDA 加速安装结束失败: {}", e))?;
+    if !status.success() {
+        let detail = err_tail.back().map(|s| s.as_str()).unwrap_or("pip 安装失败");
+        return Err(format!("安装飞桨 NVIDIA CUDA 加速版失败: {}", detail));
+    }
+
+    emit("extracting", 94);
+    let _ = sync_pp_worker_script();
+    let mut chk = Command::new(&py);
+    chk.current_dir(ppstructure_dir())
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .arg(&worker)
+        .arg("--self-check");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        chk.creation_flags(0x0800_0000);
+    }
+    let chk_out = chk
+        .output()
+        .map_err(|e| format!("校验 CUDA 加速环境失败: {}", e))?;
+    let stdout_s = String::from_utf8_lossy(&chk_out.stdout);
+    if !chk_out.status.success() || !stdout_s.contains("cuda=True") {
+        return Err(format!(
+            "飞桨 GPU 包已安装但 CUDA 自检未通过（请确认 NVIDIA 驱动为最新）：{}",
+            stdout_s.trim()
+        ));
+    }
+    fs::write(ppstructure_dir().join(".folio_pp_cuda"), cuda_tag)
+        .map_err(|e| format!("写入 CUDA 加速标记失败: {}", e))?;
+    emit("done", 100);
+    storage::log_line("INFO", "plugins", &format!("飞桨 NVIDIA GPU ({}) 加速已就绪", cuda_tag));
+    Ok(())
+}
+
+fn pump_lossy_lines<R: Read>(reader: R, is_stderr: bool, tx: mpsc::Sender<(bool, String)>) {
+    let mut br = BufReader::new(reader);
+    let mut buf = Vec::with_capacity(512);
+    loop {
+        buf.clear();
+        match br.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&buf);
+                for seg in text.split('\r') {
+                    let s = seg.trim();
+                    if !s.is_empty() && tx.send((is_stderr, s.to_string())).is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 pub fn run_ppstructure_convert<F>(
     input: &Path,
     output: &Path,
     tier: &str,
+    device_mode: &str,
     use_cn_mirror: bool,
     mut on_progress: F,
-) -> Result<(), String>
+) -> Result<String, String>
 where
     F: FnMut(u8, String),
 {
-    let (py, worker) = verify_ppstructure()?;
+    let _active = ActiveConvertGuard::enter();
+    let (py, _) = verify_ppstructure()?;
+    let worker = sync_pp_worker_script()?;
     let models_dir = ppstructure_models_dir();
     let _ = fs::create_dir_all(&models_dir);
+
+    let effective_dev = match device_mode.trim().to_ascii_lowercase().as_str() {
+        "gpu" => "gpu",
+        "cpu" => "cpu",
+        _ => "auto",
+    };
 
     let mut cmd = Command::new(&py);
     cmd.current_dir(ppstructure_dir())
@@ -932,6 +1369,8 @@ where
         .arg(output)
         .arg("--tier")
         .arg(tier)
+        .arg("--device")
+        .arg(effective_dev)
         .arg("--models-dir")
         .arg(&models_dir)
         .stdout(Stdio::piped())
@@ -948,39 +1387,67 @@ where
         .spawn()
         .map_err(|e| format!("启动 PaddleOCR PP-StructureV3 进程失败: {}", e))?;
 
-    let stderr_handle = child.stderr.take().map(|err| {
-        std::thread::spawn(move || {
-            let mut lines = Vec::new();
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
-                lines.push(line);
-            }
-            lines
-        })
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    let out_handle = child.stdout.take().map(|out| {
+        let tx_out = tx.clone();
+        std::thread::spawn(move || pump_lossy_lines(out, false, tx_out))
     });
+    let err_handle = child.stderr.take().map(|err| {
+        let tx_err = tx.clone();
+        std::thread::spawn(move || pump_lossy_lines(err, true, tx_err))
+    });
+    drop(tx);
 
     let mut model_step = 18u8;
-    if let Some(out) = child.stdout.take() {
-        let reader = BufReader::new(out);
-        for line in reader.lines().map_while(Result::ok) {
-            if let Some(rest) = line.strip_prefix("FOLIO_PROGRESS:") {
-                if let Some((pct_s, msg)) = rest.split_once(':') {
-                    let pct = pct_s.trim().parse::<u8>().unwrap_or(50);
-                    on_progress(pct, msg.trim().to_string());
+    let mut err_lines: VecDeque<String> = VecDeque::with_capacity(200);
+    let mut last_model_emit = Instant::now() - Duration::from_secs(1);
+    let mut actual_device = "cpu".to_string();
+
+    for (is_stderr, line) in rx {
+        if is_stderr {
+            if err_lines.len() >= 200 {
+                err_lines.pop_front();
+            }
+            err_lines.push_back(line.clone());
+        } else if line.starts_with("OK ") {
+            for tok in line.split_whitespace() {
+                if let Some(dev) = tok.strip_prefix("device=") {
+                    actual_device = dev.to_string();
                 }
-            } else if line.contains("Creating model:") {
-                model_step = (model_step + 4).min(48);
-                on_progress(model_step, format!("正在加载/下载飞桨模型：{}", line.trim()));
             }
         }
+        if let Some(rest) = line.strip_prefix("FOLIO_PROGRESS:") {
+            if let Some((pct_s, msg)) = rest.split_once(':') {
+                let pct = pct_s.trim().parse::<u8>().unwrap_or(50);
+                on_progress(pct, msg.trim().to_string());
+            }
+        } else if line.contains("Creating model:") {
+            model_step = (model_step + 4).min(48);
+            on_progress(model_step, format!("正在加载/下载飞桨模型：{}", line));
+        } else if (line.contains("Downloading") || line.contains("Fetching") || line.contains("download"))
+            && last_model_emit.elapsed() >= Duration::from_millis(600)
+        {
+            last_model_emit = Instant::now();
+            model_step = (model_step + 1).min(49);
+            let short = if line.chars().count() > 64 {
+                format!("{}…", line.chars().take(64).collect::<String>())
+            } else {
+                line
+            };
+            on_progress(model_step, format!("正在拉取飞桨模型权重：{}", short));
+        }
+    }
+
+    if let Some(h) = out_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = err_handle {
+        let _ = h.join();
     }
 
     let status = child
         .wait()
         .map_err(|e| format!("等待 PaddleOCR 进程退出失败: {}", e))?;
-    let err_lines = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
 
     if !status.success() || !core_convert::is_valid_docx_archive(output) {
         let detail = err_lines
@@ -991,7 +1458,7 @@ where
             .unwrap_or("转换输出无效");
         return Err(format!("PaddleOCR PP-StructureV3 深度恢复失败: {}", detail));
     }
-    Ok(())
+    Ok(actual_device)
 }
 
 pub fn plugin_statuses() -> Vec<PluginStatus> {
@@ -1014,8 +1481,8 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
     let p_size = if p_dir.is_dir() { dir_size_bytes(&p_dir) } else { 0 };
     let p_dl = active_snapshot.get("pp-structurev3");
 
-    let (pp_models_cnt, pp_models_bytes, _) = inspect_and_prune_pp_models();
-    let cuda_tag = if is_paddle_cuda_installed() { "CUDA GPU" } else { "CPU 多线程" };
+    let (pp_models_cnt, pp_models_bytes, _) = inspect_pp_models_inner(false);
+    let cuda_tag = if is_paddle_cuda_installed() { "NVIDIA CUDA GPU" } else { "CPU 多线程" };
     let pp_detail = if p_valid {
         if pp_models_cnt > 0 {
             format!(

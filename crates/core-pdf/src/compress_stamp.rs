@@ -54,9 +54,21 @@ fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8
     use image::codecs::jpeg::JpegEncoder;
     use image::imageops::FilterType;
     use image::{DynamicImage, GrayImage, RgbImage};
+    use rayon::prelude::*;
+
+    enum ImgCandidateKind {
+        Jpeg(Vec<u8>),
+        RawRgb { w: u32, h: u32, raw: Vec<u8> },
+        RawGray { w: u32, h: u32, raw: Vec<u8> },
+    }
+    struct ImgCandidate {
+        id: ObjectId,
+        orig_len: usize,
+        kind: ImgCandidateKind,
+    }
 
     let obj_ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
-    let mut recompressed = 0usize;
+    let mut candidates: Vec<ImgCandidate> = Vec::new();
 
     for id in obj_ids {
         let Some(Object::Stream(stream)) = doc.objects.get(&id) else {
@@ -105,8 +117,14 @@ fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8
             .ok()
             .map(|n| n.to_vec());
 
-        let dyn_img: Option<DynamicImage> = match filter.as_deref() {
-            Some(b"DCTDecode") => image::load_from_memory(&stream.content).ok(),
+        match filter.as_deref() {
+            Some(b"DCTDecode") => {
+                candidates.push(ImgCandidate {
+                    id,
+                    orig_len,
+                    kind: ImgCandidateKind::Jpeg(stream.content.clone()),
+                });
+            }
             Some(b"FlateDecode") | None => {
                 let bpc = stream
                     .dict
@@ -114,63 +132,95 @@ fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8
                     .and_then(|o| o.as_i64())
                     .unwrap_or(8);
                 if bpc != 8 {
-                    None
-                } else {
-                    let mut cloned = stream.clone();
-                    if filter.is_some() && cloned.decompress().is_err() {
-                        None
-                    } else {
-                        let cs = stream.dict.get(b"ColorSpace").and_then(|o| o.as_name()).ok();
-                        let px = (w as usize) * (h as usize);
-                        match cs {
-                            Some(b"DeviceRGB") if cloned.content.len() >= px * 3 => {
-                                RgbImage::from_raw(w as u32, h as u32, cloned.content[..px * 3].to_vec())
-                                    .map(DynamicImage::ImageRgb8)
-                            }
-                            Some(b"DeviceGray") if cloned.content.len() >= px => {
-                                GrayImage::from_raw(w as u32, h as u32, cloned.content[..px].to_vec())
-                                    .map(DynamicImage::ImageLuma8)
-                            }
-                            _ => None,
-                        }
+                    continue;
+                }
+                let cs = stream.dict.get(b"ColorSpace").and_then(|o| o.as_name()).ok();
+                if !matches!(cs, Some(b"DeviceRGB") | Some(b"DeviceGray")) {
+                    continue;
+                }
+                let mut cloned = stream.clone();
+                if filter.is_some() && cloned.decompress().is_err() {
+                    continue;
+                }
+                let px = (w as usize) * (h as usize);
+                match cs {
+                    Some(b"DeviceRGB") if cloned.content.len() >= px * 3 => {
+                        cloned.content.truncate(px * 3);
+                        candidates.push(ImgCandidate {
+                            id,
+                            orig_len,
+                            kind: ImgCandidateKind::RawRgb {
+                                w: w as u32,
+                                h: h as u32,
+                                raw: cloned.content,
+                            },
+                        });
                     }
+                    Some(b"DeviceGray") if cloned.content.len() >= px => {
+                        cloned.content.truncate(px);
+                        candidates.push(ImgCandidate {
+                            id,
+                            orig_len,
+                            kind: ImgCandidateKind::RawGray {
+                                w: w as u32,
+                                h: h as u32,
+                                raw: cloned.content,
+                            },
+                        });
+                    }
+                    _ => {}
                 }
             }
-            _ => None,
-        };
-
-        let Some(img) = dyn_img else {
-            continue;
-        };
-
-        let resized = if img.width() > max_dim || img.height() > max_dim {
-            img.resize(max_dim, max_dim, FilterType::Triangle)
-        } else {
-            img
-        };
-        let new_w = resized.width();
-        let new_h = resized.height();
-        let rgb = resized.to_rgb8();
-
-        let mut jpeg_buf = Vec::new();
-        let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
-        if enc.encode_image(&rgb).is_err() {
-            continue;
+            _ => {}
         }
+    }
 
-        // Only replace when strictly smaller (save at least 10% or 4KB)
-        if jpeg_buf.len() + 4096 < orig_len || jpeg_buf.len() * 10 < orig_len * 9 {
-            if let Some(Object::Stream(mut_stream)) = doc.objects.get_mut(&id) {
-                mut_stream.dict.set("Width", new_w as i64);
-                mut_stream.dict.set("Height", new_h as i64);
-                mut_stream.dict.set("ColorSpace", "DeviceRGB");
-                mut_stream.dict.set("BitsPerComponent", 8);
-                mut_stream.dict.set("Filter", "DCTDecode");
-                mut_stream.dict.remove(b"DecodeParms");
-                mut_stream.dict.set("Length", jpeg_buf.len() as i64);
-                mut_stream.content = jpeg_buf;
-                recompressed += 1;
+    // Parallelize decode + resize + JPEG encode across all CPU cores with Rayon
+    let encoded_results: Vec<(ObjectId, u32, u32, Vec<u8>)> = candidates
+        .into_par_iter()
+        .filter_map(|cand| {
+            let dyn_img: DynamicImage = match cand.kind {
+                ImgCandidateKind::Jpeg(bytes) => image::load_from_memory(&bytes).ok()?,
+                ImgCandidateKind::RawRgb { w, h, raw } => {
+                    DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, raw)?)
+                }
+                ImgCandidateKind::RawGray { w, h, raw } => {
+                    DynamicImage::ImageLuma8(GrayImage::from_raw(w, h, raw)?)
+                }
+            };
+            let resized = if dyn_img.width() > max_dim || dyn_img.height() > max_dim {
+                dyn_img.resize(max_dim, max_dim, FilterType::Triangle)
+            } else {
+                dyn_img
+            };
+            let new_w = resized.width();
+            let new_h = resized.height();
+            let rgb = resized.to_rgb8();
+
+            let mut jpeg_buf = Vec::new();
+            let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
+            enc.encode_image(&rgb).ok()?;
+
+            if jpeg_buf.len() + 4096 < cand.orig_len || jpeg_buf.len() * 10 < cand.orig_len * 9 {
+                Some((cand.id, new_w, new_h, jpeg_buf))
+            } else {
+                None
             }
+        })
+        .collect();
+
+    let mut recompressed = 0usize;
+    for (id, new_w, new_h, jpeg_buf) in encoded_results {
+        if let Some(Object::Stream(mut_stream)) = doc.objects.get_mut(&id) {
+            mut_stream.dict.set("Width", new_w as i64);
+            mut_stream.dict.set("Height", new_h as i64);
+            mut_stream.dict.set("ColorSpace", "DeviceRGB");
+            mut_stream.dict.set("BitsPerComponent", 8);
+            mut_stream.dict.set("Filter", "DCTDecode");
+            mut_stream.dict.remove(b"DecodeParms");
+            mut_stream.dict.set("Length", jpeg_buf.len() as i64);
+            mut_stream.content = jpeg_buf;
+            recompressed += 1;
         }
     }
     recompressed

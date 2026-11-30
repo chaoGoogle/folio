@@ -1,13 +1,16 @@
 use chrono::Local;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+static SETTINGS_CACHE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
+static RECORD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,6 +25,7 @@ pub struct AppSettings {
     pub log_dir: String,
     pub onboarding_completed: bool,
     pub pp_tier: String,
+    pub pp_device: String,
 }
 
 impl Default for AppSettings {
@@ -37,6 +41,7 @@ impl Default for AppSettings {
             log_dir: String::new(),
             onboarding_completed: false,
             pp_tier: "auto".to_string(),
+            pp_device: "auto".to_string(),
         }
     }
 }
@@ -98,13 +103,23 @@ fn history_path() -> PathBuf {
     data_dir().join("history.json")
 }
 
+fn settings_cache() -> &'static RwLock<AppSettings> {
+    SETTINGS_CACHE.get_or_init(|| {
+        let _g = SETTINGS_LOCK.lock();
+        let path = settings_path();
+        let loaded = match fs::read_to_string(&path) {
+            Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+            Err(_) => AppSettings::default(),
+        };
+        RwLock::new(loaded)
+    })
+}
+
 pub fn load_settings() -> AppSettings {
-    let _g = SETTINGS_LOCK.lock();
-    let path = settings_path();
-    match fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => AppSettings::default(),
-    }
+    settings_cache()
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_default()
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
@@ -116,6 +131,9 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let tmp = dir.join("settings.json.tmp");
     fs::write(&tmp, json).map_err(|e| format!("写入临时配置失败: {}", e))?;
     fs::rename(&tmp, settings_path()).map_err(|e| format!("保存配置文件失败: {}", e))?;
+    if let Ok(mut guard) = settings_cache().write() {
+        *guard = settings.clone();
+    }
     Ok(())
 }
 
@@ -153,7 +171,9 @@ pub fn clear_history() -> Result<(), String> {
     let _g = HISTORY_LOCK.lock();
     let dir = data_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {}", e))?;
-    fs::write(history_path(), "[]").map_err(|e| format!("清空历史记录失败: {}", e))
+    let tmp = dir.join("history.json.tmp");
+    fs::write(&tmp, "[]").map_err(|e| format!("写入临时历史文件失败: {}", e))?;
+    fs::rename(&tmp, history_path()).map_err(|e| format!("清空历史记录失败: {}", e))
 }
 
 pub fn now_timestamp() -> String {
@@ -161,12 +181,13 @@ pub fn now_timestamp() -> String {
 }
 
 pub fn new_record_id() -> String {
-    Local::now().format("%Y%m%d%H%M%S%3f").to_string()
+    let seq = RECORD_SEQ.fetch_add(1, Ordering::Relaxed) % 10_000;
+    format!("{}-{:04}", Local::now().format("%Y%m%d%H%M%S%3f"), seq)
 }
 
 pub fn log_line(level: &str, module: &str, msg: &str) {
-    let _g = LOG_LOCK.lock();
     let primary_dir = logs_dir();
+    let _g = LOG_LOCK.lock();
     let today = Local::now().format("%Y-%m-%d").to_string();
     let dir = if fs::create_dir_all(&primary_dir).is_ok() {
         primary_dir
@@ -191,7 +212,6 @@ pub fn log_line(level: &str, module: &str, msg: &str) {
 }
 
 pub fn read_recent_logs(max_lines: usize) -> String {
-    let _g = LOG_LOCK.lock();
     let dir = logs_dir();
     let today = Local::now().format("%Y-%m-%d").to_string();
     let today_file = dir.join(format!("folio-{}.log", today));
@@ -214,8 +234,18 @@ pub fn read_recent_logs(max_lines: usize) -> String {
     let Some(path) = target else {
         return "暂无运行日志。".to_string();
     };
-    match fs::read_to_string(&path) {
-        Ok(content) => {
+    let Ok(mut file) = File::open(&path) else {
+        return "读取日志失败。".to_string();
+    };
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let tail_bytes: u64 = 64 * 1024;
+    if file_len > tail_bytes {
+        let _ = file.seek(SeekFrom::Start(file_len - tail_bytes));
+    }
+    let mut buf = Vec::new();
+    match file.read_to_end(&mut buf) {
+        Ok(_) => {
+            let content = String::from_utf8_lossy(&buf);
             let lines: Vec<&str> = content.lines().collect();
             let start = lines.len().saturating_sub(max_lines);
             lines[start..].join("\n")

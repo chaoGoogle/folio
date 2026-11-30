@@ -52,7 +52,7 @@
       <!-- Bottom-left Settings + Version -->
       <div class="sidebar-footer">
         <button class="sidebar-version-row" id="btn-jump-settings-update" type="button" title="前往设置检查更新">
-          <span class="version-pill" id="sidebar-version">v0.6.5</span>
+          <span class="version-pill" id="sidebar-version">v0.6.6</span>
           <span class="update-badge hidden" id="sidebar-update-badge">有新版本</span>
         </button>
         <div class="sidebar-bottom-row">
@@ -529,6 +529,19 @@
                   <span class="toggle-track"><span class="toggle-thumb"></span></span>
                 </label>
               </div>
+              <div id="conv-p2w-device-row" class="setting-row hidden" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
+                <div class="setting-info">
+                  <div class="setting-label">飞桨推理计算设备</div>
+                  <div class="setting-desc">检测到 NVIDIA 独显时自动按需安装 CUDA 加速组件并优先使用独显；无独显时自动回退多核 CPU</div>
+                </div>
+                <div style="min-width:240px;">
+                  <select id="conv-p2w-pp-device" class="input">
+                    <option value="auto" selected>自动优先 NVIDIA GPU（推荐）</option>
+                    <option value="gpu">强制 NVIDIA GPU (CUDA)</option>
+                    <option value="cpu">仅使用多核 CPU</option>
+                  </select>
+                </div>
+              </div>
               <div class="form-actions">
                 <span class="field-hint">转换完成后将自动执行 Folio 质量体检（字体、段落、表格/图片溢出与内容完整度）</span>
                 <button class="btn btn-primary" data-run="pdf-to-docx" type="button">转换为 Word</button>
@@ -780,7 +793,7 @@
             <div class="update-meta-grid" style="margin-bottom:12px;">
               <div class="meta-tile">
                 <div class="meta-tile-label">当前已安装版本</div>
-                <div class="meta-tile-val" id="upd-current">v0.6.5</div>
+                <div class="meta-tile-val" id="upd-current">v0.6.6</div>
               </div>
               <div class="meta-tile">
                 <div class="meta-tile-label">远端最新版本</div>
@@ -847,6 +860,19 @@
                     <option value="auto" selected>自动按本机性能分档（推荐）</option>
                     <option value="lite">强制轻量模型（省内存 · CPU 快）</option>
                     <option value="full">强制全量模型（最高精度）</option>
+                  </select>
+                </div>
+              </div>
+            <div class="setting-row" style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
+                <div class="setting-info">
+                  <div class="setting-label">飞桨默认计算设备</div>
+                  <div class="setting-desc">有 NVIDIA 独显时优先启用 CUDA GPU 加速；无独显（核显/纯 CPU）时自动使用多核 CPU 优化推理</div>
+                </div>
+                <div style="min-width:230px;">
+                  <select id="set-pp-device" class="input">
+                    <option value="auto" selected>自动优先 NVIDIA GPU（推荐）</option>
+                    <option value="gpu">强制 NVIDIA GPU (CUDA)</option>
+                    <option value="cpu">仅使用多核 CPU</option>
                   </select>
                 </div>
               </div>
