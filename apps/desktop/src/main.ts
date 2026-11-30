@@ -221,6 +221,7 @@ function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: stri
     if (typeof obj.paragraphs === "number") chips.push(`提取段落：${obj.paragraphs} 段`);
     if (typeof obj.images_compressed === "number") chips.push(`优化图片：${obj.images_compressed} 张`);
     if (typeof obj.removed_comments === "number") chips.push(`清除批注：${obj.removed_comments} 条`);
+    if (typeof obj.renamed_count === "number") chips.push(`已重命名：${obj.renamed_count} 个`);
     if (Array.isArray(obj.items)) chips.push(`匹配文件：${obj.items.length} 个`);
     if (Array.isArray(obj.conflicts)) {
       chips.push(obj.conflicts.length > 0 ? `发现冲突：${obj.conflicts.length} 处` : "无重名冲突");
@@ -873,18 +874,25 @@ async function runTool(action: string) {
     return showResult("result-convert", res.ok, res.ok ? "OFD 转 PDF 完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
-  if (action === "batch-rename") {
+  if (action === "batch-rename" || action === "batch-rename-exec") {
     const dir = val("rename-dir");
     const prefix = val("rename-prefix");
     const start_index = Number(val("rename-start") || "1");
     if (!dir) return showResult("result-convert", false, "请选择目标文件夹。");
-    const res = await callIpc("cmd_preview_batch_rename", {
-      files: [dir],
-      prefix,
-      start_index,
-      index_digits: 3,
-    });
-    return showResult("result-convert", res.ok, res.ok ? "重命名计划预览已生成" : (res.error ?? "执行失败"), res.data);
+    const cmd = action === "batch-rename-exec" ? "cmd_execute_batch_rename" : "cmd_preview_batch_rename";
+    const label = action === "batch-rename-exec" ? "正在安全执行批量重命名…" : "正在扫描文件夹并生成重命名预览…";
+    const res = await runWithProgress("result-convert", label, () =>
+      callIpc(cmd, {
+        files: [dir],
+        prefix,
+        start_index,
+        index_digits: 3,
+      })
+    );
+    const doneMsg = action === "batch-rename-exec"
+      ? "批量重命名执行完成"
+      : "重命名计划预览已生成（确认无冲突后点击「确认执行重命名」）";
+    return showResult("result-convert", res.ok, res.ok ? doneMsg : (res.error ?? "执行失败"), res.data, dir);
   }
 }
 

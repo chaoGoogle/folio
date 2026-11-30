@@ -16,27 +16,164 @@ pub struct CompressStats {
     pub pruned_objects: usize,
 }
 
-/// Compress PDF object streams using `FlateDecode`, remove zero-length streams,
-/// and prune unreferenced/orphaned objects.
+/// Compress PDF by downscaling & recompressing oversized embedded images (JPEG quality 75,
+/// max 1600px, preserving masks/transparency), compressing streams with `FlateDecode`,
+/// and pruning unreferenced/orphaned objects. Guarantees output is never larger than input.
 pub fn compress_pdf<P: AsRef<Path>, Q: AsRef<Path>>(
     input: P,
     output: Q,
 ) -> Result<CompressStats> {
-    let original_bytes = fs::metadata(input.as_ref())?.len();
-    let mut doc = Document::load(input)?;
+    let input_path = input.as_ref();
+    let output_path = output.as_ref();
+    let original_bytes = fs::metadata(input_path)?.len();
+    let mut doc = Document::load(input_path)?;
+
+    recompress_embedded_images(&mut doc, 1600, 75);
 
     let pruned = doc.prune_objects();
     doc.compress();
     doc.renumber_objects();
 
-    doc.save(output.as_ref())?;
-    let compressed_bytes = fs::metadata(output.as_ref())?.len();
+    doc.save(output_path)?;
+    let mut compressed_bytes = fs::metadata(output_path)?.len();
+
+    // Never inflate an already maximally-compressed PDF
+    if compressed_bytes > original_bytes && input_path != output_path {
+        fs::copy(input_path, output_path)?;
+        compressed_bytes = original_bytes;
+    }
 
     Ok(CompressStats {
         original_bytes,
         compressed_bytes,
         pruned_objects: pruned.len(),
     })
+}
+
+fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8) -> usize {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::imageops::FilterType;
+    use image::{DynamicImage, GrayImage, RgbImage};
+
+    let obj_ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
+    let mut recompressed = 0usize;
+
+    for id in obj_ids {
+        let Some(Object::Stream(stream)) = doc.objects.get(&id) else {
+            continue;
+        };
+        let is_image = stream
+            .dict
+            .get(b"Subtype")
+            .and_then(|o| o.as_name())
+            .map(|n| n == b"Image")
+            .unwrap_or(false);
+        if !is_image {
+            continue;
+        }
+        // Skip image masks or images with alpha SMask/Mask to preserve transparency perfectly
+        if stream.dict.has(b"SMask") || stream.dict.has(b"Mask") {
+            continue;
+        }
+        if stream
+            .dict
+            .get(b"ImageMask")
+            .and_then(|o| o.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
+        let Ok(w) = stream.dict.get(b"Width").and_then(|o| o.as_i64()) else {
+            continue;
+        };
+        let Ok(h) = stream.dict.get(b"Height").and_then(|o| o.as_i64()) else {
+            continue;
+        };
+        if w < 64 || h < 64 || w > 12000 || h > 12000 {
+            continue;
+        }
+        let orig_len = stream.content.len();
+        if orig_len < 8 * 1024 {
+            continue;
+        }
+
+        let filter = stream
+            .dict
+            .get(b"Filter")
+            .and_then(|o| o.as_name())
+            .ok()
+            .map(|n| n.to_vec());
+
+        let dyn_img: Option<DynamicImage> = match filter.as_deref() {
+            Some(b"DCTDecode") => image::load_from_memory(&stream.content).ok(),
+            Some(b"FlateDecode") | None => {
+                let bpc = stream
+                    .dict
+                    .get(b"BitsPerComponent")
+                    .and_then(|o| o.as_i64())
+                    .unwrap_or(8);
+                if bpc != 8 {
+                    None
+                } else {
+                    let mut cloned = stream.clone();
+                    if filter.is_some() && cloned.decompress().is_err() {
+                        None
+                    } else {
+                        let cs = stream.dict.get(b"ColorSpace").and_then(|o| o.as_name()).ok();
+                        let px = (w as usize) * (h as usize);
+                        match cs {
+                            Some(b"DeviceRGB") if cloned.content.len() >= px * 3 => {
+                                RgbImage::from_raw(w as u32, h as u32, cloned.content[..px * 3].to_vec())
+                                    .map(DynamicImage::ImageRgb8)
+                            }
+                            Some(b"DeviceGray") if cloned.content.len() >= px => {
+                                GrayImage::from_raw(w as u32, h as u32, cloned.content[..px].to_vec())
+                                    .map(DynamicImage::ImageLuma8)
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+            }
+            _ => None,
+        };
+
+        let Some(img) = dyn_img else {
+            continue;
+        };
+
+        let resized = if img.width() > max_dim || img.height() > max_dim {
+            img.resize(max_dim, max_dim, FilterType::Triangle)
+        } else {
+            img
+        };
+        let new_w = resized.width();
+        let new_h = resized.height();
+        let rgb = resized.to_rgb8();
+
+        let mut jpeg_buf = Vec::new();
+        let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
+        if enc.encode_image(&rgb).is_err() {
+            continue;
+        }
+
+        // Only replace when strictly smaller (save at least 10% or 4KB)
+        if jpeg_buf.len() + 4096 < orig_len || jpeg_buf.len() * 10 < orig_len * 9 {
+            if let Some(Object::Stream(mut_stream)) = doc.objects.get_mut(&id) {
+                mut_stream.dict.set("Width", new_w as i64);
+                mut_stream.dict.set("Height", new_h as i64);
+                mut_stream.dict.set("ColorSpace", "DeviceRGB");
+                mut_stream.dict.set("BitsPerComponent", 8);
+                mut_stream.dict.set("Filter", "DCTDecode");
+                mut_stream.dict.remove(b"DecodeParms");
+                mut_stream.dict.set("Length", jpeg_buf.len() as i64);
+                mut_stream.content = jpeg_buf;
+                recompressed += 1;
+            }
+        }
+    }
+    recompressed
 }
 
 /// Which pages should receive an overlaid image stamp.

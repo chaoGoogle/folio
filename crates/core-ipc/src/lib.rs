@@ -260,9 +260,9 @@ pub struct BatchRenameReq {
     pub index_digits: usize,
 }
 
-pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
+fn expand_batch_paths(files: Vec<String>) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    for raw in req.files {
+    for raw in files {
         let p = PathBuf::from(raw);
         if p.is_dir() {
             if let Ok(entries) = std::fs::read_dir(&p) {
@@ -278,6 +278,11 @@ pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::
             paths.push(p);
         }
     }
+    paths
+}
+
+pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenamePreview> {
+    let paths = expand_batch_paths(req.files);
     let rule = core_batch::BatchRenameRule {
         prefix: req.prefix,
         start_index: req.start_index,
@@ -286,6 +291,20 @@ pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::
     };
     match core_batch::preview_batch_rename(&paths, &rule) {
         Ok(p) => IpcResponse::success(p),
+        Err(e) => IpcResponse::fail(e),
+    }
+}
+
+pub fn ipc_execute_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenameReport> {
+    let paths = expand_batch_paths(req.files);
+    let rule = core_batch::BatchRenameRule {
+        prefix: req.prefix,
+        start_index: req.start_index,
+        index_digits: req.index_digits,
+        ..Default::default()
+    };
+    match core_batch::execute_batch_rename(&paths, &rule) {
+        Ok(rep) => IpcResponse::success(rep),
         Err(e) => IpcResponse::fail(e),
     }
 }

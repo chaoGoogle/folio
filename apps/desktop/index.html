@@ -633,8 +633,11 @@
                 </div>
               </div>
               <div class="form-actions">
-                <span class="field-hint">先预览重命名映射并自动检测重名冲突，确认后再执行</span>
-                <button class="btn btn-primary" data-run="batch-rename" type="button">预览重命名计划</button>
+                <span class="field-hint">先预览重命名映射并自动检测重名冲突，确认无误后点击执行</span>
+                <div style="display:flex;gap:8px;">
+                  <button class="btn" data-run="batch-rename" type="button">预览重命名计划</button>
+                  <button class="btn btn-primary" data-run="batch-rename-exec" type="button">确认执行重命名</button>
+                </div>
               </div>
             </div>
 

@@ -988,6 +988,24 @@ async fn cmd_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch
     .await
 }
 
+#[tauri::command]
+async fn cmd_execute_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::BatchRenameReport> {
+    blocking(move || {
+        let started = Instant::now();
+        let inputs = req.files.clone();
+        let out_dir = inputs.first().cloned().unwrap_or_default();
+        let res = ipc_execute_batch_rename(req);
+        let summary = res
+            .data
+            .as_ref()
+            .map(|r| format!("成功重命名 {} 个文件", r.renamed_count))
+            .unwrap_or_default();
+        record_tool_run("batch-rename", "批量重命名执行", inputs, out_dir, started, &res, summary);
+        res
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     storage::log_line("INFO", "app", &format!("Folio v{} 启动", APP_VERSION));
@@ -1088,7 +1106,8 @@ pub fn run() {
             cmd_pdf_to_markdown,
             cmd_pdf_to_docx,
             cmd_ofd_to_pdf,
-            cmd_preview_batch_rename
+            cmd_preview_batch_rename,
+            cmd_execute_batch_rename
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
