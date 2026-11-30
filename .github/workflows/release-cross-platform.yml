@@ -245,64 +245,73 @@ jobs:
           if-no-files-found: error
 
 
-  build-ppstructure-plugin:
+  build-ocr-plugin:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Build Portable Windows x64 PaddleOCR PP-StructureV3 Runtime
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Native Windows x64 ONNX Runtime (DirectML) + PP-OCRv4 Plugin
         shell: pwsh
         run: |
-          $stageDir = "$env:RUNNER_TEMP\ppstructure_stage"
+          $ErrorActionPreference = "Stop"
+          $stageDir = "$env:RUNNER_TEMP\ocr_stage"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-          Write-Host "Downloading official Python 3.11.9 Windows embeddable package..."
-          $pyZip = "$env:RUNNER_TEMP\python-3.11.9-embed-amd64.zip"
-          curl.exe -sSLf "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip" -o $pyZip
-          Expand-Archive -Path $pyZip -DestinationPath $stageDir -Force
-          Remove-Item $pyZip -Force -ErrorAction SilentlyContinue
+          Write-Host "1. Downloading Microsoft.ML.OnnxRuntime.DirectML 1.24.4..."
+          $ortPkg = "$env:RUNNER_TEMP\ort_dml.nupkg"
+          curl.exe -sSLf "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg" -o $ortPkg
+          $ortDir = "$env:RUNNER_TEMP\ort_dml_unpack"
+          Expand-Archive -Path $ortPkg -DestinationPath $ortDir -Force
+          Copy-Item (Join-Path $ortDir "runtimes\win-x64\native\onnxruntime.dll") -Destination (Join-Path $stageDir "onnxruntime.dll") -Force
+          Remove-Item $ortPkg, $ortDir -Recurse -Force -ErrorAction SilentlyContinue
 
-          # Enable site-packages & local script directory in python311._pth
-          $pthFile = Join-Path $stageDir "python311._pth"
-          $pthContent = (Get-Content $pthFile -Raw) -replace '#import site', "Lib\site-packages`n.`nimport site"
-          Set-Content -Path $pthFile -Value $pthContent -Encoding ASCII
+          Write-Host "2. Downloading Apache-2.0 PP-OCRv4 ONNX models and dictionary..."
+          curl.exe -sSLf "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx" -o (Join-Path $stageDir "ch_PP-OCRv4_det_infer.onnx")
+          curl.exe -sSLf "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx" -o (Join-Path $stageDir "ch_PP-OCRv4_rec_infer.onnx")
+          curl.exe -sSLf "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt" -o (Join-Path $stageDir "ppocr_keys_v1.txt")
 
-          $pyExe = Join-Path $stageDir "python.exe"
-          $getPip = "$env:RUNNER_TEMP\get-pip.py"
-          curl.exe -sSLf "https://bootstrap.pypa.io/get-pip.py" -o $getPip
-          & $pyExe $getPip --no-warn-script-location
+          Write-Host "3. Generating crisp Windows test scan image and running REAL Rust core-ocr E2E test..."
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object System.Drawing.Bitmap 1000, 500
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.Clear([System.Drawing.Color]::White)
+          $fBig = New-Object System.Drawing.Font("Arial", 32, [System.Drawing.FontStyle]::Bold)
+          $fBody = New-Object System.Drawing.Font("Arial", 22)
+          $brush = [System.Drawing.Brushes]::Black
+          $g.DrawString("Folio Native ONNX OCR Report", $fBig, $brush, 60, 50)
+          $g.DrawString("Pure Rust DirectML PP-OCRv4 Verification PASS", $fBody, $brush, 60, 140)
+          $g.DrawString("Engine: ONNX Runtime DirectML", $fBody, $brush, 60, 220)
+          $g.DrawString("Status: READY", $fBody, $brush, 560, 220)
+          $g.Dispose()
+          $testImg = "$env:RUNNER_TEMP\folio_ocr_smoke.png"
+          $bmp.Save($testImg, [System.Drawing.Imaging.ImageFormat]::Png)
+          $bmp.Dispose()
+
+          $env:FOLIO_OCR_TEST_DIR = $stageDir
+          $env:FOLIO_OCR_TEST_IMG = $testImg
+          cargo test -p core-ocr -- test_native_ocr_e2e_when_env_provided --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "Installing PaddlePaddle (CPU) + paddleocr[doc-parser] + pypdfium2 + python-docx + beautifulsoup4..."
-          & $pyExe -m pip install --no-cache-dir --no-warn-script-location paddlepaddle "paddleocr[doc-parser]" pypdfium2 python-docx beautifulsoup4
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          Copy-Item "scripts\pp_structure_worker.py" (Join-Path $stageDir "pp_structure_worker.py") -Force
-          Set-Content -Path (Join-Path $stageDir ".folio_pp_ver") -Value "v2-doc-parser-nomkldnn" -Encoding ASCII
-
-          Write-Host "Running Windows x64 REAL E2E PDF->DOCX test on portable PP-StructureV3 runtime..."
-          & $pyExe "scripts\test_ppstructure_e2e.py" $stageDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          # Prune __pycache__ and pip cache to reduce archive size
-          Get-ChildItem -Path $stageDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-
+          Write-Host "4. Packaging folio-ocr-win-x64.zip..."
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          $outZip = (Resolve-Path "dist").Path + "\folio-ppstructurev3-win-x64.zip"
+          $outZip = (Resolve-Path "dist").Path + "\folio-ocr-win-x64.zip"
           if (Test-Path $outZip) { Remove-Item $outZip -Force }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $outZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
           $sizeMB = [math]::Round((Get-Item $outZip).Length / 1MB, 2)
-          Write-Host "Packaged folio-ppstructurev3-win-x64.zip ($sizeMB MB)"
+          Write-Host "Packaged folio-ocr-win-x64.zip ($sizeMB MB)"
 
-      - name: Upload PP-StructureV3 Plugin Artifact
+      - name: Upload Native OCR Plugin Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: folio-ppstructurev3-win-x64
-          path: dist/folio-ppstructurev3-win-x64.zip
+          name: folio-ocr-win-x64
+          path: dist/folio-ocr-win-x64.zip
           if-no-files-found: error
 
   publish-release:
-    needs: [build-matrix, build-x2t-plugin, build-ppstructure-plugin]
+    needs: [build-matrix, build-x2t-plugin, build-ocr-plugin]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7

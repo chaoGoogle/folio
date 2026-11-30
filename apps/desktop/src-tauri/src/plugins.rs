@@ -5,19 +5,18 @@
 
 use crate::storage;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{copy, BufRead, BufReader, Read, Write};
+use std::io::{copy, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MIN_X2T_BIN_BYTES: u64 = 5 * 1024 * 1024;
 const MIN_X2T_ZIP_BYTES: u64 = 10 * 1024 * 1024;
-const MIN_PP_ZIP_BYTES: u64 = 20 * 1024 * 1024;
-const PP_RUNTIME_STAMP: &str = "v2-doc-parser-nomkldnn";
+const MIN_OCR_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 const GITHUB_REPO: &str = "chaoGoogle/folio";
 const EMBEDDED_PP_WORKER_PY: &str = include_str!("../../../../scripts/pp_structure_worker.py");
 
@@ -462,39 +461,9 @@ pub struct SystemUsage {
     pub paddle_cuda_enabled: bool,
 }
 
-/// 判断是否 `paddle cuda installed`（所属模块：`plugins`）。
+/// 判断原生 ONNX Runtime DirectML 显卡加速引擎是否已安装就绪。
 pub fn is_paddle_cuda_installed() -> bool {
-    if !ppstructure_python_path().is_file() {
-        return false;
-    }
-    let pp_dir = ppstructure_dir();
-    if pp_dir.join(".folio_pp_cuda").is_file() {
-        return true;
-    }
-    let site_packages = pp_dir.join("Lib").join("site-packages");
-    if let Ok(entries) = fs::read_dir(site_packages.join("paddle").join("libs")) {
-        for e in entries.flatten() {
-            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if n.contains("cudart") || n.contains("cublas") {
-                return true;
-            }
-        }
-    }
-    // Paddle 3.x GPU wheels install CUDA DLLs under site-packages/nvidia/*/bin/
-    if let Ok(nv_dirs) = fs::read_dir(site_packages.join("nvidia")) {
-        for d in nv_dirs.flatten() {
-            let bin_dir = d.path().join("bin");
-            if let Ok(files) = fs::read_dir(&bin_dir) {
-                for f in files.flatten() {
-                    let n = f.file_name().to_string_lossy().to_ascii_lowercase();
-                    if n.starts_with("cudart64_") || n.starts_with("cublas64_") {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    cfg!(target_os = "windows") && verify_native_ocr().is_ok()
 }
 
 /// 获取 `system usage`（所属模块：`plugins`）。
@@ -616,64 +585,26 @@ fn x2t_archive_filename() -> &'static str {
     }
 }
 
-/// 执行 `ppstructure dir` 内部处理逻辑（所属模块：`plugins`）。
-pub fn ppstructure_dir() -> PathBuf {
-    plugins_dir().join("pp-structurev3")
+/// 返回原生 ONNX Runtime OCR 插件安装目录。
+pub fn native_ocr_dir() -> PathBuf {
+    plugins_dir().join("native-ocr")
 }
 
-/// 执行 `ppstructure python path` 内部处理逻辑（所属模块：`plugins`）。
-pub fn ppstructure_python_path() -> PathBuf {
+/// 返回 ONNX Runtime 动态库文件路径（Windows 为 `onnxruntime.dll`）。
+pub fn native_ocr_dll_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        ppstructure_dir().join("python.exe")
+        native_ocr_dir().join("onnxruntime.dll")
     }
     #[cfg(not(target_os = "windows"))]
     {
-        ppstructure_dir().join("bin").join("python3")
+        native_ocr_dir().join("libonnxruntime.so")
     }
 }
 
-/// 执行 `ppstructure worker path` 内部处理逻辑（所属模块：`plugins`）。
-pub fn ppstructure_worker_path() -> PathBuf {
-    ppstructure_dir().join("pp_structure_worker.py")
-}
-
-/// 执行 `ppstructure models dir` 内部处理逻辑（所属模块：`plugins`）。
-pub fn ppstructure_models_dir() -> PathBuf {
-    let new_dir = plugins_dir().join("pp-structurev3-models");
-    let legacy_dir = ppstructure_dir().join("models");
-    if !new_dir.exists() && legacy_dir.is_dir() {
-        if fs::rename(&legacy_dir, &new_dir).is_ok() {
-            storage::log_line("INFO", "plugins", "已迁移飞桨大模型缓存目录至独立路径以防升级清空");
-            return new_dir;
-        }
-        return legacy_dir;
-    }
-    new_dir
-}
-
-/// 同步 `pp worker script`（所属模块：`plugins`）。
-pub fn sync_pp_worker_script() -> Result<PathBuf, String> {
-    let worker = ppstructure_worker_path();
-    let needs_write = match fs::read_to_string(&worker) {
-        Ok(existing) => existing != EMBEDDED_PP_WORKER_PY,
-        Err(_) => true,
-    };
-    if needs_write {
-        if let Some(parent) = worker.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("创建飞桨脚本目录失败: {}", e))?;
-        }
-        fs::write(&worker, EMBEDDED_PP_WORKER_PY)
-            .map_err(|e| format!("同步最新飞桨转换脚本失败: {}", e))?;
-        storage::log_line("INFO", "plugins", "已自动同步最新内置 pp_structure_worker.py（无需重下运行时）");
-    }
-    Ok(worker)
-}
-
-/// 执行 `ppstructure archive filename` 内部处理逻辑（所属模块：`plugins`）。
-fn ppstructure_archive_filename() -> &'static str {
-    "folio-ppstructurev3-win-x64.zip"
+/// 返回原生 ONNX OCR 插件压缩包文件名。
+fn native_ocr_archive_filename() -> &'static str {
+    "folio-ocr-win-x64.zip"
 }
 
 /// 执行 `dir size bytes` 内部处理逻辑（所属模块：`plugins`）。
@@ -1065,81 +996,56 @@ where
     Ok(verified)
 }
 
-/// 检查并分析 `pp models inner`（所属模块：`plugins`）。
-fn inspect_pp_models_inner(prune: bool) -> (usize, u64, usize) {
-    let official_dir = ppstructure_models_dir().join("official_models");
-    if !official_dir.is_dir() {
-        return (0, 0, 0);
-    }
-    let allow_prune = prune && ACTIVE_PP_CONVERTS.load(Ordering::SeqCst) == 0;
-    let mut valid_count = 0usize;
-    let mut valid_bytes = 0u64;
-    let mut pruned_count = 0usize;
+static NATIVE_OCR_CACHE: OnceLock<Mutex<Option<(String, core_ocr::NativeOcrEngine)>>> = OnceLock::new();
 
-    if let Ok(entries) = fs::read_dir(&official_dir) {
-        for entry in entries.flatten() {
-            let mdir = entry.path();
-            if !mdir.is_dir() {
-                continue;
-            }
-            let has_weights = mdir.join("inference.pdiparams").metadata().map(|m| m.len() > 50 * 1024).unwrap_or(false)
-                || fs::read_dir(&mdir)
-                    .ok()
-                    .map(|it| {
-                        it.flatten().any(|f| {
-                            let n = f.file_name().to_string_lossy().to_ascii_lowercase();
-                            (n.ends_with(".pdiparams") || n.ends_with(".onnx") || n.ends_with(".safetensors"))
-                                && f.metadata().map(|m| m.len() > 50 * 1024).unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false);
-            let has_cfg = mdir.join("inference.json").is_file()
-                || mdir.join("inference.pdmodel").is_file()
-                || mdir.join("inference.yml").is_file();
-            if has_weights && has_cfg {
-                valid_count += 1;
-                valid_bytes = valid_bytes.saturating_add(dir_size_bytes(&mdir));
-            } else if allow_prune {
-                pruned_count += 1;
-                let _ = fs::remove_dir_all(&mdir);
-                storage::log_line("WARN", "plugins", &format!("已清理残缺的飞桨模型目录: {}", mdir.display()));
-            }
-        }
-    }
-    (valid_count, valid_bytes, pruned_count)
+/// 获取进程内热缓存的原生 ONNX OCR 引擎互斥槽位（避免重复加载模型）。
+fn native_ocr_cache() -> &'static Mutex<Option<(String, core_ocr::NativeOcrEngine)>> {
+    NATIVE_OCR_CACHE.get_or_init(|| Mutex::new(None))
 }
 
-/// 校验已缓存的飞桨大模型权重目录（仅在无活跃转换时自动清理残缺模型文件夹）
-pub fn inspect_and_prune_pp_models() -> (usize, u64, usize) {
-    inspect_pp_models_inner(true)
+/// 释放进程内热缓存的原生 OCR 引擎以解除模型与 DLL 文件占用。
+pub fn release_native_ocr_engine() {
+    if let Ok(mut guard) = native_ocr_cache().lock() {
+        guard.take();
+    }
 }
 
-/// 校验 `ppstructure`（所属模块：`plugins`）。
-pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
-    let py = ppstructure_python_path();
-    let worker = ppstructure_worker_path();
-    let stamp = ppstructure_dir().join(".folio_pp_ver");
-    if !py.is_file() || !worker.is_file() {
-        return Err("PaddleOCR PP-StructureV3 深度排版引擎尚未安装".to_string());
+/// 校验原生 ONNX Runtime OCR 插件（动态库、PP-OCRv4 检测/识别模型与字典）是否完整。
+pub fn verify_native_ocr() -> Result<core_ocr::OcrEngineConfig, String> {
+    let dir = native_ocr_dir();
+    let dll = native_ocr_dll_path();
+    let det = dir.join("ch_PP-OCRv4_det_infer.onnx");
+    let rec = dir.join("ch_PP-OCRv4_rec_infer.onnx");
+    let dict = dir.join("ppocr_keys_v1.txt");
+
+    if !dll.is_file() {
+        return Err("原生 ONNX OCR 引擎尚未安装（缺少 onnxruntime 动态库）".to_string());
     }
-    let stamp_ok = fs::read_to_string(&stamp)
-        .map(|s| s.trim() == PP_RUNTIME_STAMP)
-        .unwrap_or(false);
-    if !stamp_ok {
-        return Err("检测到旧版飞桨插件缺少 doc-parser 依赖，需要自动更新插件包".to_string());
+    let det_ok = fs::metadata(&det).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false);
+    let rec_ok = fs::metadata(&rec).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
+    let dict_ok = fs::metadata(&dict).map(|m| m.len() > 10 * 1024).unwrap_or(false);
+    if !det_ok || !rec_ok || !dict_ok {
+        return Err("原生 ONNX OCR 插件模型权重不完整，请重新下载".to_string());
     }
-    Ok((py, worker))
+    Ok(core_ocr::OcrEngineConfig {
+        dll_path: dll,
+        det_model_path: det,
+        rec_model_path: rec,
+        dict_path: dict,
+        device_mode: "auto".to_string(),
+        cpu_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8),
+    })
 }
 
-/// 删除 `ppstructure`（所属模块：`plugins`）。
-pub fn delete_ppstructure() -> Result<(), String> {
-    shutdown_pp_daemon();
-    if is_plugin_downloading("pp-structurev3") {
-        return Err("飞桨 PP-StructureV3 正在下载中，请等待完成后再删除".to_string());
+/// 卸载并清理原生 ONNX Runtime OCR 插件目录及临时文件。
+pub fn delete_native_ocr() -> Result<(), String> {
+    if is_plugin_downloading("native-ocr") {
+        return Err("原生 ONNX OCR 引擎正在下载中，请等待完成后再删除".to_string());
     }
-    let dir = ppstructure_dir();
-    let part_zip = plugins_dir().join("pp-structurev3.zip.part");
-    let staging_dir = plugins_dir().join("pp-structurev3.staging");
+    release_native_ocr_engine();
+    let dir = native_ocr_dir();
+    let part_zip = plugins_dir().join("native-ocr.zip.part");
+    let staging_dir = plugins_dir().join("native-ocr.staging");
     if part_zip.exists() {
         let _ = fs::remove_file(&part_zip);
     }
@@ -1148,50 +1054,48 @@ pub fn delete_ppstructure() -> Result<(), String> {
     }
     if dir.exists() {
         fs::remove_dir_all(&dir)
-            .map_err(|e| format!("删除 PaddleOCR PP-StructureV3 插件失败（可能正被占用）: {}", e))?;
-        storage::log_line(
-            "INFO",
-            "plugins",
-            &format!("已删除 PaddleOCR PP-StructureV3 插件: {}", dir.display()),
-        );
+            .map_err(|e| format!("删除原生 ONNX OCR 插件失败（可能正被占用）: {}", e))?;
+        storage::log_line("INFO", "plugins", &format!("已删除原生 ONNX OCR 插件: {}", dir.display()));
+    }
+    // 顺手清理旧版遗留的 Python 飞桨目录释放磁盘空间
+    let legacy_pp = plugins_dir().join("pp-structurev3");
+    if legacy_pp.exists() {
+        let _ = fs::remove_dir_all(&legacy_pp);
     }
     Ok(())
 }
 
-/// 下载并安装 `ppstructure with progress`（所属模块：`plugins`）。
-pub fn install_ppstructure_with_progress<F>(
+/// 按需下载、解压并校验原生 ONNX Runtime (DirectML) OCR 插件包。
+pub fn install_native_ocr_with_progress<F>(
     use_cn_mirror: bool,
     mut on_progress: F,
-) -> Result<(PathBuf, PathBuf), String>
+) -> Result<core_ocr::OcrEngineConfig, String>
 where
     F: FnMut(PluginProgressEvent),
 {
-    if let Ok(pair) = verify_ppstructure() {
+    if let Ok(cfg) = verify_native_ocr() {
         on_progress(PluginProgressEvent {
-            id: "pp-structurev3".to_string(),
+            id: "native-ocr".to_string(),
             phase: "done".to_string(),
             percent: 100,
             downloaded_bytes: 0,
             total_bytes: 0,
         });
-        return Ok(pair);
+        return Ok(cfg);
     }
     download_and_extract_zip(
-        "pp-structurev3",
-        ppstructure_archive_filename(),
-        MIN_PP_ZIP_BYTES,
-        280 * 1024 * 1024,
-        &["pp-structurev3/"],
-        &ppstructure_dir(),
+        "native-ocr",
+        native_ocr_archive_filename(),
+        MIN_OCR_ZIP_BYTES,
+        28 * 1024 * 1024,
+        &["native-ocr/", "ocr/"],
+        &native_ocr_dir(),
         use_cn_mirror,
         &mut on_progress,
     )?;
-    fs::write(ppstructure_dir().join(".folio_pp_ver"), PP_RUNTIME_STAMP)
-        .map_err(|e| format!("写入飞桨插件版本标记失败: {}", e))?;
-    let _ = sync_pp_worker_script()?;
-    let verified = verify_ppstructure()?;
+    let verified = verify_native_ocr()?;
     let ev = PluginProgressEvent {
-        id: "pp-structurev3".to_string(),
+        id: "native-ocr".to_string(),
         phase: "done".to_string(),
         percent: 100,
         downloaded_bytes: 0,
@@ -1199,425 +1103,86 @@ where
     };
     record_download_progress(&ev);
     on_progress(ev);
-    storage::log_line(
-        "INFO",
-        "plugins",
-        &format!("PaddleOCR PP-StructureV3 便携运行时安装完成: {}", verified.0.display()),
-    );
+    storage::log_line("INFO", "plugins", &format!("原生 ONNX OCR 插件安装完成: {}", verified.dll_path.display()));
     Ok(verified)
 }
 
-/// 为已检测到 NVIDIA 独显的机器按需安装飞桨 CUDA GPU 加速版（无需重装主包）
-pub fn upgrade_ppstructure_to_cuda_with_progress<F>(mut on_progress: F) -> Result<(), String>
-where
-    F: FnMut(PluginProgressEvent),
-{
-    let (has_nv, gpu_name, cuda_ver) = detect_nvidia_gpu();
-    if !has_nv {
-        return Err("未检测到 NVIDIA 独立显卡，无法启用 CUDA GPU 加速（将继续使用多核 CPU 推理）".to_string());
-    }
-    let (py, worker) = verify_ppstructure()?;
-    let _guard = ActiveDownloadGuard::acquire("pp-structurev3")?;
-    let mut emit = |phase: &str, percent: u8| {
-        let ev = PluginProgressEvent {
-            id: "pp-structurev3".to_string(),
-            phase: phase.to_string(),
-            percent,
-            downloaded_bytes: 0,
-            total_bytes: 0,
-        };
-        record_download_progress(&ev);
-        on_progress(ev);
-    };
-
-    shutdown_pp_daemon();
-    let major_minor: f32 = cuda_ver.parse::<f32>().unwrap_or(11.8);
-    let gpu_lower = gpu_name.to_ascii_lowercase();
-    let is_rtx50 = gpu_lower.contains("rtx 50")
-        || gpu_lower.contains("5060")
-        || gpu_lower.contains("5070")
-        || gpu_lower.contains("5080")
-        || gpu_lower.contains("5090");
-    let (cuda_tag, index_url) = if is_rtx50 || major_minor >= 12.8 {
-        ("cu129", "https://www.paddlepaddle.org.cn/packages/stable/cu129/")
-    } else if major_minor >= 12.6 {
-        ("cu126", "https://www.paddlepaddle.org.cn/packages/stable/cu126/")
-    } else {
-        ("cu118", "https://www.paddlepaddle.org.cn/packages/stable/cu118/")
-    };
-    storage::log_line(
-        "INFO",
-        "plugins",
-        &format!("开始为 NVIDIA {} (CUDA {}) 安装飞桨 GPU 版 ({})", gpu_name, cuda_ver, cuda_tag),
-    );
-    emit("connecting", 5);
-
-    // Step 1: Cleanly uninstall CPU paddlepaddle first so it never conflicts with paddlepaddle-gpu
-    let mut uninst = Command::new(&py);
-    uninst
-        .current_dir(ppstructure_dir())
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1")
-        .args(["-m", "pip", "uninstall", "-y", "paddlepaddle"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        uninst.creation_flags(0x0800_0000);
-    }
-    let _ = uninst.output();
-    emit("downloading", 10);
-
-    // Step 2: Install paddlepaddle-gpu with Paddle CUDA index + PyPI/Tsinghua extra index for nvidia-* deps
-    let mut cmd = Command::new(&py);
-    cmd.current_dir(ppstructure_dir())
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1")
-        .args([
-            "-m",
-            "pip",
-            "install",
-            "--no-cache-dir",
-            "--no-warn-script-location",
-            "paddlepaddle-gpu",
-            "-i",
-            index_url,
-            "--extra-index-url",
-            "https://pypi.tuna.tsinghua.edu.cn/simple",
-            "--extra-index-url",
-            "https://pypi.org/simple",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动飞桨 CUDA 加速安装进程失败: {}", e))?;
-
-    let (tx, rx) = mpsc::channel::<(bool, String)>();
-    if let Some(out) = child.stdout.take() {
-        let tx_out = tx.clone();
-        std::thread::spawn(move || pump_lossy_lines(out, false, tx_out));
-    }
-    if let Some(err) = child.stderr.take() {
-        let tx_err = tx.clone();
-        std::thread::spawn(move || pump_lossy_lines(err, true, tx_err));
-    }
-    drop(tx);
-
-    let mut pct: u8 = 10;
-    let mut err_tail: VecDeque<String> = VecDeque::with_capacity(64);
-    for (is_err, line) in rx {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if is_err {
-            if err_tail.len() >= 64 {
-                err_tail.pop_front();
-            }
-            err_tail.push_back(t.to_string());
-        }
-        let lower = t.to_ascii_lowercase();
-        if lower.contains("downloading") {
-            pct = (pct + 6).min(68);
-            emit("downloading", pct);
-        } else if lower.contains("installing collected") || lower.contains("unpacking") {
-            pct = (pct + 10).min(88);
-            emit("extracting", pct);
-        }
-    }
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("等待 CUDA 加速安装结束失败: {}", e))?;
-    if !status.success() {
-        let detail = err_tail.back().map(|s| s.as_str()).unwrap_or("pip 安装失败");
-        return Err(format!("安装飞桨 NVIDIA CUDA 加速版失败: {}", detail));
-    }
-
-    emit("extracting", 94);
-    let _ = sync_pp_worker_script();
-    let mut chk = Command::new(&py);
-    chk.current_dir(ppstructure_dir())
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1")
-        .arg(&worker)
-        .arg("--self-check");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        chk.creation_flags(0x0800_0000);
-    }
-    let chk_out = chk
-        .output()
-        .map_err(|e| format!("校验 CUDA 加速环境失败: {}", e))?;
-    let stdout_s = String::from_utf8_lossy(&chk_out.stdout);
-    if !chk_out.status.success() || !stdout_s.contains("cuda=True") {
-        return Err(format!(
-            "飞桨 GPU 包已安装但 CUDA 自检未通过（请确认 NVIDIA 驱动为最新）：{}",
-            stdout_s.trim()
-        ));
-    }
-    fs::write(ppstructure_dir().join(".folio_pp_cuda"), cuda_tag)
-        .map_err(|e| format!("写入 CUDA 加速标记失败: {}", e))?;
-    emit("done", 100);
-    storage::log_line("INFO", "plugins", &format!("飞桨 NVIDIA GPU ({}) 加速已就绪", cuda_tag));
-    Ok(())
-}
-
-/// 流式读取并转发 `lossy lines`（所属模块：`plugins`）。
-fn pump_lossy_lines<R: Read>(reader: R, is_stderr: bool, tx: mpsc::Sender<(bool, String)>) {
-    let mut br = BufReader::new(reader);
-    let mut buf = Vec::with_capacity(512);
-    loop {
-        buf.clear();
-        match br.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buf);
-                for seg in text.split('\r') {
-                    let s = seg.trim();
-                    if !s.is_empty() && tx.send((is_stderr, s.to_string())).is_err() {
-                        return;
-                    }
-                }
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-struct PpDaemon {
-    child: Child,
-    stdin: ChildStdin,
-    rx: mpsc::Receiver<(bool, String)>,
-    worker_path: PathBuf,
-}
-
-static PP_DAEMON: OnceLock<Mutex<Option<PpDaemon>>> = OnceLock::new();
-
-/// 执行 `pp daemon slot` 内部处理逻辑（所属模块：`plugins`）。
-fn pp_daemon_slot() -> &'static Mutex<Option<PpDaemon>> {
-    PP_DAEMON.get_or_init(|| Mutex::new(None))
-}
-
-/// 优雅关闭 `pp daemon`（所属模块：`plugins`）。
-pub fn shutdown_pp_daemon() {
-    if let Ok(mut guard) = pp_daemon_slot().lock() {
-        if let Some(mut d) = guard.take() {
-            let _ = writeln!(d.stdin, "QUIT");
-            let _ = d.stdin.flush();
-            let _ = d.child.kill();
-            let _ = d.child.wait();
-        }
-    }
-}
-
-/// 启动子进程 `pp daemon`（所属模块：`plugins`）。
-fn spawn_pp_daemon(py: &Path, worker: &Path, models_dir: &Path, use_cn_mirror: bool) -> Result<PpDaemon, String> {
-    let mut cmd = Command::new(py);
-    cmd.current_dir(ppstructure_dir())
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1")
-        .env("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
-        .env("DISABLE_MODEL_SOURCE_CHECK", "True")
-        .env("PADDLE_PDX_HUGGING_FACE_ENDPOINT", "https://hf-mirror.com")
-        .env("FLAGS_use_mkldnn", "0")
-        .arg("-u")
-        .arg(worker)
-        .arg("serve")
-        .arg("--models-dir")
-        .arg(models_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if use_cn_mirror {
-        cmd.env("PADDLE_PDX_MODEL_SOURCE", "BOS");
-        cmd.arg("--cn-mirror");
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动 PaddleOCR PP-StructureV3 常驻引擎失败: {}", e))?;
-
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "无法接管飞桨常驻引擎标准输入".to_string())?;
-    let (tx, rx) = mpsc::channel::<(bool, String)>();
-    if let Some(out) = child.stdout.take() {
-        let tx_out = tx.clone();
-        std::thread::spawn(move || pump_lossy_lines(out, false, tx_out));
-    }
-    if let Some(err) = child.stderr.take() {
-        let tx_err = tx.clone();
-        std::thread::spawn(move || pump_lossy_lines(err, true, tx_err));
-    }
-    drop(tx);
-
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let remain = deadline.saturating_duration_since(Instant::now());
-        if remain.is_zero() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("飞桨常驻引擎初始化超时".to_string());
-        }
-        match rx.recv_timeout(remain) {
-            Ok((false, line)) if line.trim() == "FOLIO_DAEMON_READY" => {
-                return Ok(PpDaemon {
-                    child,
-                    stdin,
-                    rx,
-                    worker_path: worker.to_path_buf(),
-                });
-            }
-            Ok(_) => continue,
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("飞桨常驻引擎启动异常退出".to_string());
-            }
-        }
-    }
-}
-
-/// 执行 `ppstructure convert`（所属模块：`plugins`）。
-pub fn run_ppstructure_convert<F>(
+/// 使用纯 Rust + ONNX Runtime (DirectML/CPU) 原生引擎将扫描件 PDF 转换为可编辑 Word 文档。
+pub fn run_native_ocr_pdf_to_docx<F>(
     input: &Path,
     output: &Path,
-    tier: &str,
     device_mode: &str,
     use_cn_mirror: bool,
     mut on_progress: F,
-) -> Result<String, String>
+) -> Result<(String, Option<String>), String>
 where
     F: FnMut(u8, String),
 {
     let _active = ActiveConvertGuard::enter();
-    let (py, _) = verify_ppstructure()?;
-    let worker = sync_pp_worker_script()?;
-    let models_dir = ppstructure_models_dir();
-    let _ = fs::create_dir_all(&models_dir);
-
-    let effective_dev = match device_mode.trim().to_ascii_lowercase().as_str() {
+    let mut cfg = verify_native_ocr()?;
+    let eff_mode = match device_mode.trim().to_ascii_lowercase().as_str() {
         "gpu" => "gpu",
         "cpu" => "cpu",
         _ => "auto",
     };
+    cfg.device_mode = eff_mode.to_string();
 
-    let mut guard = pp_daemon_slot()
+    on_progress(12, "正在通过 ONLYOFFICE x2t 将 PDF 渲染为高清页面图像…".to_string());
+    let x2t_bin = ensure_x2t(use_cn_mirror)?;
+    let render_dir = std::env::temp_dir().join(format!(
+        "folio_ocr_pages_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    let _render_guard = TempPathGuard::new(render_dir.clone());
+    let _ = fs::create_dir_all(&render_dir);
+
+    let page_images = core_convert::pdf_to_images_with_x2t(&x2t_bin, input, &render_dir, 150, "png", false)
+        .map_err(|e| format!("渲染 PDF 页面图像失败: {}", e))?;
+    if page_images.is_empty() {
+        return Err("未能从 PDF 渲染出可识别页面图像".to_string());
+    }
+
+    on_progress(
+        32,
+        format!("已渲染 {} 页，正在初始化原生 ONNX Runtime 引擎（零 Python）…", page_images.len()),
+    );
+
+    let mut guard = native_ocr_cache()
         .lock()
-        .map_err(|_| "飞桨引擎状态锁异常".to_string())?;
-
-    let need_spawn = match guard.as_mut() {
-        Some(d) => d.worker_path != worker || d.child.try_wait().ok().flatten().is_some(),
+        .map_err(|_| "原生 OCR 引擎锁异常".to_string())?;
+    let need_load = match guard.as_ref() {
+        Some((cached_mode, _)) => cached_mode != eff_mode,
         None => true,
     };
-    if need_spawn {
-        if let Some(mut old) = guard.take() {
-            let _ = old.child.kill();
-            let _ = old.child.wait();
-        }
-        *guard = Some(spawn_pp_daemon(&py, &worker, &models_dir, use_cn_mirror)?);
+    if need_load {
+        let engine = core_ocr::NativeOcrEngine::load(&cfg).map_err(|e| e.to_string())?;
+        *guard = Some((eff_mode.to_string(), engine));
     }
 
-    let daemon = guard.as_mut().ok_or_else(|| "飞桨常驻引擎未就绪".to_string())?;
-    let payload = serde_json::json!({
-        "input": input.to_string_lossy(),
-        "output": output.to_string_lossy(),
-        "tier": tier,
-        "device": effective_dev,
-        "models_dir": models_dir.to_string_lossy(),
-        "cn_mirror": use_cn_mirror,
-    });
-    if writeln!(daemon.stdin, "{}", payload).is_err() || daemon.stdin.flush().is_err() {
-        // Retry once with a fresh daemon
-        if let Some(mut old) = guard.take() {
-            let _ = old.child.kill();
-            let _ = old.child.wait();
-        }
-        *guard = Some(spawn_pp_daemon(&py, &worker, &models_dir, use_cn_mirror)?);
-        let d2 = guard.as_mut().ok_or_else(|| "飞桨常驻引擎重启失败".to_string())?;
-        writeln!(d2.stdin, "{}", payload).map_err(|e| format!("写入飞桨任务失败: {}", e))?;
-        d2.stdin.flush().map_err(|e| format!("刷新飞桨任务失败: {}", e))?;
+    let (_, engine) = guard.as_mut().ok_or_else(|| "原生 OCR 引擎未就绪".to_string())?;
+    if let Some(reason) = engine.fallback_reason() {
+        on_progress(38, format!("DirectML GPU 不可用（{}），已自动切换多核 CPU 原生推理…", reason));
+    } else if engine.actual_device() == "directml" {
+        on_progress(40, "DirectML 全显卡加速已就绪，开始逐页批处理识别…".to_string());
+    } else {
+        on_progress(40, "多核 CPU 原生推理已就绪，开始逐页识别…".to_string());
     }
 
-    let daemon = guard.as_mut().ok_or_else(|| "飞桨常驻引擎不可用".to_string())?;
-    let mut model_step = 18u8;
-    let mut err_lines: VecDeque<String> = VecDeque::with_capacity(200);
-    let mut last_model_emit = Instant::now() - Duration::from_secs(1);
-    let mut actual_device = "cpu".to_string();
-    let mut job_ok = false;
-    let mut job_err: Option<String> = None;
-
-    for (is_stderr, line) in &daemon.rx {
-        if is_stderr {
-            if err_lines.len() >= 200 {
-                err_lines.pop_front();
-            }
-            err_lines.push_back(line.clone());
-        } else if let Some(json_str) = line.strip_prefix("FOLIO_JOB_OK:") {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str) {
-                if let Some(dev) = v.get("device").and_then(|x| x.as_str()) {
-                    actual_device = dev.to_string();
-                }
-            }
-            job_ok = true;
-            break;
-        } else if let Some(err_str) = line.strip_prefix("FOLIO_JOB_ERR:") {
-            job_err = Some(err_str.trim().to_string());
-            break;
-        }
-
-        if let Some(rest) = line.strip_prefix("FOLIO_PROGRESS:") {
-            if let Some((pct_s, msg)) = rest.split_once(':') {
-                let pct = pct_s.trim().parse::<u8>().unwrap_or(50);
-                on_progress(pct, msg.trim().to_string());
-            }
-        } else if line.contains("Creating model:") {
-            model_step = (model_step + 4).min(48);
-            on_progress(model_step, format!("正在加载/下载飞桨模型：{}", line));
-        } else if (line.contains("Downloading") || line.contains("Fetching") || line.contains("download"))
-            && last_model_emit.elapsed() >= Duration::from_millis(600)
-        {
-            last_model_emit = Instant::now();
-            model_step = (model_step + 1).min(49);
-            let short = if line.chars().count() > 64 {
-                format!("{}…", line.chars().take(64).collect::<String>())
-            } else {
-                line
-            };
-            on_progress(model_step, format!("正在拉取飞桨模型权重：{}", short));
-        }
-    }
-
-    if !job_ok {
-        if let Some(mut broken) = guard.take() {
-            let _ = broken.child.kill();
-            let _ = broken.child.wait();
-        }
-        let detail = job_err
-            .or_else(|| err_lines.iter().rev().find(|l| !l.trim().is_empty()).cloned())
-            .unwrap_or_else(|| "转换输出无效或进程异常退出".to_string());
-        return Err(format!("PaddleOCR PP-StructureV3 深度恢复失败: {}", detail));
-    }
+    let summary = engine
+        .ocr_images_to_docx(&page_images, output, &mut on_progress)
+        .map_err(|e| format!("原生 ONNX OCR 转换失败: {}", e))?;
 
     if !core_convert::is_valid_docx_archive(output) {
-        return Err("PaddleOCR PP-StructureV3 生成的 Word 文档不完整".to_string());
+        return Err("原生 ONNX OCR 生成的 Word 文档不完整".to_string());
     }
-    Ok(actual_device)
+    Ok((summary.actual_device, summary.fallback_reason))
 }
 
-/// 执行 `plugin statuses` 内部处理逻辑（所属模块：`plugins`）。
+/// 汇总返回所有按需扩展插件（ONLYOFFICE x2t 与原生 ONNX OCR）的当前状态。
 pub fn plugin_statuses() -> Vec<PluginStatus> {
     let active_snapshot = active_downloads_map()
         .lock()
@@ -1631,28 +1196,17 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
     let x_size = if x_dir.is_dir() { dir_size_bytes(&x_dir) } else { 0 };
     let x_dl = active_snapshot.get("x2t");
 
-    let p_dir = ppstructure_dir();
-    let p_py = ppstructure_python_path();
-    let p_installed = p_py.is_file();
-    let p_valid = verify_ppstructure().is_ok();
-    let p_size = if p_dir.is_dir() { dir_size_bytes(&p_dir) } else { 0 };
-    let p_dl = active_snapshot.get("pp-structurev3");
+    let o_dir = native_ocr_dir();
+    let o_dll = native_ocr_dll_path();
+    let o_installed = o_dll.is_file();
+    let o_valid = verify_native_ocr().is_ok();
+    let o_size = if o_dir.is_dir() { dir_size_bytes(&o_dir) } else { 0 };
+    let o_dl = active_snapshot.get("native-ocr");
 
-    let (pp_models_cnt, pp_models_bytes, _) = inspect_pp_models_inner(false);
-    let cuda_tag = if is_paddle_cuda_installed() { "NVIDIA CUDA GPU" } else { "CPU 多线程" };
-    let pp_detail = if p_valid {
-        if pp_models_cnt > 0 {
-            format!(
-                "运行时已校验（{}） · 已校验 {} 个大模型权重（{:.1} MB）",
-                cuda_tag,
-                pp_models_cnt,
-                pp_models_bytes as f64 / 1048576.0
-            )
-        } else {
-            format!("运行时已校验（{}） · 大模型权重将在首次启用飞桨转换时按需下载校验", cuda_tag)
-        }
+    let ocr_detail = if o_valid {
+        "已校验：ONNX Runtime DirectML（通吃 NVIDIA/AMD/Intel 显卡）+ 离线 PP-OCRv4 模型就绪".to_string()
     } else {
-        "未安装或需升级（含 Python 3.11 + PaddleOCR 3.x + doc-parser）".to_string()
+        "未安装（含 DirectML GPU 加速动态库 + 离线中英文 PP-OCRv4 模型，零 Python）".to_string()
     };
 
     vec![
@@ -1670,17 +1224,17 @@ pub fn plugin_statuses() -> Vec<PluginStatus> {
             detail: if x_valid { "核心可执行文件与动态库校验通过".to_string() } else { "未安装或文件不完整".to_string() },
         },
         PluginStatus {
-            id: "pp-structurev3".to_string(),
-            name: "飞桨 PaddleOCR PP-StructureV3 深度排版引擎（扫描件 / 复杂表格 / 多栏，自动分档）".to_string(),
-            installed: p_installed,
-            valid: p_valid,
-            path: p_py.to_string_lossy().to_string(),
-            size_bytes: p_size,
-            approx_size_mb: 288.6,
-            downloading: p_dl.is_some(),
-            progress_percent: p_dl.map(|e| e.percent).unwrap_or(0),
-            progress_phase: p_dl.map(|e| e.phase.clone()).unwrap_or_default(),
-            detail: pp_detail,
+            id: "native-ocr".to_string(),
+            name: "原生 ONNX 深度 OCR 引擎（DirectML 全显卡加速 · 离线 PP-OCRv4 · 零 Python）".to_string(),
+            installed: o_installed,
+            valid: o_valid,
+            path: o_dll.to_string_lossy().to_string(),
+            size_bytes: o_size,
+            approx_size_mb: 26.5,
+            downloading: o_dl.is_some(),
+            progress_percent: o_dl.map(|e| e.percent).unwrap_or(0),
+            progress_phase: o_dl.map(|e| e.phase.clone()).unwrap_or_default(),
+            detail: ocr_detail,
         },
     ]
 }

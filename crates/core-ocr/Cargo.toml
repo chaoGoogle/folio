@@ -1,0 +1,12 @@
+[package]
+name = "core-ocr"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust native ONNX Runtime (DirectML/CPU) PP-OCRv4 layout and DOCX reconstruction engine for Folio"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }

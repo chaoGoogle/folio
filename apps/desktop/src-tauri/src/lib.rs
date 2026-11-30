@@ -202,7 +202,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("folio-ocr") && !asset.name.to_lowercase().contains("ppstructure") {
                 let lower = asset.name.to_lowercase();
                 if arch_hints.is_empty() || arch_hints.iter().any(|h| lower.contains(h)) {
                     return Some((&asset.name, &asset.url, asset.size));
@@ -213,7 +213,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("ppstructure") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("folio-ocr") && !asset.name.to_lowercase().contains("ppstructure") {
                 return Some((&asset.name, &asset.url, asset.size));
             }
         }
@@ -877,36 +877,14 @@ async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         match id.as_str() {
             "x2t" => { let _ = plugins::verify_x2t(); }
-            "pp-structurev3" => {
-                let _ = plugins::verify_ppstructure();
-                let _ = plugins::inspect_and_prune_pp_models();
+            "native-ocr" => {
+                let _ = plugins::verify_native_ocr();
             }
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         }
         match find_plugin_status(&id) {
             Some(s) => IpcResponse::success(s),
             None => IpcResponse::fail(format!("未找到插件: {}", id)),
-        }
-    })
-    .await
-}
-
-/// IPC 接口：为 NVIDIA 独显设备自动安装并验证飞桨 CUDA GPU 加速包。
-#[tauri::command]
-async fn cmd_upgrade_pp_cuda(app: tauri::AppHandle) -> IpcResponse<plugins::PluginStatus> {
-    blocking(move || {
-        let app_emit = app.clone();
-        match plugins::upgrade_ppstructure_to_cuda_with_progress(move |ev| {
-            let _ = app_emit.emit("folio://plugin-progress", ev);
-        }) {
-            Ok(()) => match find_plugin_status("pp-structurev3") {
-                Some(s) => IpcResponse::success(s),
-                None => IpcResponse::fail("未找到飞桨插件".to_string()),
-            },
-            Err(e) => {
-                storage::log_line("ERROR", "plugins", &e);
-                IpcResponse::fail(e)
-            }
         }
     })
     .await
@@ -922,7 +900,7 @@ async fn cmd_install_plugin(app: tauri::AppHandle, id: String) -> IpcResponse<pl
             "x2t" => plugins::install_x2t_with_progress(settings.use_cn_mirror, move |ev| {
                 let _ = app_emit.emit("folio://plugin-progress", ev);
             }).map(|_| ()),
-            "pp-structurev3" => plugins::install_ppstructure_with_progress(settings.use_cn_mirror, move |ev| {
+            "native-ocr" => plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
                 let _ = app_emit.emit("folio://plugin-progress", ev);
             }).map(|_| ()),
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
@@ -947,7 +925,7 @@ async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
         let res = match id.as_str() {
             "x2t" => plugins::delete_x2t(),
-            "pp-structurev3" => plugins::delete_ppstructure(),
+            "native-ocr" => plugins::delete_native_ocr(),
             _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         };
         match res {
@@ -1209,80 +1187,42 @@ async fn cmd_pdf_to_docx(
         let in_pb = PathBuf::from(&req.input);
         let out_pb = PathBuf::from(&req.output);
 
-        // 路径 A：用户转换前已开启飞桨 -> 直接全程执行飞桨 PP-StructureV3 深度排版恢复
+        // 路径 A：用户开启深度 OCR -> 直接走纯 Rust + ONNX Runtime (DirectML/CPU) 原生离线引擎
         if req.use_ppstructure {
-            if plugins::verify_ppstructure().is_err() {
+            if plugins::verify_native_ocr().is_err() {
                 let app_emit = app.clone();
-                if let Err(e) = plugins::install_ppstructure_with_progress(settings.use_cn_mirror, move |ev| {
+                if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
                     let _ = app_emit.emit("folio://plugin-progress", ev);
                 }) {
                     let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
-                    record_tool_run("pdf-to-docx", "PDF 转 Word（飞桨）", inputs, output, started, &fail, String::new());
+                    record_tool_run("pdf-to-docx", "PDF 转 Word（原生 OCR）", inputs, output, started, &fail, String::new());
                     return fail;
                 }
             }
-            let _ = app.emit(
-                "folio://convert-progress",
-                serde_json::json!({ "percent": 4, "message": "飞桨运行时已就绪，正在检测 NVIDIA GPU / 硬件档位…" }),
-            );
             let device_mode = req
                 .pp_device
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(settings.pp_device.as_str());
-            let want_gpu = device_mode != "cpu";
-            if want_gpu && plugins::has_nvidia_gpu() && !plugins::is_paddle_cuda_installed() {
-                let _ = app.emit(
-                    "folio://convert-progress",
-                    serde_json::json!({ "percent": 5, "message": "检测到 NVIDIA 独显，正在自动安装飞桨 CUDA GPU 加速组件（首次按需安装）…" }),
-                );
-                let app_cuda = app.clone();
-                if let Err(cuda_err) = plugins::upgrade_ppstructure_to_cuda_with_progress(move |ev| {
-                    let pct = (5 + (ev.percent as u16 * 30 / 100)).min(35) as u8;
-                    let msg = if ev.phase == "extracting" {
-                        format!("正在配置 NVIDIA CUDA GPU 加速环境 ({}%)…", ev.percent)
-                    } else {
-                        format!("正在为 NVIDIA 独显下载 CUDA GPU 加速组件 ({}%)…", ev.percent)
-                    };
-                    let _ = app_cuda.emit("folio://convert-progress", serde_json::json!({ "percent": pct, "message": msg }));
-                }) {
-                    storage::log_line("WARN", "plugins", &format!("自动启用 NVIDIA CUDA 加速失败: {}", cuda_err));
-                    if device_mode == "gpu" {
-                        let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(format!(
-                            "你选择了强制 NVIDIA GPU 模式，但 CUDA 加速组件安装失败：{}（可切换为「自动/CPU」或检查网络与 NVIDIA 驱动）",
-                            cuda_err
-                        ));
-                        record_tool_run("pdf-to-docx", "PDF 转 Word（飞桨）", inputs, output, started, &fail, String::new());
-                        return fail;
-                    }
-                    let _ = app.emit(
-                        "folio://convert-progress",
-                        serde_json::json!({ "percent": 8, "message": "CUDA 加速组件暂不可用，已自动回退多核 CPU 继续转换…" }),
-                    );
-                }
-            } else if device_mode == "gpu" && !plugins::has_nvidia_gpu() {
-                let _ = app.emit(
-                    "folio://convert-progress",
-                    serde_json::json!({ "percent": 5, "message": "未检测到 NVIDIA 独显（Windows 飞桨暂不支持核显 DirectML），已自动切换多核 CPU 推理…" }),
-                );
-            }
-
-            let tier = plugins::resolve_pp_tier(&settings.pp_tier);
-            let tier_cn = if tier == "full" { "全量模型" } else { "轻量模型" };
-            let cuda_ready = device_mode != "cpu" && plugins::is_paddle_cuda_installed();
-            let device_preview = if cuda_ready { "NVIDIA GPU (CUDA)" } else { "CPU 多线程" };
             let _ = app.emit(
                 "folio://convert-progress",
-                serde_json::json!({ "percent": 8, "message": format!("已匹配 {} · {}，正在启动飞桨推理引擎…", tier_cn, device_preview) }),
+                serde_json::json!({ "percent": 6, "message": "原生 ONNX OCR 引擎已就绪（零 Python），准备渲染页面…" }),
             );
             let res = match {
                 let app_prog = app.clone();
-                plugins::run_ppstructure_convert(&in_pb, &out_pb, tier, device_mode, settings.use_cn_mirror, move |percent, message| {
+                plugins::run_native_ocr_pdf_to_docx(&in_pb, &out_pb, device_mode, settings.use_cn_mirror, move |percent, message| {
                     let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
                 })
             } {
-                Ok(actual_dev) => {
-                    let actual_tag = if actual_dev.starts_with("gpu") { "NVIDIA GPU (CUDA)" } else { "CPU 多线程" };
+                Ok((actual_dev, fallback_reason)) => {
+                    let actual_tag = if actual_dev == "directml" {
+                        "DirectML GPU 加速"
+                    } else if let Some(ref reason) = fallback_reason {
+                        let _ = reason;
+                        "多核 CPU（DirectML 回退）"
+                    } else {
+                        "多核 CPU 原生推理"
+                    };
                     let quality = core_convert::inspect_docx_quality(&in_pb, &out_pb);
                     let size = std::fs::metadata(&out_pb).map(|m| m.len()).unwrap_or(0);
                     IpcResponse::success(core_convert::PdfToDocxResult {
@@ -1291,7 +1231,7 @@ async fn cmd_pdf_to_docx(
                         paragraph_count: quality.paragraph_count,
                         images_extracted: quality.image_count,
                         file_size_bytes: size,
-                        engine_used: format!("飞桨 PP-StructureV3 深度排版（{} · {}）", tier_cn, actual_tag),
+                        engine_used: format!("原生 ONNX PP-OCRv4 深度恢复（{} · 零 Python）", actual_tag),
                         quality: Some(quality),
                     })
                 }
@@ -1302,7 +1242,7 @@ async fn cmd_pdf_to_docx(
                 .as_ref()
                 .map(|r| format!("转换 {} 页为 Word（{}）", r.page_count, r.engine_used))
                 .unwrap_or_default();
-            record_tool_run("pdf-to-docx", "PDF 转 Word（飞桨）", inputs, output, started, &res, summary);
+            record_tool_run("pdf-to-docx", "PDF 转 Word（原生 OCR）", inputs, output, started, &res, summary);
             return res;
         }
 
@@ -1495,7 +1435,6 @@ pub fn run() {
             cmd_plugin_status,
             cmd_verify_plugin,
             cmd_install_plugin,
-            cmd_upgrade_pp_cuda,
             cmd_delete_plugin,
             cmd_pdf_to_images,
             cmd_merge_pdfs,

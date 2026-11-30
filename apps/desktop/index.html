@@ -521,7 +521,7 @@
               </div>
               <div class="setting-row" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);margin-top:2px;">
                 <div class="setting-info">
-                  <div class="setting-label">开启飞桨 PP-StructureV3 深度排版与 OCR 恢复</div>
+                  <div class="setting-label">开启原生 ONNX 深度 OCR 与版面恢复（DirectML 全显卡加速 · 零 Python）</div>
                   <div class="setting-desc">开启后直接全程使用飞桨进行扫描件 OCR、复杂表格与多栏版面重建（按本机性能自动分档）；关闭则由 ONLYOFFICE x2t 极速转换</div>
                 </div>
                 <label class="toggle-switch" aria-label="开启飞桨 PP-StructureV3 深度排版恢复">
@@ -537,7 +537,7 @@
                 <div style="min-width:240px;">
                   <select id="conv-p2w-pp-device" class="input">
                     <option value="auto" selected>自动优先 NVIDIA GPU（推荐）</option>
-                    <option value="gpu">强制 NVIDIA GPU (CUDA)</option>
+                    <option value="gpu">强制 DirectML GPU 加速（NVIDIA / AMD / 核显）</option>
                     <option value="cpu">仅使用多核 CPU</option>
                   </select>
                 </div>
@@ -871,7 +871,7 @@
                 <div style="min-width:230px;">
                   <select id="set-pp-device" class="input">
                     <option value="auto" selected>自动优先 NVIDIA GPU（推荐）</option>
-                    <option value="gpu">强制 NVIDIA GPU (CUDA)</option>
+                    <option value="gpu">强制 DirectML GPU 加速（NVIDIA / AMD / 核显）</option>
                     <option value="cpu">仅使用多核 CPU</option>
                   </select>
                 </div>

@@ -25,7 +25,6 @@ import {
   subscribePluginProgress,
   type PluginProgressEvent,
   subscribeNativeDragDrop,
-  upgradePpCuda,
   verifyPlugin,
   type AppInfo,
   type AppSettings,
@@ -953,38 +952,6 @@ async function renderPluginManager() {
     });
     actions.appendChild(dlBtn);
 
-    if (p.id === "pp-structurev3" && p.valid) {
-      const hw = await getHardwareProfile();
-      if (hw.has_nvidia_gpu && !hw.paddle_cuda_enabled) {
-        const cudaBtn = document.createElement("button");
-        cudaBtn.className = "btn btn-soft btn-sm";
-        cudaBtn.type = "button";
-        cudaBtn.textContent = "启用 NVIDIA GPU";
-        cudaBtn.title = `检测到 ${hw.gpu_name} (CUDA ${hw.nvidia_cuda_version || "11.8+"})，点击按需安装飞桨 CUDA GPU 加速版`;
-        cudaBtn.addEventListener("click", async () => {
-          if (activePluginDownloads.has("pp-structurev3")) {
-            return showToast("info", "飞桨正在处理中，请稍候…", 2000);
-          }
-          cudaBtn.disabled = true;
-          cudaBtn.textContent = "正在安装 CUDA…";
-          showToast("info", `正在为 ${hw.gpu_name} 安装飞桨 CUDA GPU 加速版…`, 4000);
-          try {
-            const res = await upgradePpCuda();
-            if (res.ok) {
-              showToast("ok", "飞桨 NVIDIA GPU (CUDA) 加速已就绪，转换将优先使用独显！");
-            } else {
-              showToast("err", res.error ?? "启用 NVIDIA GPU 加速失败");
-            }
-          } catch {
-            showToast("err", "启用 NVIDIA GPU 加速异常中断，请重试");
-          } finally {
-            await loadSettingsUI();
-          }
-        });
-        actions.appendChild(cudaBtn);
-      }
-    }
-
     if (p.installed) {
       const delBtn = document.createElement("button");
       delBtn.className = "btn btn-sm btn-danger-outline";
@@ -1030,7 +997,7 @@ async function loadSettingsUI() {
     const desc = document.getElementById("hw-profile-desc");
     if (badge) {
       const gpuBadge = hw.has_nvidia_gpu
-        ? (hw.paddle_cuda_enabled ? " · NVIDIA CUDA ✓" : " · NVIDIA 待启用 CUDA")
+        ? (hw.paddle_cuda_enabled ? " · DirectML GPU ✓" : " · DirectML GPU ✓")
         : " · CPU 优化";
       badge.textContent = `推荐：${hw.recommended_tier === "full" ? "全量档" : "轻量档"}（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB${gpuBadge}）`;
     }
@@ -1160,7 +1127,7 @@ async function runTool(action: string) {
     }
 
     let curPct = 4;
-    let curLabel = "正在启动飞桨 PP-StructureV3 深度排版引擎…";
+    let curLabel = "正在启动原生 ONNX 深度 OCR 引擎（DirectML 全显卡加速）…";
     let curSysLine = "正在读取本机 CPU / 内存 / GPU 状态…";
     let finished = false;
     let sysInFlight = false;
@@ -1185,7 +1152,7 @@ async function runTool(action: string) {
           ? ` · 显存 ${(u.gpu_vram_used_mb / 1024).toFixed(1)}/${(u.gpu_vram_total_mb / 1024).toFixed(1)} GB`
           : "";
         const gpuStr = u.gpu_percent !== null
-          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}${u.paddle_cuda_enabled ? " (CUDA)" : " (CPU 版 · 设置页可开启 CUDA)"}`
+          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}${u.paddle_cuda_enabled ? " (DirectML/GPU)" : " (DirectML 全显卡/CPU)"}`
           : "无 NVIDIA GPU (多核 CPU 优化)";
         curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
         renderLiveBox();
@@ -1211,16 +1178,16 @@ async function runTool(action: string) {
         renderLiveBox();
       });
       unlistenDl = await subscribePluginProgress((ev) => {
-        if (finished || convStarted || ev.id !== "pp-structurev3") return;
+        if (finished || convStarted || ev.id !== "native-ocr") return;
         if (ev.phase === "done") {
           curPct = Math.max(curPct, 8);
-          curLabel = "飞桨运行时已就绪，正在启动推理引擎…";
+          curLabel = "原生 ONNX OCR 插件已就绪，正在初始化推理引擎…";
         } else if (ev.phase === "extracting") {
           curPct = Math.max(curPct, Math.min(45, Math.round(ev.percent * 0.45)));
-          curLabel = `正在解压并校验飞桨运行时 (${ev.percent}%)…`;
+          curLabel = `正在解压并校验原生 ONNX OCR 引擎 (${ev.percent}%)…`;
         } else {
           curPct = Math.max(curPct, Math.min(40, Math.round(ev.percent * 0.4)));
-          curLabel = `正在按需下载飞桨运行时 (${ev.percent}%)…`;
+          curLabel = `正在按需下载原生 ONNX OCR 引擎 (${ev.percent}%)…`;
         }
         renderLiveBox();
       });
@@ -1661,13 +1628,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   $("btn-refresh-plugins").addEventListener("click", async () => {
-    const [r1, r2] = await Promise.all([verifyPlugin("x2t"), verifyPlugin("pp-structurev3")]);
+    const [r1, r2] = await Promise.all([verifyPlugin("x2t"), verifyPlugin("native-ocr")]);
     await renderPluginManager();
     const ok1 = r1.data?.valid ?? false;
     const ok2 = r2.data?.valid ?? false;
     showToast(
       ok1 ? "ok" : "info",
-      `校验完成：x2t ${ok1 ? "✓" : "未安装"} · 飞桨 ${ok2 ? "✓（含大模型权重校验）" : "未安装/待更新"}`
+      `校验完成：x2t ${ok1 ? "✓" : "未安装"} · 原生 OCR ${ok2 ? "✓（ONNX + 离线模型）" : "未安装"}`
     );
   });
 

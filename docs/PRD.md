@@ -1,4 +1,4 @@
-# Folio 轻笺 · 产品需求与技术架构说明（v0.6.8）
+# Folio 轻笺 · 产品需求与技术架构说明（v0.7.0）
 
 ## 1. 产品定位与核心原则
 Folio 轻笺是一款面向 Windows 64-bit 用户的**纯本地离线 Word（`.docx`）与 PDF 文档工具箱**，基于 **Tauri 2.0 + Bun + Rust** 构建。
@@ -20,7 +20,7 @@ Folio 轻笺是一款面向 Windows 64-bit 用户的**纯本地离线 Word（`.d
   - **PDF → 高清图片 / 长图**：通过 `<TaskQueueDataConvert>` XML 一次性渲染多页并自动解包或纵向拼接。
   - **PDF → Markdown (.md)**：走 `PDF → x2t 中间态 DOCX → 纯 Rust OOXML 解析`，保留标题层级、GFM 表格、列表、粗斜体，并自动将内嵌图片提取保存至同目录 `<文件名>_assets/img_001.png`。
 
-### 第二层：专业排版与 OCR 恢复 — 飞桨 PaddleOCR `PP-StructureV3`（按需便携插件）
+### 第二层：原生深度 OCR 与版面恢复 — 纯 Rust + ONNX Runtime DirectML（按需插件，~26.5 MB，零 Python）
 - **交互入口**：在「格式转换 → PDF 转 Word」面板提供转换前开关 **「开启飞桨 PP-StructureV3 深度排版与 OCR 恢复」**。开启后直接全程走飞桨转换，无需先转完再二次选择。
 - **硬件自适应分档（纯 Rust 自动画像）**：
   - 自动检测 CPU 逻辑核数、总物理内存与 NVIDIA 独显：
@@ -58,7 +58,7 @@ Folio 轻笺是一款面向 Windows 64-bit 用户的**纯本地离线 Word（`.d
 每次推送 `main` 必须同时通过三项 Windows x64 真机门禁方可发布 Release：
 1. `build-matrix`：46+ 项 Rust 核心单测 + Bun 前端构建 + Tauri 2.0 签名打包（输出 NSIS 安装包 + `folio-update-win-x64.zip`）。
 2. `build-x2t-plugin`：Windows 真机实测 `x2t.exe` 执行 `PDF → DOCX`、`OFD → PDF`、`2 页 PDF → PNG`。
-3. `build-ppstructure-plugin`：Windows 真机运行 `scripts/test_ppstructure_e2e.py`，使用真实扫描件表格 PDF 验证 `PP-StructureV3` 端到端识别与 `.docx` 生成。
+3. `build-ocr-plugin`：Windows 真机打包微软官方 `ONNX Runtime DirectML 1.24.4` + 离线 PP-OCRv4 ONNX 模型（`folio-ocr-win-x64.zip`，~26 MB），并运行纯 Rust `core-ocr` 真实扫描件端到端识别生成 `.docx` 测试。
 
 ### 推送后 CI 自动巡检与修复规范（开发铁律）
 - **禁止“推完即不管”**：每次 `git push origin main` 后，开发者/AI 代理**必须主动追踪 GitHub Actions 构建流水线**（`gh run watch` / `gh run view`），直至 `build-matrix`、`build-x2t-plugin`、`build-ppstructure-plugin` 与 `publish-release` **全部任务状态为 `success`**，严禁把失败日志或排查工作留给用户。

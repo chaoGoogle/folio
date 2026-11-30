@@ -425,26 +425,6 @@ export async function subscribePluginProgress(
   return unlisten;
 }
 
-/** 为 NVIDIA 独显设备按需安装并自检飞桨 CUDA GPU 加速组件。 */
-export async function upgradePpCuda(): Promise<IpcResponse<PluginStatus>> {
-  if (!isTauriRuntime()) {
-    return {
-      ok: true,
-      data: {
-        id: "pp-structurev3",
-        name: "飞桨 PaddleOCR PP-StructureV3（NVIDIA CUDA）",
-        installed: true,
-        valid: true,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\pp-structurev3\\python.exe",
-        size_bytes: 310 * 1024 * 1024,
-        approx_size_mb: 288.6,
-      },
-      error: null,
-    };
-  }
-  return invoke<IpcResponse<PluginStatus>>("cmd_upgrade_pp_cuda");
-}
-
 export interface HardwareProfile {
   cpu_cores: number;
   total_ram_gb: number;
