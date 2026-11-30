@@ -1237,8 +1237,37 @@ async function runTool(action: string) {
     const input = val("conv-p2m-input");
     const output = val("conv-p2m-output");
     if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
-    const res = await runWithProgress("result-convert", "正在提取 Markdown 结构文本…", () => callIpc("cmd_pdf_to_markdown", { input, output }));
+    const use_ocr = (document.getElementById("conv-p2m-use-ocr") as HTMLInputElement | null)?.checked ?? false;
+    const tip = use_ocr
+      ? "正在通过原生 ONNX 深度 OCR 识别扫描件并导出 Markdown…"
+      : "正在提取 Markdown 结构文本…";
+    const res = await runWithProgress("result-convert", tip, () => callIpc("cmd_pdf_to_markdown", { input, output, use_ocr }));
     return showResult("result-convert", res.ok, res.ok ? "Markdown 导出完成" : (res.error ?? "执行失败"), res.data, output);
+  }
+
+  if (action === "image-ocr") {
+    const inputs = val("conv-img-ocr-inputs").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const format = val("conv-img-ocr-format") || "docx";
+    let output = val("conv-img-ocr-output");
+    if (inputs.length === 0) return showToast("err", "请先选择至少一张图片");
+    if (!output) {
+      output = inputs[0].replace(/\.[^.\\/]+$/, "") + `_OCR识别.${format}`;
+      setVal("conv-img-ocr-output", output);
+    }
+    const res = await runWithProgress("result-convert", "正在通过原生 ONNX DirectML 引擎识别图片…", () =>
+      callIpc("cmd_ocr_images", { inputs, output, format })
+    );
+    return showResult("result-convert", res.ok, res.ok ? "图片 OCR 识别完成" : (res.error ?? "执行失败"), res.data, output);
+  }
+
+  if (action === "pdf-searchable") {
+    const input = val("pdf-search-input");
+    const output = val("pdf-search-output");
+    if (!input || !output) return showToast("err", "请先选择源扫描件 PDF 文件");
+    const res = await runWithProgress("result-pdf", "正在通过原生 ONNX OCR 构建双层可搜索 PDF…", () =>
+      callIpc("cmd_pdf_to_searchable_pdf", { input, output })
+    );
+    return showResult("result-pdf", res.ok, res.ok ? "双层可搜索 PDF 生成完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
   if (action === "ofd-to-pdf") {

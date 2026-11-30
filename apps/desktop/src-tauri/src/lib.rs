@@ -1118,13 +1118,151 @@ async fn cmd_repair_docx(req: PathPairReq) -> IpcResponse<core_docx::RepairRepor
     .await
 }
 
-/// IPC 接口：将 PDF 转换为结构化 Markdown 并自动提取内嵌图片。
+#[derive(Deserialize)]
+struct PdfToMarkdownCmdReq {
+    input: String,
+    output: String,
+    #[serde(default)]
+    use_ocr: bool,
+}
+
+#[derive(Deserialize)]
+struct OcrImagesCmdReq {
+    inputs: Vec<String>,
+    output: String,
+    format: String,
+}
+
+#[derive(Serialize)]
+struct OcrImagesResultData {
+    output_path: PathBuf,
+    page_count: usize,
+    line_count: usize,
+    engine_used: String,
+    text_preview: String,
+}
+
+/// IPC 接口：将单张或多张图片通过原生 ONNX OCR 转换为 Word、Markdown 或纯文本。
 #[tauri::command]
-async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
+async fn cmd_ocr_images(app: tauri::AppHandle, req: OcrImagesCmdReq) -> IpcResponse<OcrImagesResultData> {
+    blocking(move || {
+        let started = Instant::now();
+        let settings = storage::load_settings();
+        if plugins::verify_native_ocr().is_err() {
+            let app_emit = app.clone();
+            if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
+                let _ = app_emit.emit("folio://plugin-progress", ev);
+            }) {
+                let fail: IpcResponse<OcrImagesResultData> = IpcResponse::fail(e);
+                record_tool_run("image-ocr", "图片 OCR 识别", req.inputs.clone(), req.output.clone(), started, &fail, String::new());
+                return fail;
+            }
+        }
+        let in_paths: Vec<PathBuf> = req.inputs.iter().map(PathBuf::from).collect();
+        let out_pb = PathBuf::from(&req.output);
+        let app_prog = app.clone();
+        let res = match plugins::run_native_ocr_images(&in_paths, &out_pb, &req.format, &settings.pp_device, move |percent, message| {
+            let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
+        }) {
+            Ok((pages, lines, dev, preview)) => {
+                let tag = if dev == "directml" { "DirectML GPU 加速" } else { "多核 CPU 原生推理" };
+                IpcResponse::success(OcrImagesResultData {
+                    output_path: out_pb,
+                    page_count: pages,
+                    line_count: lines,
+                    engine_used: format!("原生 ONNX PP-OCRv4（{}）", tag),
+                    text_preview: preview,
+                })
+            }
+            Err(e) => IpcResponse::fail(e),
+        };
+        let summary = res.data.as_ref().map(|r| format!("识别 {} 张图片共 {} 行", r.page_count, r.line_count)).unwrap_or_default();
+        record_tool_run("image-ocr", "图片 OCR 识别", req.inputs, req.output, started, &res, summary);
+        res
+    })
+    .await
+}
+
+/// IPC 接口：将扫描件 PDF 通过原生 ONNX OCR 转换为带隐形可搜索文字层的双层 PDF。
+#[tauri::command]
+async fn cmd_pdf_to_searchable_pdf(app: tauri::AppHandle, req: PathPairReq) -> IpcResponse<OcrImagesResultData> {
+    blocking(move || {
+        let started = Instant::now();
+        let settings = storage::load_settings();
+        let inputs = vec![req.input.clone()];
+        if plugins::verify_native_ocr().is_err() {
+            let app_emit = app.clone();
+            if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
+                let _ = app_emit.emit("folio://plugin-progress", ev);
+            }) {
+                let fail: IpcResponse<OcrImagesResultData> = IpcResponse::fail(e);
+                record_tool_run("pdf-searchable", "扫描件转双层 PDF", inputs, req.output.clone(), started, &fail, String::new());
+                return fail;
+            }
+        }
+        let in_pb = PathBuf::from(&req.input);
+        let out_pb = PathBuf::from(&req.output);
+        let app_prog = app.clone();
+        let res = match plugins::run_native_ocr_searchable_pdf(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
+            let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
+        }) {
+            Ok(s) => {
+                let tag = if s.actual_device == "directml" { "DirectML GPU 加速" } else { "多核 CPU 原生推理" };
+                IpcResponse::success(OcrImagesResultData {
+                    output_path: out_pb,
+                    page_count: s.page_count,
+                    line_count: s.line_count,
+                    engine_used: format!("原生 ONNX 双层可搜索 PDF（{}）", tag),
+                    text_preview: String::new(),
+                })
+            }
+            Err(e) => IpcResponse::fail(e),
+        };
+        let summary = res.data.as_ref().map(|r| format!("为 {} 页扫描件叠加可搜索文字层（{} 行）", r.page_count, r.line_count)).unwrap_or_default();
+        record_tool_run("pdf-searchable", "扫描件转双层 PDF", inputs, req.output, started, &res, summary);
+        res
+    })
+    .await
+}
+
+/// IPC 接口：将 PDF 转换为结构化 Markdown（支持 x2t 极速转换与原生 ONNX OCR 扫描件识别）。
+#[tauri::command]
+async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
     blocking(move || {
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
+        if req.use_ocr {
+            let settings = storage::load_settings();
+            if plugins::verify_native_ocr().is_err() {
+                let app_emit = app.clone();
+                if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
+                    let _ = app_emit.emit("folio://plugin-progress", ev);
+                }) {
+                    let fail: IpcResponse<core_convert::PdfToMarkdownResult> = IpcResponse::fail(e);
+                    record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &fail, String::new());
+                    return fail;
+                }
+            }
+            let in_pb = PathBuf::from(&req.input);
+            let out_pb = PathBuf::from(&req.output);
+            let app_prog = app.clone();
+            let res = match plugins::run_native_ocr_pdf_to_markdown(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
+                let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
+            }) {
+                Ok(s) => IpcResponse::success(core_convert::PdfToMarkdownResult {
+                    output_path: out_pb.clone(),
+                    pages_exported: s.page_count,
+                    characters_exported: s.line_count * 12,
+                    images_extracted: s.figure_count,
+                    assets_dir: s.assets_dir,
+                }),
+                Err(e) => IpcResponse::fail(e),
+            };
+            let summary = res.data.as_ref().map(|r| format!("OCR 导出 {} 页为 Markdown（提取 {} 幅插图）", r.pages_exported, r.images_extracted)).unwrap_or_default();
+            record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &res, summary);
+            return res;
+        }
         let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
             match core_convert::x2t_pdf_to_markdown(
                 &x2t_bin,
@@ -1446,6 +1584,8 @@ pub fn run() {
             cmd_slim_docx,
             cmd_repair_docx,
             cmd_pdf_to_markdown,
+            cmd_ocr_images,
+            cmd_pdf_to_searchable_pdf,
             cmd_pdf_to_docx,
             cmd_ofd_to_pdf,
             cmd_preview_batch_rename,

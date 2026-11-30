@@ -1,15 +1,16 @@
 //! 纯 Rust 原生 ONNX Runtime（DirectML 全显卡加速 / 多核 CPU）OCR 与版面重建引擎。
 //! - 通过 `ort` 的 `load-dynamic` 按需加载插件目录中的 `onnxruntime.dll`，保持主程序极简体积。
-//! - 完整实现飞桨 PP-OCRv4 DBNet 文本检测、批处理 CTC 文本识别、空间多列/表格聚类与原生 OOXML `.docx` 生成。
+//! - 完整实现飞桨 PP-OCRv4 DBNet 文本检测、批处理 CTC 文本识别、XY-Cut 多栏阅读顺序恢复、
+//!   非文本插图区域自动裁切嵌回、跨列合并单元格表格重建，以及 Word / Markdown / 纯文本 / 双层可搜索 PDF 四大输出能力。
 
-use image::{imageops::FilterType, DynamicImage, GenericImageView};
+use image::{imageops::FilterType, DynamicImage, GenericImageView, ImageFormat};
 use ort::environment::Environment;
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -67,12 +68,56 @@ pub struct OcrLine {
     pub score: f32,
 }
 
+/// 从扫描页面中检出并裁切出的非文本插图区域（PNG 字节流 + 页面坐标）。
+#[derive(Debug, Clone)]
+pub struct ExtractedFigure {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub png_bytes: Vec<u8>,
+}
+
+/// 单页完整版面识别结果（包含页面尺寸、按阅读顺序排列的文本行与裁切插图）。
+#[derive(Debug, Clone)]
+pub struct OcrPageResult {
+    pub width: u32,
+    pub height: u32,
+    pub lines: Vec<OcrLine>,
+    pub figures: Vec<ExtractedFigure>,
+}
+
 /// 单次整份文档 OCR 转换汇总结果。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OcrDocxSummary {
     pub page_count: usize,
     pub line_count: usize,
     pub table_count: usize,
+    pub figure_count: usize,
+    pub actual_device: String,
+    pub fallback_reason: Option<String>,
+}
+
+/// 单次 OCR 转 Markdown 汇总结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrMarkdownSummary {
+    pub page_count: usize,
+    pub line_count: usize,
+    pub figure_count: usize,
+    pub assets_dir: Option<PathBuf>,
+    pub actual_device: String,
+    pub fallback_reason: Option<String>,
+}
+
+/// 单次 OCR 纯文本提取汇总结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrTextSummary {
+    pub page_count: usize,
+    pub line_count: usize,
+    pub char_count: usize,
+    pub text_preview: String,
     pub actual_device: String,
     pub fallback_reason: Option<String>,
 }
@@ -172,13 +217,27 @@ impl NativeOcrEngine {
         self.fallback_reason.as_deref()
     }
 
-    /// 对单页图像执行 DBNet 文本检测 + 批处理 CTC 文字识别，返回按阅读顺序排列的文本行。
-    pub fn recognize_image(&mut self, img: &DynamicImage) -> Result<Vec<OcrLine>> {
+    /// 对单页图像执行 DBNet 检测 + 批处理识别 + 非文本插图区域提取，返回完整版面结构。
+    pub fn recognize_page(&mut self, img: &DynamicImage) -> Result<OcrPageResult> {
+        let (w, h) = img.dimensions();
         let boxes = self.detect_text_boxes(img)?;
-        if boxes.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.recognize_cropped_boxes(img, &boxes)
+        let lines = if boxes.is_empty() {
+            Vec::new()
+        } else {
+            self.recognize_cropped_boxes(img, &boxes)?
+        };
+        let figures = detect_non_text_figures(img, &boxes);
+        Ok(OcrPageResult {
+            width: w,
+            height: h,
+            lines,
+            figures,
+        })
+    }
+
+    /// 对单页图像执行 DBNet 文本检测 + 批处理 CTC 文字识别，返回文本行列表。
+    pub fn recognize_image(&mut self, img: &DynamicImage) -> Result<Vec<OcrLine>> {
+        Ok(self.recognize_page(img)?.lines)
     }
 
     /// 使用 PP-OCRv4 DBNet 检测图像中的文本行包围盒。
@@ -237,7 +296,6 @@ impl NativeOcrEngine {
         for [bx0, by0, bx1, by1] in raw_boxes {
             let bw = (bx1.saturating_sub(bx0)).max(1) as f32;
             let bh = (by1.saturating_sub(by0)).max(1) as f32;
-            // DBNet unclip 近似外扩，避免切掉字符边缘
             let pad_x = (bh * 0.45).max(3.0);
             let pad_y = (bh * 0.32).max(2.0);
             let x0 = ((bx0 as f32 - pad_x).max(0.0) * scale_x).floor() as u32;
@@ -251,7 +309,6 @@ impl NativeOcrEngine {
             }
         }
 
-        // 按从上到下（同行容差 12px）、从左到右排序
         mapped.sort_by(|a, b| {
             let dy = (a[1] as i64) - (b[1] as i64);
             if dy.abs() <= 12 {
@@ -272,7 +329,6 @@ impl NativeOcrEngine {
         const REC_H: usize = 48;
         let batch_size = if self.actual_device == "directml" { 16 } else { 8 };
 
-        // 按宽高比排序，减少同一批次内的右侧填充浪费
         let mut indexed: Vec<(usize, [u32; 4], f32)> = boxes
             .iter()
             .enumerate()
@@ -298,7 +354,6 @@ impl NativeOcrEngine {
                 let rgb = crop.resize_exact(target_w as u32, REC_H as u32, FilterType::Triangle).to_rgb8();
                 resized_crops.push((target_w, rgb));
             }
-            // 对齐至 32 倍数，减少 DirectML 动态 shape 重编译
             max_w = ((max_w + 31) / 32) * 32;
 
             let bsz = chunk.len();
@@ -355,7 +410,7 @@ impl NativeOcrEngine {
         Ok(results.into_iter().flatten().collect())
     }
 
-    /// 批量识别多页渲染图像并重建为保留段落、标题与表格的可编辑 `.docx` 文档。
+    /// 批量识别多页渲染图像并重建为保留多栏、标题、插图与合并单元格表格的可编辑 `.docx` 文档。
     pub fn ocr_images_to_docx<F>(
         &mut self,
         page_images: &[PathBuf],
@@ -365,25 +420,153 @@ impl NativeOcrEngine {
     where
         F: FnMut(u8, String),
     {
+        let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
+        let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
+        let total_figures: usize = pages.iter().map(|p| p.figures.len()).sum();
+
+        on_progress(
+            94,
+            format!(
+                "已识别 {} 页（{} 行文字 · {} 幅插图），正在重建 Word 排版与表格…",
+                pages.len(),
+                total_lines,
+                total_figures
+            ),
+        );
+        let table_count = write_ocr_pages_to_docx(&pages, out_docx)?;
+        on_progress(98, "原生 OCR 排版重建完成，正在执行质量体检…".to_string());
+
+        Ok(OcrDocxSummary {
+            page_count: pages.len(),
+            line_count: total_lines,
+            table_count,
+            figure_count: total_figures,
+            actual_device: self.actual_device.clone(),
+            fallback_reason: self.fallback_reason.clone(),
+        })
+    }
+
+    /// 批量识别多页图像并输出结构化 Markdown（自动提取插图至 `<文件名>_assets/` 目录）。
+    pub fn ocr_images_to_markdown<F>(
+        &mut self,
+        page_images: &[PathBuf],
+        out_md: &Path,
+        mut on_progress: F,
+    ) -> Result<OcrMarkdownSummary>
+    where
+        F: FnMut(u8, String),
+    {
+        let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
+        let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
+        on_progress(94, format!("已识别 {} 页共 {} 行，正在生成 Markdown 与插图资源…", pages.len(), total_lines));
+        let (figure_count, assets_dir) = write_ocr_pages_to_markdown(&pages, out_md)?;
+        on_progress(99, "原生 OCR 导出 Markdown 完成".to_string());
+
+        Ok(OcrMarkdownSummary {
+            page_count: pages.len(),
+            line_count: total_lines,
+            figure_count,
+            assets_dir,
+            actual_device: self.actual_device.clone(),
+            fallback_reason: self.fallback_reason.clone(),
+        })
+    }
+
+    /// 批量识别多页图像并提取纯文本（写出 `.txt` 并返回正文预览）。
+    pub fn ocr_images_to_text<F>(
+        &mut self,
+        page_images: &[PathBuf],
+        out_txt: &Path,
+        mut on_progress: F,
+    ) -> Result<OcrTextSummary>
+    where
+        F: FnMut(u8, String),
+    {
+        let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
+        let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
+        let mut full_text = String::new();
+        for (idx, page) in pages.iter().enumerate() {
+            if idx > 0 {
+                full_text.push_str(&format!("\n\n--- 第 {} 页 ---\n\n", idx + 1));
+            }
+            for col in split_columns_xy_cut(&page.lines, page.width) {
+                for row in group_lines_into_rows(&col) {
+                    let line_str = row.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                    full_text.push_str(&line_str);
+                    full_text.push('\n');
+                }
+            }
+        }
+        if let Some(parent) = out_txt.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(out_txt, full_text.as_bytes())?;
+        let char_count = full_text.chars().count();
+        let preview: String = full_text.chars().take(600).collect();
+        on_progress(99, "原生 OCR 纯文本提取完成".to_string());
+
+        Ok(OcrTextSummary {
+            page_count: pages.len(),
+            line_count: total_lines,
+            char_count,
+            text_preview: preview,
+            actual_device: self.actual_device.clone(),
+            fallback_reason: self.fallback_reason.clone(),
+        })
+    }
+
+    /// 批量识别扫描页面并合成为带隐形可搜索文字层的双层 PDF（保留原图像清晰度 + 支持 Ctrl+F 与复制）。
+    pub fn ocr_images_to_searchable_pdf<F>(
+        &mut self,
+        page_images: &[PathBuf],
+        out_pdf: &Path,
+        mut on_progress: F,
+    ) -> Result<OcrDocxSummary>
+    where
+        F: FnMut(u8, String),
+    {
+        if page_images.is_empty() {
+            return Err(OcrError::InvalidInput("未提供可识别的页面图像".to_string()));
+        }
+        let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
+        let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
+        on_progress(93, format!("正在封装 {} 页双层可搜索 PDF（保留高清扫描图层 + 隐形文本层）…", pages.len()));
+        write_searchable_pdf(page_images, &pages, out_pdf)?;
+        on_progress(99, "双层可搜索 PDF 生成完成".to_string());
+
+        Ok(OcrDocxSummary {
+            page_count: pages.len(),
+            line_count: total_lines,
+            table_count: 0,
+            figure_count: 0,
+            actual_device: self.actual_device.clone(),
+            fallback_reason: self.fallback_reason.clone(),
+        })
+    }
+
+    /// 内部公共方法：逐页执行原生 OCR 与插图区域检测并实时回调进度。
+    fn recognize_pages_batch<F>(&mut self, page_images: &[PathBuf], on_progress: &mut F) -> Result<Vec<OcrPageResult>>
+    where
+        F: FnMut(u8, String),
+    {
         if page_images.is_empty() {
             return Err(OcrError::InvalidInput("未提供可识别的页面图像".to_string()));
         }
         let total_pages = page_images.len();
         let dev_cn = if self.actual_device == "directml" {
-            "DirectML GPU 加速"
+            "DirectML 全显卡加速"
         } else {
             "多核 CPU 原生推理"
         };
 
-        let mut all_pages: Vec<Vec<OcrLine>> = Vec::with_capacity(total_pages);
-        let mut total_lines = 0usize;
-
+        let mut all_pages = Vec::with_capacity(total_pages);
         for (idx, img_path) in page_images.iter().enumerate() {
             let t0 = Instant::now();
             let img = image::open(img_path)?;
-            let lines = self.recognize_image(&img)?;
-            total_lines += lines.len();
-            all_pages.push(lines);
+            let page_res = self.recognize_page(&img)?;
+            all_pages.push(page_res);
             let dt = t0.elapsed().as_secs_f32();
             let pct = (45 + ((idx + 1) * 45 / total_pages)).min(90) as u8;
             on_progress(
@@ -397,18 +580,7 @@ impl NativeOcrEngine {
                 ),
             );
         }
-
-        on_progress(94, format!("已识别 {} 页共 {} 行，正在重建 Word 段落与表格…", total_pages, total_lines));
-        let table_count = write_ocr_pages_to_docx(&all_pages, out_docx)?;
-        on_progress(98, "原生 OCR 排版重建完成，正在执行质量体检…".to_string());
-
-        Ok(OcrDocxSummary {
-            page_count: total_pages,
-            line_count: total_lines,
-            table_count,
-            actual_device: self.actual_device.clone(),
-            fallback_reason: self.fallback_reason.clone(),
-        })
+        Ok(all_pages)
     }
 }
 
@@ -416,7 +588,9 @@ impl NativeOcrEngine {
 fn build_directml_session(env: &Environment, model_path: &Path, threads: usize) -> Result<Session> {
     #[cfg(target_os = "windows")]
     {
-        let ep = ort::ep::DirectML::default().build();
+        let ep = ort::ep::DirectML::default()
+            .with_performance_preference(ort::ep::directml::PerformancePreference::HighPerformance)
+            .build();
         Session::builder(env)
             .map_err(|e| OcrError::Ort(e.to_string()))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -531,6 +705,173 @@ pub fn extract_connected_boxes(
     boxes
 }
 
+/// 在剔除已识别文本框后的页面低分辨率网格上检测非文本大图/插图区域，并裁切编码为 PNG。
+pub fn detect_non_text_figures(img: &DynamicImage, text_boxes: &[[u32; 4]]) -> Vec<ExtractedFigure> {
+    let (orig_w, orig_h) = img.dimensions();
+    if orig_w < 120 || orig_h < 120 {
+        return Vec::new();
+    }
+    let gw = 160u32;
+    let gh = ((orig_h as f32 * gw as f32 / orig_w as f32).round() as u32).clamp(40, 320);
+    let small = img.resize_exact(gw, gh, FilterType::Triangle).to_rgb8();
+
+    let mut mask = vec![false; (gw * gh) as usize];
+    for y in 0..gh {
+        for x in 0..gw {
+            let p = small.get_pixel(x, y);
+            // 非白底前景像素（彩色图、照片、流程图或深色块）
+            let is_fg = p[0] < 238 || p[1] < 238 || p[2] < 238;
+            mask[(y * gw + x) as usize] = is_fg;
+        }
+    }
+
+    // 将已知文本框区域从前景掩码中挖除
+    let sx = gw as f32 / orig_w as f32;
+    let sy = gh as f32 / orig_h as f32;
+    for &[x0, y0, x1, y1] in text_boxes {
+        let gx0 = ((x0 as f32 * sx).floor() as i32 - 2).max(0) as u32;
+        let gy0 = ((y0 as f32 * sy).floor() as i32 - 2).max(0) as u32;
+        let gx1 = ((x1 as f32 * sx).ceil() as u32 + 2).min(gw);
+        let gy1 = ((y1 as f32 * sy).ceil() as u32 + 2).min(gh);
+        for y in gy0..gy1 {
+            for x in gx0..gx1 {
+                mask[(y * gw + x) as usize] = false;
+            }
+        }
+    }
+
+    let mut visited = vec![false; (gw * gh) as usize];
+    let mut queue = VecDeque::new();
+    let mut figures = Vec::new();
+
+    for y in 0..gh as usize {
+        for x in 0..gw as usize {
+            let idx = y * gw as usize + x;
+            if visited[idx] || !mask[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            queue.push_back((x, y));
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (x, x, y, y);
+            let mut fg_cnt = 0usize;
+
+            while let Some((cx, cy)) = queue.pop_front() {
+                fg_cnt += 1;
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+                for (nx, ny) in [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ] {
+                    if nx < gw as usize && ny < gh as usize {
+                        let ni = ny * gw as usize + nx;
+                        if !visited[ni] && mask[ni] {
+                            visited[ni] = true;
+                            queue.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+
+            let bw = max_x - min_x + 1;
+            let bh = max_y - min_y + 1;
+            let area = bw * bh;
+            let fill_ratio = fg_cnt as f32 / area.max(1) as f32;
+            // 仅保留面积显著、非细表格边框线的真实插图/图表区域
+            if bw >= 22 && bh >= 16 && fill_ratio >= 0.18 && area < ((gw * gh) as usize * 85 / 100) {
+                let ox0 = ((min_x as f32 / sx).floor() as u32).min(orig_w.saturating_sub(1));
+                let oy0 = ((min_y as f32 / sy).floor() as u32).min(orig_h.saturating_sub(1));
+                let ox1 = (((max_x + 1) as f32 / sx).ceil() as u32).min(orig_w);
+                let oy1 = (((max_y + 1) as f32 / sy).ceil() as u32).min(orig_h);
+                if ox1 > ox0 + 40 && oy1 > oy0 + 40 {
+                    let crop = img.crop_imm(ox0, oy0, ox1 - ox0, oy1 - oy0);
+                    let mut buf = Cursor::new(Vec::new());
+                    if crop.write_to(&mut buf, ImageFormat::Png).is_ok() {
+                        figures.push(ExtractedFigure {
+                            x0: ox0,
+                            y0: oy0,
+                            x1: ox1,
+                            y1: oy1,
+                            width_px: ox1 - ox0,
+                            height_px: oy1 - oy0,
+                            png_bytes: buf.into_inner(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    figures.sort_by_key(|f| (f.y0, f.x0));
+    figures.truncate(6);
+    figures
+}
+
+/// 基于 XY-Cut 垂直投影空隙检测双栏/多栏排版，按从左栏到右栏的自然阅读顺序切分文本行。
+pub fn split_columns_xy_cut(lines: &[OcrLine], page_width: u32) -> Vec<Vec<OcrLine>> {
+    if lines.len() < 6 || page_width < 200 {
+        return vec![lines.to_vec()];
+    }
+    // 仅统计宽度小于页面 48% 的短行，避免跨栏大标题干扰分栏判断
+    let narrow: Vec<&OcrLine> = lines
+        .iter()
+        .filter(|l| (l.x1.saturating_sub(l.x0)) as f32 <= page_width as f32 * 0.48)
+        .collect();
+    if narrow.len() < 6 {
+        return vec![lines.to_vec()];
+    }
+
+    let mid_start = (page_width as f32 * 0.42) as u32;
+    let mid_end = (page_width as f32 * 0.58) as u32;
+    let mut best_gutter: Option<u32> = None;
+
+    for x in mid_start..=mid_end {
+        let crossing = narrow.iter().filter(|l| l.x0 < x && l.x1 > x).count();
+        if crossing == 0 {
+            let left_cnt = narrow.iter().filter(|l| l.x1 <= x).count();
+            let right_cnt = narrow.iter().filter(|l| l.x0 >= x).count();
+            if left_cnt >= 3 && right_cnt >= 3 {
+                best_gutter = Some(x);
+                break;
+            }
+        }
+    }
+
+    let Some(split_x) = best_gutter else {
+        return vec![lines.to_vec()];
+    };
+
+    let mut top_full = Vec::new();
+    let mut left_col = Vec::new();
+    let mut right_col = Vec::new();
+    for l in lines {
+        let w = l.x1.saturating_sub(l.x0);
+        if w as f32 > page_width as f32 * 0.55 {
+            top_full.push(l.clone());
+        } else if (l.x0 + l.x1) / 2 < split_x {
+            left_col.push(l.clone());
+        } else {
+            right_col.push(l.clone());
+        }
+    }
+
+    let mut out = Vec::new();
+    if !top_full.is_empty() {
+        out.push(top_full);
+    }
+    if !left_col.is_empty() {
+        out.push(left_col);
+    }
+    if !right_col.is_empty() {
+        out.push(right_col);
+    }
+    out
+}
+
 /// 对 PP-OCRv4 识别输出张量执行 CTC 贪心解码，返回识别文本与平均置信度。
 pub fn ctc_greedy_decode(
     logits: &[f32],
@@ -588,7 +929,7 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-/// 将同一页面中垂直中心接近的 OCR 框聚类为水平视觉行。
+/// 将同一栏中垂直中心接近的 OCR 框聚类为水平视觉行。
 fn group_lines_into_rows(lines: &[OcrLine]) -> Vec<Vec<&OcrLine>> {
     let mut sorted: Vec<&OcrLine> = lines.iter().collect();
     sorted.sort_by_key(|l| ((l.y0 + l.y1) / 2, l.x0));
@@ -614,95 +955,177 @@ fn group_lines_into_rows(lines: &[OcrLine]) -> Vec<Vec<&OcrLine>> {
     rows
 }
 
-/// 将多页 OCR 识别结果按空间排版与表格结构聚类，写出标准可编辑 `.docx` 归档，并返回检出的表格数。
-pub fn write_ocr_pages_to_docx(pages: &[Vec<OcrLine>], out_docx: &Path) -> Result<usize> {
+/// 生成 Word 嵌入图片的 DrawingML XML 片段。
+fn build_docx_image_paragraph(rel_id: &str, doc_pr_id: usize, width_emu: u64, height_emu: u64) -> String {
+    format!(
+        "<w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:before=\"100\" w:after=\"100\"/></w:pPr>\
+         <w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+         <wp:extent cx=\"{w}\" cy=\"{h}\"/>\
+         <wp:docPr id=\"{id}\" name=\"Figure_{id}\"/>\
+         <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+         <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"img_{id}.png\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{w}\" cy=\"{h}\"/></a:xfrm>\
+         <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>\
+         </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+        w = width_emu,
+        h = height_emu,
+        id = doc_pr_id,
+        rid = rel_id,
+    )
+}
+
+/// 将多页 OCR 版面结果（含多栏排序、跨列合并单元格表格与裁切插图）写出为标准 `.docx` 文档。
+pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Result<usize> {
     if let Some(parent) = out_docx.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
 
-    let mut body_xml = String::with_capacity(8192);
+    let mut body_xml = String::with_capacity(16384);
     let mut table_count = 0usize;
+    let mut media_files: Vec<(String, String, Vec<u8>)> = Vec::new(); // (rId, filename, png_bytes)
 
-    for (page_idx, lines) in pages.iter().enumerate() {
+    for (page_idx, page) in pages.iter().enumerate() {
         if page_idx > 0 {
             body_xml.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
         }
-        let rows = group_lines_into_rows(lines);
-        // 估算页面常规正文字高（中位数），用于区分标题与正文
-        let mut heights: Vec<u32> = lines.iter().map(|l| l.y1.saturating_sub(l.y0).max(1)).collect();
+
+        let mut heights: Vec<u32> = page.lines.iter().map(|l| l.y1.saturating_sub(l.y0).max(1)).collect();
         heights.sort_unstable();
         let median_h = heights.get(heights.len() / 2).copied().unwrap_or(24) as f32;
 
-        let mut i = 0usize;
-        while i < rows.len() {
-            // 连续 2 行及以上且每行包含 >= 2 个明显分列单元格时，自动重建为 Word 表格
-            if rows[i].len() >= 2 && i + 1 < rows.len() && rows[i + 1].len() >= 2 {
-                let start = i;
-                while i < rows.len() && rows[i].len() >= 2 {
-                    i += 1;
-                }
-                let tbl_rows = &rows[start..i];
-                let cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(2);
-                table_count += 1;
-                body_xml.push_str(
-                    "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblBorders>\
-                     <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                     <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                     <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                     <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                     <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                     <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                     </w:tblBorders></w:tblPr>",
-                );
-                let col_w = (9000 / cols.max(1)).max(800);
-                for r in tbl_rows {
-                    body_xml.push_str("<w:tr>");
-                    for c in 0..cols {
-                        let cell_txt = r.get(c).map(|l| l.text.as_str()).unwrap_or("");
-                        body_xml.push_str(&format!(
-                            "<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/></w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p></w:tc>",
-                            col_w,
-                            xml_escape(cell_txt)
-                        ));
+        let columns = split_columns_xy_cut(&page.lines, page.width);
+        let mut fig_emitted = vec![false; page.figures.len()];
+
+        for col_lines in columns {
+            let rows = group_lines_into_rows(&col_lines);
+            let mut i = 0usize;
+            while i < rows.len() {
+                let cur_y = rows[i][0].y0;
+                // 若当前位置上方有未输出的插图，先按视觉顺序嵌入 Word
+                for (fi, fig) in page.figures.iter().enumerate() {
+                    if !fig_emitted[fi] && fig.y0 <= cur_y {
+                        fig_emitted[fi] = true;
+                        let img_idx = media_files.len() + 1;
+                        let rid = format!("rIdImg{}", img_idx);
+                        let fname = format!("img_{}.png", img_idx);
+                        let max_w_emu = 5_100_000u64; // ~5.58 inches
+                        let scale = (max_w_emu as f64) / (fig.width_px.max(1) as f64 * 9525.0).max(max_w_emu as f64);
+                        let w_emu = ((fig.width_px as f64 * 9525.0 * scale) as u64).clamp(600_000, max_w_emu);
+                        let h_emu = ((fig.height_px as f64 * 9525.0 * scale) as u64).clamp(400_000, 6_500_000);
+                        body_xml.push_str(&build_docx_image_paragraph(&rid, img_idx, w_emu, h_emu));
+                        media_files.push((rid, fname, fig.png_bytes.clone()));
                     }
-                    body_xml.push_str("</w:tr>");
                 }
-                body_xml.push_str("</w:tbl>");
-                continue;
-            }
 
-            let row = &rows[i];
-            let merged_text = row
-                .iter()
-                .map(|l| l.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let avg_h = row.iter().map(|l| l.y1.saturating_sub(l.y0) as f32).sum::<f32>() / row.len().max(1) as f32;
-            let is_heading = row.len() == 1 && avg_h >= median_h * 1.28 && merged_text.chars().count() <= 45;
+                // 连续多行包含 >= 2 列时，构建支持跨列合并（gridSpan）的标准 Word 表格
+                if rows[i].len() >= 2 && i + 1 < rows.len() && rows[i + 1].len() >= 2 {
+                    let start = i;
+                    while i < rows.len() && rows[i].len() >= 2 {
+                        i += 1;
+                    }
+                    let tbl_rows = &rows[start..i];
+                    let max_cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(2);
+                    table_count += 1;
+                    body_xml.push_str(
+                        "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblBorders>\
+                         <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                         <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                         <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                         <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                         <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                         <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                         </w:tblBorders></w:tblPr>",
+                    );
+                    let col_w = (9000 / max_cols.max(1)).max(800);
+                    for r in tbl_rows {
+                        body_xml.push_str("<w:tr>");
+                        let r_len = r.len();
+                        for (c_idx, cell) in r.iter().enumerate() {
+                            let span = if c_idx + 1 == r_len && r_len < max_cols {
+                                max_cols - c_idx
+                            } else {
+                                1
+                            };
+                            let span_xml = if span > 1 {
+                                format!("<w:gridSpan w:val=\"{}\"/>", span)
+                            } else {
+                                String::new()
+                            };
+                            body_xml.push_str(&format!(
+                                "<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/>{}</w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p></w:tc>",
+                                col_w * span,
+                                span_xml,
+                                xml_escape(&cell.text)
+                            ));
+                        }
+                        body_xml.push_str("</w:tr>");
+                    }
+                    body_xml.push_str("</w:tbl>");
+                    continue;
+                }
 
-            if is_heading {
-                body_xml.push_str(&format!(
-                    "<w:p><w:pPr><w:spacing w:before=\"160\" w:after=\"80\"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val=\"30\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
-                    xml_escape(&merged_text)
-                ));
-            } else {
-                body_xml.push_str(&format!(
-                    "<w:p><w:pPr><w:spacing w:after=\"100\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
-                    xml_escape(&merged_text)
-                ));
+                let row = &rows[i];
+                let merged_text = row.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                let avg_h = row.iter().map(|l| l.y1.saturating_sub(l.y0) as f32).sum::<f32>() / row.len().max(1) as f32;
+                let is_heading = row.len() == 1 && avg_h >= median_h * 1.28 && merged_text.chars().count() <= 45;
+
+                if is_heading {
+                    body_xml.push_str(&format!(
+                        "<w:p><w:pPr><w:spacing w:before=\"160\" w:after=\"80\"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val=\"30\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                        xml_escape(&merged_text)
+                    ));
+                } else {
+                    body_xml.push_str(&format!(
+                        "<w:p><w:pPr><w:spacing w:after=\"100\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                        xml_escape(&merged_text)
+                    ));
+                }
+                i += 1;
             }
-            i += 1;
+        }
+
+        // 输出页面底部尚未嵌入的剩余插图
+        for (fi, fig) in page.figures.iter().enumerate() {
+            if !fig_emitted[fi] {
+                let img_idx = media_files.len() + 1;
+                let rid = format!("rIdImg{}", img_idx);
+                let fname = format!("img_{}.png", img_idx);
+                let max_w_emu = 5_100_000u64;
+                let scale = (max_w_emu as f64) / (fig.width_px.max(1) as f64 * 9525.0).max(max_w_emu as f64);
+                let w_emu = ((fig.width_px as f64 * 9525.0 * scale) as u64).clamp(600_000, max_w_emu);
+                let h_emu = ((fig.height_px as f64 * 9525.0 * scale) as u64).clamp(400_000, 6_500_000);
+                body_xml.push_str(&build_docx_image_paragraph(&rid, img_idx, w_emu, h_emu));
+                media_files.push((rid, fname, fig.png_bytes.clone()));
+            }
         }
     }
 
     let document_xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\
          <w:body>{}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr></w:body></w:document>",
         body_xml
     );
+
+    let mut rels_xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+         <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>",
+    );
+    for (rid, fname, _) in &media_files {
+        rels_xml.push_str(&format!(
+            "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{}\"/>",
+            rid, fname
+        ));
+    }
+    rels_xml.push_str("</Relationships>");
 
     let file = File::create(out_docx)?;
     let mut zip = ZipWriter::new(file);
@@ -714,6 +1137,7 @@ pub fn write_ocr_pages_to_docx(pages: &[Vec<OcrLine>], out_docx: &Path) -> Resul
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>"#,
@@ -728,12 +1152,7 @@ pub fn write_ocr_pages_to_docx(pages: &[Vec<OcrLine>], out_docx: &Path) -> Resul
     )?;
 
     zip.start_file("word/_rels/document.xml.rels", opts)?;
-    zip.write_all(
-        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>"#,
-    )?;
+    zip.write_all(rels_xml.as_bytes())?;
 
     zip.start_file("word/styles.xml", opts)?;
     zip.write_all(
@@ -745,9 +1164,230 @@ pub fn write_ocr_pages_to_docx(pages: &[Vec<OcrLine>], out_docx: &Path) -> Resul
 
     zip.start_file("word/document.xml", opts)?;
     zip.write_all(document_xml.as_bytes())?;
-    zip.finish()?;
 
+    for (_, fname, bytes) in media_files {
+        zip.start_file(format!("word/media/{}", fname), opts)?;
+        zip.write_all(&bytes)?;
+    }
+
+    zip.finish()?;
     Ok(table_count)
+}
+
+/// 将多页 OCR 版面结果导出为结构化 Markdown，并将裁切插图保存至同目录 `<文件名>_assets/`。
+pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Result<(usize, Option<PathBuf>)> {
+    if let Some(parent) = out_md.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let stem = out_md.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
+    let assets_folder_name = format!("{}_assets", stem);
+    let assets_dir = out_md
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(&assets_folder_name);
+
+    let mut md = String::with_capacity(8192);
+    let mut fig_count = 0usize;
+
+    for (page_idx, page) in pages.iter().enumerate() {
+        if page_idx > 0 {
+            md.push_str(&format!("\n---\n\n<!-- Page {} -->\n\n", page_idx + 1));
+        }
+        let mut heights: Vec<u32> = page.lines.iter().map(|l| l.y1.saturating_sub(l.y0).max(1)).collect();
+        heights.sort_unstable();
+        let median_h = heights.get(heights.len() / 2).copied().unwrap_or(24) as f32;
+
+        for col in split_columns_xy_cut(&page.lines, page.width) {
+            let rows = group_lines_into_rows(&col);
+            let mut i = 0usize;
+            while i < rows.len() {
+                if rows[i].len() >= 2 && i + 1 < rows.len() && rows[i + 1].len() >= 2 {
+                    let start = i;
+                    while i < rows.len() && rows[i].len() >= 2 {
+                        i += 1;
+                    }
+                    let tbl = &rows[start..i];
+                    let cols = tbl.iter().map(|r| r.len()).max().unwrap_or(2);
+                    for (ri, r) in tbl.iter().enumerate() {
+                        md.push('|');
+                        for ci in 0..cols {
+                            let cell = r.get(ci).map(|l| l.text.replace('|', "\\|")).unwrap_or_default();
+                            md.push_str(&format!(" {} |", cell));
+                        }
+                        md.push('\n');
+                        if ri == 0 {
+                            md.push('|');
+                            for _ in 0..cols {
+                                md.push_str(" --- |");
+                            }
+                            md.push('\n');
+                        }
+                    }
+                    md.push('\n');
+                    continue;
+                }
+
+                let row = &rows[i];
+                let text = row.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                let avg_h = row.iter().map(|l| l.y1.saturating_sub(l.y0) as f32).sum::<f32>() / row.len().max(1) as f32;
+                if row.len() == 1 && avg_h >= median_h * 1.28 && text.chars().count() <= 45 {
+                    md.push_str(&format!("## {}\n\n", text));
+                } else {
+                    md.push_str(&format!("{}\n\n", text));
+                }
+                i += 1;
+            }
+        }
+
+        for fig in &page.figures {
+            fig_count += 1;
+            let _ = fs::create_dir_all(&assets_dir);
+            let fname = format!("img_{:03}.png", fig_count);
+            let fpath = assets_dir.join(&fname);
+            if fs::write(&fpath, &fig.png_bytes).is_ok() {
+                md.push_str(&format!("![插图 {}]({}/{})\n\n", fig_count, assets_folder_name, fname));
+            }
+        }
+    }
+
+    fs::write(out_md, md.as_bytes())?;
+    Ok((fig_count, if fig_count > 0 { Some(assets_dir) } else { None }))
+}
+
+/// 将扫描图像与对应 OCR 文本层封装为标准双层可搜索 PDF（图像保真 + 隐形文本可选中复制）。
+pub fn write_searchable_pdf(page_images: &[PathBuf], pages: &[OcrPageResult], out_pdf: &Path) -> Result<()> {
+    if let Some(parent) = out_pdf.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut pdf = Vec::<u8>::with_capacity(65536);
+    let mut offsets: Vec<usize> = vec![0]; // 1-based object index
+
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    // Helper closure to emit a PDF object
+    let push_obj = |buf: &mut Vec<u8>, offs: &mut Vec<usize>, body: &[u8]| -> usize {
+        let id = offs.len();
+        offs.push(buf.len());
+        buf.extend_from_slice(format!("{} 0 obj\n", id).as_bytes());
+        buf.extend_from_slice(body);
+        buf.extend_from_slice(b"\nendobj\n");
+        id
+    };
+
+    // Reserve obj 1 = Catalog, obj 2 = Pages, obj 3 = Helvetica font (for ASCII/searchable overlay)
+    let catalog_id = 1usize;
+    let pages_id = 2usize;
+    offsets.push(0); // placeholder 1
+    offsets.push(0); // placeholder 2
+
+    let font_id = push_obj(
+        &mut pdf,
+        &mut offsets,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+
+    let mut page_ids = Vec::with_capacity(page_images.len());
+    for (img_path, ocr_page) in page_images.iter().zip(pages.iter()) {
+        let dyn_img = image::open(img_path)?;
+        let rgb = dyn_img.to_rgb8();
+        let (pw, ph) = rgb.dimensions();
+        let mut jpeg_bytes = Cursor::new(Vec::new());
+        dyn_img.write_to(&mut jpeg_bytes, ImageFormat::Jpeg)?;
+        let jpg = jpeg_bytes.into_inner();
+
+        let mut img_obj = Vec::with_capacity(jpg.len() + 128);
+        img_obj.extend_from_slice(
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                pw, ph, jpg.len()
+            )
+            .as_bytes(),
+        );
+        img_obj.extend_from_slice(&jpg);
+        img_obj.extend_from_slice(b"\nendstream");
+        let img_id = push_obj(&mut pdf, &mut offsets, &img_obj);
+
+        // Page size in PDF points (150 DPI -> 72 pt/in)
+        let pt_w = (pw as f32) * 72.0 / 150.0;
+        let pt_h = (ph as f32) * 72.0 / 150.0;
+        let mut content = format!("q\n{:.2} 0 0 {:.2} 0 0 cm\n/Im0 Do\nQ\n", pt_w, pt_h);
+
+        // Invisible searchable text overlay (Tr = 3)
+        content.push_str("BT\n3 Tr\n");
+        for line in &ocr_page.lines {
+            let x_pt = (line.x0 as f32) * 72.0 / 150.0;
+            let y_pt = pt_h - ((line.y1 as f32) * 72.0 / 150.0);
+            let fs_pt = (((line.y1.saturating_sub(line.y0)) as f32) * 72.0 / 150.0).clamp(6.0, 48.0);
+            let hex: String = line.text.encode_utf16().map(|u| format!("{:04X}", u)).collect();
+            content.push_str(&format!(
+                "/F1 {:.1} Tf\n1 0 0 1 {:.2} {:.2} Tm\n<FEFF{}> Tj\n",
+                fs_pt,
+                x_pt.max(0.0),
+                y_pt.max(0.0),
+                hex
+            ));
+        }
+        content.push_str("ET\n");
+
+        let stream_bytes = content.as_bytes();
+        let mut cont_obj = Vec::with_capacity(stream_bytes.len() + 64);
+        cont_obj.extend_from_slice(format!("<< /Length {} >>\nstream\n", stream_bytes.len()).as_bytes());
+        cont_obj.extend_from_slice(stream_bytes);
+        cont_obj.extend_from_slice(b"\nendstream");
+        let cont_id = push_obj(&mut pdf, &mut offsets, &cont_obj);
+
+        let page_body = format!(
+            "<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /XObject << /Im0 {} 0 R >> /Font << /F1 {} 0 R >> >> /Contents {} 0 R >>",
+            pages_id, pt_w, pt_h, img_id, font_id, cont_id
+        );
+        let page_id = push_obj(&mut pdf, &mut offsets, page_body.as_bytes());
+        page_ids.push(page_id);
+    }
+
+    // Write Pages (obj 2) and Catalog (obj 1) at end, recording exact offsets
+    let kids: String = page_ids.iter().map(|id| format!("{} 0 R", id)).collect::<Vec<_>>().join(" ");
+    offsets[pages_id] = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "{} 0 obj\n<< /Type /Pages /Kids [{}] /Count {} >>\nendobj\n",
+            pages_id,
+            kids,
+            page_ids.len()
+        )
+        .as_bytes(),
+    );
+
+    offsets[catalog_id] = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "{} 0 obj\n<< /Type /Catalog /Pages {} 0 R >>\nendobj\n",
+            catalog_id, pages_id
+        )
+        .as_bytes(),
+    );
+
+    let xref_pos = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+    for off in offsets.iter().skip(1) {
+        pdf.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root {} 0 R >>\nstartxref\n{}\n%%EOF\n",
+            offsets.len(),
+            catalog_id,
+            xref_pos
+        )
+        .as_bytes(),
+    );
+
+    fs::write(out_pdf, pdf)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -768,11 +1408,10 @@ mod tests {
         assert_eq!(boxes[0], [10, 6, 42, 16]);
 
         let dict = vec!["轻".to_string(), "笺".to_string(), "F".to_string()];
-        // 4 classes: 0=blank, 1="轻", 2="笺", 3="F"
         let logits = vec![
             0.05, 0.90, 0.02, 0.03,
-            0.05, 0.88, 0.04, 0.03, // duplicate -> collapsed
-            0.92, 0.02, 0.03, 0.03, // blank
+            0.05, 0.88, 0.04, 0.03,
+            0.92, 0.02, 0.03, 0.03,
             0.03, 0.02, 0.91, 0.04,
         ];
         let (text, score) = ctc_greedy_decode(&logits, 4, 4, &dict);
@@ -781,26 +1420,47 @@ mod tests {
     }
 
     #[test]
-    fn test_layout_clustering_and_docx_table_generation() {
+    fn test_xy_cut_multi_column_and_docx_markdown_export() {
         let lines = vec![
-            OcrLine { x0: 80, y0: 40, x1: 420, y1: 84, text: "Folio 原生 OCR 报告".into(), score: 0.98 },
-            OcrLine { x0: 80, y0: 120, x1: 600, y1: 146, text: "本测试验证标题与表格重建。".into(), score: 0.97 },
-            OcrLine { x0: 80, y0: 200, x1: 240, y1: 226, text: "引擎".into(), score: 0.99 },
-            OcrLine { x0: 360, y0: 202, x1: 520, y1: 226, text: "状态".into(), score: 0.99 },
-            OcrLine { x0: 80, y0: 250, x1: 240, y1: 276, text: "ONNX DirectML".into(), score: 0.98 },
-            OcrLine { x0: 360, y0: 251, x1: 520, y1: 275, text: "PASS".into(), score: 0.99 },
+            OcrLine { x0: 60, y0: 40, x1: 760, y1: 86, text: "Folio 原生多栏与表格报告".into(), score: 0.98 },
+            OcrLine { x0: 60, y0: 120, x1: 350, y1: 146, text: "左栏第一行内容".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 160, x1: 350, y1: 186, text: "左栏第二行内容".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 200, x1: 350, y1: 226, text: "左栏第三行内容".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 120, x1: 760, y1: 146, text: "右栏第一行内容".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 160, x1: 760, y1: 186, text: "右栏第二行内容".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 200, x1: 760, y1: 226, text: "右栏第三行内容".into(), score: 0.97 },
         ];
-        let tmp = std::env::temp_dir().join("folio_core_ocr_unit_test.docx");
-        let tables = write_ocr_pages_to_docx(&[lines], &tmp).expect("write docx");
+        let cols = split_columns_xy_cut(&lines, 820);
+        assert_eq!(cols.len(), 3, "expected title + left column + right column");
+
+        let table_page = OcrPageResult {
+            width: 820,
+            height: 1100,
+            lines: vec![
+                OcrLine { x0: 80, y0: 40, x1: 420, y1: 84, text: "汇总表".into(), score: 0.98 },
+                OcrLine { x0: 80, y0: 120, x1: 240, y1: 146, text: "引擎".into(), score: 0.99 },
+                OcrLine { x0: 360, y0: 122, x1: 520, y1: 146, text: "状态".into(), score: 0.99 },
+                OcrLine { x0: 600, y0: 122, x1: 740, y1: 146, text: "说明".into(), score: 0.99 },
+                OcrLine { x0: 80, y0: 170, x1: 240, y1: 196, text: "ONNX DirectML".into(), score: 0.98 },
+                OcrLine { x0: 360, y0: 171, x1: 740, y1: 195, text: "合并两列状态说明".into(), score: 0.99 },
+            ],
+            figures: Vec::new(),
+        };
+        let tmp_docx = std::env::temp_dir().join("folio_core_ocr_v2_test.docx");
+        let tables = write_ocr_pages_to_docx(&[table_page.clone()], &tmp_docx).expect("write docx");
         assert_eq!(tables, 1);
 
-        let mut z = zip::ZipArchive::new(File::open(&tmp).unwrap()).unwrap();
+        let mut z = zip::ZipArchive::new(File::open(&tmp_docx).unwrap()).unwrap();
         let mut xml = String::new();
         z.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
-        assert!(xml.contains("Folio 原生 OCR 报告"));
-        assert!(xml.contains("<w:tbl>"));
-        assert!(xml.contains("ONNX DirectML"));
-        let _ = fs::remove_file(&tmp);
+        assert!(xml.contains("gridSpan"));
+        let _ = fs::remove_file(&tmp_docx);
+
+        let tmp_md = std::env::temp_dir().join("folio_core_ocr_v2_test.md");
+        let _ = write_ocr_pages_to_markdown(&[table_page], &tmp_md).expect("write md");
+        let md_txt = fs::read_to_string(&tmp_md).unwrap();
+        assert!(md_txt.contains("| 引擎 | 状态 | 说明 |"));
+        let _ = fs::remove_file(&tmp_md);
     }
 
     #[test]
@@ -822,12 +1482,28 @@ mod tests {
         };
         let mut engine = NativeOcrEngine::load(&cfg).expect("load native ONNX OCR engine");
         let out_docx = std::env::temp_dir().join("folio_native_ocr_e2e.docx");
+        let out_md = std::env::temp_dir().join("folio_native_ocr_e2e.md");
+        let out_pdf = std::env::temp_dir().join("folio_native_ocr_searchable.pdf");
         let summary = engine
-            .ocr_images_to_docx(&[PathBuf::from(img_path)], &out_docx, |_, _| {})
-            .expect("run native OCR e2e");
+            .ocr_images_to_docx(&[PathBuf::from(&img_path)], &out_docx, |_, _| {})
+            .expect("run native OCR docx e2e");
         assert_eq!(summary.page_count, 1);
         assert!(summary.line_count >= 2, "expected >= 2 OCR lines, got {}", summary.line_count);
         assert!(out_docx.is_file());
+
+        let md_sum = engine
+            .ocr_images_to_markdown(&[PathBuf::from(&img_path)], &out_md, |_, _| {})
+            .expect("run native OCR md e2e");
+        assert!(md_sum.line_count >= 2);
+
+        let pdf_sum = engine
+            .ocr_images_to_searchable_pdf(&[PathBuf::from(&img_path)], &out_pdf, |_, _| {})
+            .expect("run native OCR searchable pdf e2e");
+        assert_eq!(pdf_sum.page_count, 1);
+        assert!(out_pdf.is_file() && fs::metadata(&out_pdf).unwrap().len() > 1000);
+
         let _ = fs::remove_file(&out_docx);
+        let _ = fs::remove_file(&out_md);
+        let _ = fs::remove_file(&out_pdf);
     }
 }

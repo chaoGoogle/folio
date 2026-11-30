@@ -18,7 +18,6 @@ const MIN_X2T_BIN_BYTES: u64 = 5 * 1024 * 1024;
 const MIN_X2T_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 const MIN_OCR_ZIP_BYTES: u64 = 10 * 1024 * 1024;
 const GITHUB_REPO: &str = "chaoGoogle/folio";
-const EMBEDDED_PP_WORKER_PY: &str = include_str!("../../../../scripts/pp_structure_worker.py");
 
 static ACTIVE_DOWNLOADS: OnceLock<Mutex<HashMap<String, PluginProgressEvent>>> = OnceLock::new();
 static ACTIVE_PP_CONVERTS: AtomicUsize = AtomicUsize::new(0);
@@ -468,6 +467,7 @@ pub fn is_paddle_cuda_installed() -> bool {
 
 /// 获取 `system usage`（所属模块：`plugins`）。
 pub fn get_system_usage() -> SystemUsage {
+    #[allow(unused_assignments)]
     let mut cpu_percent = 0.0f32;
     let mut ram_total_gb = detect_total_ram_gb();
     let mut ram_used_gb = 0.0f64;
@@ -1107,18 +1107,11 @@ where
     Ok(verified)
 }
 
-/// 使用纯 Rust + ONNX Runtime (DirectML/CPU) 原生引擎将扫描件 PDF 转换为可编辑 Word 文档。
-pub fn run_native_ocr_pdf_to_docx<F>(
-    input: &Path,
-    output: &Path,
-    device_mode: &str,
-    use_cn_mirror: bool,
-    mut on_progress: F,
-) -> Result<(String, Option<String>), String>
+/// 内部公共方法：复用进程内热缓存的原生 ONNX OCR 引擎并执行回调任务。
+fn with_cached_ocr_engine<T, F>(device_mode: &str, f: F) -> Result<T, String>
 where
-    F: FnMut(u8, String),
+    F: FnOnce(&mut core_ocr::NativeOcrEngine) -> Result<T, String>,
 {
-    let _active = ActiveConvertGuard::enter();
     let mut cfg = verify_native_ocr()?;
     let eff_mode = match device_mode.trim().to_ascii_lowercase().as_str() {
         "gpu" => "gpu",
@@ -1126,30 +1119,6 @@ where
         _ => "auto",
     };
     cfg.device_mode = eff_mode.to_string();
-
-    on_progress(12, "正在通过 ONLYOFFICE x2t 将 PDF 渲染为高清页面图像…".to_string());
-    let x2t_bin = ensure_x2t(use_cn_mirror)?;
-    let render_dir = std::env::temp_dir().join(format!(
-        "folio_ocr_pages_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    let _render_guard = TempPathGuard::new(render_dir.clone());
-    let _ = fs::create_dir_all(&render_dir);
-
-    let page_images = core_convert::pdf_to_images_with_x2t(&x2t_bin, input, &render_dir, 150, "png", false)
-        .map_err(|e| format!("渲染 PDF 页面图像失败: {}", e))?;
-    if page_images.is_empty() {
-        return Err("未能从 PDF 渲染出可识别页面图像".to_string());
-    }
-
-    on_progress(
-        32,
-        format!("已渲染 {} 页，正在初始化原生 ONNX Runtime 引擎（零 Python）…", page_images.len()),
-    );
 
     let mut guard = native_ocr_cache()
         .lock()
@@ -1162,24 +1131,141 @@ where
         let engine = core_ocr::NativeOcrEngine::load(&cfg).map_err(|e| e.to_string())?;
         *guard = Some((eff_mode.to_string(), engine));
     }
-
     let (_, engine) = guard.as_mut().ok_or_else(|| "原生 OCR 引擎未就绪".to_string())?;
-    if let Some(reason) = engine.fallback_reason() {
-        on_progress(38, format!("DirectML GPU 不可用（{}），已自动切换多核 CPU 原生推理…", reason));
-    } else if engine.actual_device() == "directml" {
-        on_progress(40, "DirectML 全显卡加速已就绪，开始逐页批处理识别…".to_string());
-    } else {
-        on_progress(40, "多核 CPU 原生推理已就绪，开始逐页识别…".to_string());
+    f(engine)
+}
+
+/// 内部公共方法：使用 ONLYOFFICE x2t 将 PDF 渲染为临时 PNG 页面列表。
+fn render_pdf_pages_for_ocr(
+    input: &Path,
+    use_cn_mirror: bool,
+) -> Result<(TempPathGuard, Vec<PathBuf>), String> {
+    let x2t_bin = ensure_x2t(use_cn_mirror)?;
+    let render_dir = std::env::temp_dir().join(format!(
+        "folio_ocr_pages_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    let guard = TempPathGuard::new(vec![render_dir.clone()]);
+    let _ = fs::create_dir_all(&render_dir);
+    let page_images = core_convert::x2t_pdf_to_images(&x2t_bin, input, &render_dir, "png", 150, false)
+        .map_err(|e| format!("渲染 PDF 页面图像失败: {}", e))?;
+    if page_images.is_empty() {
+        return Err("未能从 PDF 渲染出可识别页面图像".to_string());
     }
+    Ok((guard, page_images))
+}
 
-    let summary = engine
-        .ocr_images_to_docx(&page_images, output, &mut on_progress)
-        .map_err(|e| format!("原生 ONNX OCR 转换失败: {}", e))?;
-
+/// 使用纯 Rust + ONNX Runtime (DirectML/CPU) 原生引擎将扫描件 PDF 转换为可编辑 Word 文档。
+pub fn run_native_ocr_pdf_to_docx<F>(
+    input: &Path,
+    output: &Path,
+    device_mode: &str,
+    use_cn_mirror: bool,
+    mut on_progress: F,
+) -> Result<(String, Option<String>), String>
+where
+    F: FnMut(u8, String),
+{
+    let _active = ActiveConvertGuard::enter();
+    on_progress(12, "正在通过 ONLYOFFICE x2t 将 PDF 渲染为高清页面图像…".to_string());
+    let (_guard, page_images) = render_pdf_pages_for_ocr(input, use_cn_mirror)?;
+    on_progress(
+        32,
+        format!("已渲染 {} 页，正在调用原生 ONNX Runtime 引擎（多栏/插图/表格重建）…", page_images.len()),
+    );
+    let summary = with_cached_ocr_engine(device_mode, |engine| {
+        if let Some(reason) = engine.fallback_reason() {
+            on_progress(38, format!("DirectML GPU 不可用（{}），已自动切换多核 CPU 原生推理…", reason));
+        }
+        engine
+            .ocr_images_to_docx(&page_images, output, &mut on_progress)
+            .map_err(|e| format!("原生 ONNX OCR 转换失败: {}", e))
+    })?;
     if !core_convert::is_valid_docx_archive(output) {
         return Err("原生 ONNX OCR 生成的 Word 文档不完整".to_string());
     }
     Ok((summary.actual_device, summary.fallback_reason))
+}
+
+/// 使用纯 Rust + ONNX Runtime 原生引擎将扫描件 PDF 转换为结构化 Markdown 并自动提取插图。
+pub fn run_native_ocr_pdf_to_markdown<F>(
+    input: &Path,
+    output: &Path,
+    device_mode: &str,
+    use_cn_mirror: bool,
+    mut on_progress: F,
+) -> Result<core_ocr::OcrMarkdownSummary, String>
+where
+    F: FnMut(u8, String),
+{
+    let _active = ActiveConvertGuard::enter();
+    on_progress(12, "正在渲染 PDF 页面用于原生 OCR Markdown 识别…".to_string());
+    let (_guard, page_images) = render_pdf_pages_for_ocr(input, use_cn_mirror)?;
+    with_cached_ocr_engine(device_mode, |engine| {
+        engine
+            .ocr_images_to_markdown(&page_images, output, &mut on_progress)
+            .map_err(|e| format!("原生 ONNX OCR 导出 Markdown 失败: {}", e))
+    })
+}
+
+/// 使用纯 Rust + ONNX Runtime 原生引擎将扫描件 PDF 转换为带隐形可搜索文字层的双层 PDF。
+pub fn run_native_ocr_searchable_pdf<F>(
+    input: &Path,
+    output: &Path,
+    device_mode: &str,
+    use_cn_mirror: bool,
+    mut on_progress: F,
+) -> Result<core_ocr::OcrDocxSummary, String>
+where
+    F: FnMut(u8, String),
+{
+    let _active = ActiveConvertGuard::enter();
+    on_progress(12, "正在渲染扫描件 PDF 页面以构建双层可搜索文本层…".to_string());
+    let (_guard, page_images) = render_pdf_pages_for_ocr(input, use_cn_mirror)?;
+    with_cached_ocr_engine(device_mode, |engine| {
+        engine
+            .ocr_images_to_searchable_pdf(&page_images, output, &mut on_progress)
+            .map_err(|e| format!("生成双层可搜索 PDF 失败: {}", e))
+    })
+}
+
+/// 使用纯 Rust + ONNX Runtime 原生引擎将单张或多张图片识别并导出为 Word、Markdown 或纯文本。
+pub fn run_native_ocr_images<F>(
+    inputs: &[PathBuf],
+    output: &Path,
+    format: &str,
+    device_mode: &str,
+    mut on_progress: F,
+) -> Result<(usize, usize, String, String), String>
+where
+    F: FnMut(u8, String),
+{
+    let _active = ActiveConvertGuard::enter();
+    on_progress(20, format!("正在初始化原生 ONNX OCR 引擎处理 {} 张图片…", inputs.len()));
+    with_cached_ocr_engine(device_mode, |engine| match format.trim().to_ascii_lowercase().as_str() {
+        "md" | "markdown" => {
+            let s = engine
+                .ocr_images_to_markdown(inputs, output, &mut on_progress)
+                .map_err(|e| format!("图片 OCR 导出 Markdown 失败: {}", e))?;
+            Ok((s.page_count, s.line_count, s.actual_device, String::new()))
+        }
+        "txt" | "text" => {
+            let s = engine
+                .ocr_images_to_text(inputs, output, &mut on_progress)
+                .map_err(|e| format!("图片 OCR 提取纯文本失败: {}", e))?;
+            Ok((s.page_count, s.line_count, s.actual_device, s.text_preview))
+        }
+        _ => {
+            let s = engine
+                .ocr_images_to_docx(inputs, output, &mut on_progress)
+                .map_err(|e| format!("图片 OCR 导出 Word 失败: {}", e))?;
+            Ok((s.page_count, s.line_count, s.actual_device, String::new()))
+        }
+    })
 }
 
 /// 汇总返回所有按需扩展插件（ONLYOFFICE x2t 与原生 ONNX OCR）的当前状态。
