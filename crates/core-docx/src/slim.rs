@@ -77,9 +77,9 @@ pub fn slim_docx(input: &Path, output: &Path, options: &SlimOptions) -> Result<S
     let mut archive = DocxArchive::read_from_path(input)?;
     let media_keys: Vec<String> = archive
         .entries()
-        .keys()
-        .filter(|name| name.starts_with("word/media/"))
-        .cloned()
+        .iter()
+        .filter(|(name, _)| name.starts_with("word/media/"))
+        .map(|(name, _)| name.clone())
         .collect();
 
     struct SlimItem {
