@@ -261,9 +261,9 @@ fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
             if let Ok(cur_exe) = std::env::current_exe() {
                 if let Some(install_dir) = cur_exe.parent() {
                     let pid = std::process::id();
-                    let inst_esc = installer_path.to_string_lossy().replace(''', "''");
-                    let dir_esc = install_dir.to_string_lossy().replace(''', "''");
-                    let exe_esc = cur_exe.to_string_lossy().replace(''', "''");
+                    let inst_esc = installer_path.to_string_lossy().replace("'", "''");
+                    let dir_esc = install_dir.to_string_lossy().replace("'", "''");
+                    let exe_esc = cur_exe.to_string_lossy().replace("'", "''");
                     // Hidden PowerShell helper: wait for Folio exit -> NSIS silent /S /D= install -> auto-relaunch
                     let script = format!(
                         "Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue;                          Start-Sleep -Milliseconds 350;                          Start-Process -FilePath '{inst_esc}' -ArgumentList '/S', '/D={dir_esc}' -Wait -WindowStyle Hidden;                          Start-Sleep -Milliseconds 400;                          if (Test-Path '{exe_esc}') {{ Start-Process -FilePath '{exe_esc}' }}"
