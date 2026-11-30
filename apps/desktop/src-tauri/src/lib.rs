@@ -778,7 +778,7 @@ async fn cmd_pdf_to_images(req: PdfToImagesReq) -> IpcResponse<Vec<String>> {
                 return fail;
             }
         };
-        let res = match core_convert::x2t_pdf_to_images(
+        let res: IpcResponse<Vec<String>> = match core_convert::x2t_pdf_to_images(
             &x2t_bin,
             &PathBuf::from(&req.input),
             &PathBuf::from(&req.output_dir),
