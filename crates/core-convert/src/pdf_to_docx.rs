@@ -76,6 +76,7 @@ struct StyledSpan {
 #[derive(Debug, Clone)]
 struct ExtractedImage {
     x: f32,
+    y_bottom: f32,
     y_top: f32,
     width_pt: f32,
     height_pt: f32,
@@ -142,6 +143,11 @@ impl Matrix {
             self.a * x + self.c * y + self.e,
             self.b * x + self.d * y + self.f,
         )
+    }
+
+    fn scale_x(&self) -> f32 {
+        let sx = (self.a * self.a + self.b * self.b).sqrt();
+        if sx > 0.001 { sx } else { 1.0 }
     }
 
     fn scale_y(&self) -> f32 {
@@ -307,9 +313,10 @@ pub fn pdf_to_docx(
         }
     }
 
-    let printable_width_pt = (page_width_pt - 144.0).max(240.0);
+    let page_margin_pt = 56.7_f32; // matches w:pgMar 1134 twips (20mm)
+    let printable_width_pt = (page_width_pt - page_margin_pt * 2.0).max(240.0);
 
-    for (idx, (pw, _ph, elements)) in all_pages_elements.iter().enumerate() {
+    for (idx, (pw, ph, elements)) in all_pages_elements.iter().enumerate() {
         if idx > 0 && options.insert_page_breaks {
             body_xml.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
         }
@@ -325,9 +332,78 @@ pub fn pdf_to_docx(
             continue;
         }
 
-        let mut prev_y: Option<f32> = None;
+        // Collect text line bounding boxes on this page to detect floating/side-by-side images accurately
+        let line_boxes: Vec<(f32, f32, f32, f32)> = elements
+            .iter()
+            .filter_map(|el| match el {
+                PageElement::Line {
+                    y,
+                    x_min,
+                    x_max,
+                    max_font_pt,
+                    ..
+                } => Some((*x_min, *x_max, *y - max_font_pt * 0.25, *y + *max_font_pt)),
+                _ => None,
+            })
+            .collect();
+
+        // Separate floating/overlapping images (anchored at exact page coordinates) from flow elements
+        let mut floating_anchor_runs = String::new();
+        let mut flow_elements: Vec<&PageElement> = Vec::with_capacity(elements.len());
 
         for elem in elements {
+            if let PageElement::Image(img) = elem {
+                let mut v_overlap_count = 0usize;
+                let mut h_overlap_with_text = false;
+                for &(lx0, lx1, ly0, ly1) in &line_boxes {
+                    let v_overlap = img.y_top > ly0 + 2.0 && img.y_bottom < ly1 - 2.0;
+                    if v_overlap {
+                        v_overlap_count += 1;
+                        let h_overlap = (img.x + img.width_pt) > lx0 + 4.0 && img.x < lx1 - 4.0;
+                        if h_overlap {
+                            h_overlap_with_text = true;
+                        }
+                    }
+                }
+                let is_large_bg = img.width_pt >= pw * 0.75 && img.height_pt >= ph * 0.65;
+                if v_overlap_count > 0 || is_large_bg {
+                    let img_idx = media_files.len() + 1;
+                    let filename = format!("image{img_idx}.{}", img.ext);
+                    let rid = format!("rId{next_rid}");
+                    next_rid += 1;
+                    let docpr_id = next_docpr_id;
+                    next_docpr_id += 1;
+
+                    used_image_exts.insert(img.ext);
+                    rels_entries.push((rid.clone(), format!("media/{filename}")));
+                    media_files.push((filename.clone(), img.ext, img.bytes.clone()));
+
+                    let cx_emu = (img.width_pt.max(8.0) as f64 * 12700.0).round() as u64;
+                    let cy_emu = (img.height_pt.max(8.0) as f64 * 12700.0).round() as u64;
+                    let pos_x_emu = (img.x.max(0.0) as f64 * 12700.0).round() as i64;
+                    let pos_y_emu = ((ph - img.y_top).max(0.0) as f64 * 12700.0).round() as i64;
+                    let behind_doc = if h_overlap_with_text || is_large_bg { "1" } else { "0" };
+                    let wrap_xml = if h_overlap_with_text || is_large_bg {
+                        "<wp:wrapNone/>"
+                    } else {
+                        r#"<wp:wrapSquare wrapText="bothSides"/>"#
+                    };
+
+                    floating_anchor_runs.push_str(&format!(
+                        r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="{rel_h}" behindDoc="{behind_doc}" locked="0" layoutInCell="1" allowOverlap="1" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{pos_x_emu}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{pos_y_emu}</wp:posOffset></wp:positionV><wp:extent cx="{cx_emu}" cy="{cy_emu}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap_xml}<wp:docPr id="{docpr_id}" name="Picture {docpr_id}"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{docpr_id}" name="{filename}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx_emu}" cy="{cy_emu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#,
+                        rel_h = 251658240 + docpr_id * 10
+                    ));
+                    continue;
+                }
+            }
+            flow_elements.push(elem);
+        }
+
+        // Attach floating page-anchored images onto the first paragraph of this page (zero extra vertical space)
+        let mut pending_anchors = Some(floating_anchor_runs);
+        let mut prev_y: Option<f32> = None;
+
+        for elem in flow_elements {
             match elem {
                 PageElement::Line {
                     y,
@@ -344,10 +420,18 @@ pub fn pdf_to_docx(
                     };
                     prev_y = Some(*y);
 
-                    // Infer alignment from horizontal bounds
                     let align = infer_alignment(*x_min, *x_max, *pw);
+                    let indent_left_twips = if align == "left" {
+                        let extra_pt = (*x_min - page_margin_pt).max(0.0);
+                        if extra_pt > 6.0 {
+                            ((extra_pt * 20.0).round() as u32).min(4800)
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    };
 
-                    // Infer Heading style if significantly larger than body font
                     let heading_style = if *max_font_pt >= median_font_pt * 1.45 && *max_font_pt >= 15.0 {
                         Some("Heading1")
                     } else if *max_font_pt >= median_font_pt * 1.22 && *max_font_pt >= 13.0 {
@@ -356,11 +440,14 @@ pub fn pdf_to_docx(
                         None
                     };
 
+                    let anchor_prefix = pending_anchors.take().unwrap_or_default();
                     body_xml.push_str(&render_styled_paragraph(
                         spans,
                         heading_style,
                         align,
                         space_before_twips,
+                        indent_left_twips,
+                        &anchor_prefix,
                     ));
                     paragraph_count += 1;
                 }
@@ -376,36 +463,62 @@ pub fn pdf_to_docx(
                     rels_entries.push((rid.clone(), format!("media/{filename}")));
                     media_files.push((filename.clone(), img.ext, img.bytes.clone()));
 
-                    // Scale proportionally if image exceeds printable page width
-                    let mut draw_w = img.width_pt.max(24.0);
-                    let mut draw_h = img.height_pt.max(24.0);
+                    // Use exact CTM dimensions; only scale down if wider/taller than printable area
+                    let mut draw_w = img.width_pt.max(12.0);
+                    let mut draw_h = img.height_pt.max(12.0);
                     if draw_w > printable_width_pt {
                         let ratio = printable_width_pt / draw_w;
                         draw_w = printable_width_pt;
                         draw_h *= ratio;
                     }
-                    let max_h = (page_height_pt - 144.0).max(200.0);
+                    let max_h = (ph - page_margin_pt * 2.0).max(200.0);
                     if draw_h > max_h {
                         let ratio = max_h / draw_h;
                         draw_h = max_h;
                         draw_w *= ratio;
                     }
 
-                    let cx_emu = (draw_w as f64 * 12700.0).round() as u64;
-                    let cy_emu = (draw_h as f64 * 12700.0).round() as u64;
-                    let align = infer_alignment(img.x, img.x + img.width_pt, *pw);
-                    let jc = match align {
-                        "center" => r#"<w:jc w:val="center"/>"#,
-                        "right" => r#"<w:jc w:val="right"/>"#,
-                        _ => "",
+                    let space_before_twips = if let Some(py) = prev_y {
+                        let gap = (py - img.y_top).max(0.0);
+                        ((gap * 20.0).round() as u32).min(480)
+                    } else {
+                        40
                     };
 
-                    body_xml.push_str(&format!(
-                        r#"<w:p><w:pPr>{jc}<w:spacing w:before="80" w:after="120"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx_emu}" cy="{cy_emu}"/><wp:docPr id="{docpr_id}" name="Picture {docpr_id}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{docpr_id}" name="{filename}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx_emu}" cy="{cy_emu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+                    let cx_emu = (draw_w as f64 * 12700.0).round() as u64;
+                    let cy_emu = (draw_h as f64 * 12700.0).round() as u64;
+                    let align = infer_alignment(img.x, img.x + draw_w, *pw);
+                    let mut p_pr = String::new();
+                    match align {
+                        "center" => p_pr.push_str(r#"<w:jc w:val="center"/>"#),
+                        "right" => p_pr.push_str(r#"<w:jc w:val="right"/>"#),
+                        _ => {
+                            let extra_pt = (img.x - page_margin_pt).max(0.0);
+                            if extra_pt > 6.0 {
+                                let ind = ((extra_pt * 20.0).round() as u32).min(4800);
+                                p_pr.push_str(&format!(r#"<w:ind w:left="{ind}"/>"#));
+                            }
+                        }
+                    }
+                    p_pr.push_str(&format!(
+                        r#"<w:spacing w:before="{space_before_twips}" w:after="80"/>"#
                     ));
-                    prev_y = Some(img.y_top - img.height_pt);
+
+                    let anchor_prefix = pending_anchors.take().unwrap_or_default();
+                    body_xml.push_str(&format!(
+                        r#"<w:p><w:pPr>{p_pr}</w:pPr>{anchor_prefix}<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx_emu}" cy="{cy_emu}"/><wp:docPr id="{docpr_id}" name="Picture {docpr_id}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{docpr_id}" name="{filename}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx_emu}" cy="{cy_emu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+                    ));
+                    prev_y = Some(img.y_bottom);
                     paragraph_count += 1;
                 }
+            }
+        }
+
+        // If a page had ONLY floating images and no flow elements, emit one empty anchor host paragraph
+        if let Some(leftover) = pending_anchors {
+            if !leftover.is_empty() {
+                body_xml.push_str(&format!(r#"<w:p>{leftover}</w:p>"#));
+                paragraph_count += 1;
             }
         }
     }
@@ -1013,7 +1126,7 @@ fn parse_content_stream(
                             italic: font_meta.map(|f| f.italic).unwrap_or(false),
                             color_hex: rgb_to_optional_hex(state.fill_rgb),
                         });
-                        tm.e += w / state.ctm.scale_y().max(0.01);
+                        tm.e += w / state.ctm.scale_x().max(0.01);
                     }
                 }
             }
@@ -1136,7 +1249,7 @@ fn emit_text_span(
         italic: font_meta.map(|f| f.italic).unwrap_or(false),
         color_hex: rgb_to_optional_hex(state.fill_rgb),
     });
-    tm.e += w / state.ctm.scale_y().max(0.01);
+    tm.e += w / state.ctm.scale_x().max(0.01);
 }
 
 fn decode_bytes_with_font(bytes: &[u8], font_meta: Option<&FontMeta>) -> String {
@@ -1204,11 +1317,24 @@ fn extract_image_xobject(
         return None;
     }
 
-    let draw_w = (ctm.a * ctm.a + ctm.b * ctm.b).sqrt().max(px_w as f32 * 0.5);
-    let draw_h = (ctm.c * ctm.c + ctm.d * ctm.d).sqrt().max(px_h as f32 * 0.5);
-    let (x0, y0) = ctm.transform_point(0.0, 0.0);
-    let (_x1, y1) = ctm.transform_point(0.0, 1.0);
-    let y_top = y0.max(y1);
+    // Transform all 4 corners of the unit image square [0,1]x[0,1] through CTM
+    // so Y-flipped coordinate systems (Chrome/Word/Skia) and rotations yield exact page coordinates.
+    let corners = [
+        ctm.transform_point(0.0, 0.0),
+        ctm.transform_point(1.0, 0.0),
+        ctm.transform_point(0.0, 1.0),
+        ctm.transform_point(1.0, 1.0),
+    ];
+    let x_min = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+    let x_max = corners.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max);
+    let y_bottom = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+    let y_top = corners.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+    let raw_w = (x_max - x_min).abs();
+    let raw_h = (y_top - y_bottom).abs();
+    // Only fall back to pixel size (at 72 DPI) if CTM is degenerate (< 2pt)
+    let draw_w = if raw_w >= 2.0 { raw_w } else { px_w as f32 };
+    let draw_h = if raw_h >= 2.0 { raw_h } else { px_h as f32 };
+    let x0 = x_min;
 
     let filter = get_primary_filter(doc, &stream.dict);
 
@@ -1217,6 +1343,7 @@ fn extract_image_xobject(
         if stream.content.len() > 2 && stream.content[0] == 0xFF && stream.content[1] == 0xD8 {
             return Some(ExtractedImage {
                 x: x0,
+                y_bottom,
                 y_top,
                 width_pt: draw_w,
                 height_pt: draw_h,
@@ -1313,6 +1440,7 @@ fn extract_image_xobject(
 
     Some(ExtractedImage {
         x: x0,
+        y_bottom,
         y_top,
         width_pt: draw_w,
         height_pt: draw_h,
@@ -1515,6 +1643,8 @@ fn render_styled_paragraph(
     style: Option<&str>,
     align: &str,
     space_before_twips: u32,
+    indent_left_twips: u32,
+    anchor_prefix: &str,
 ) -> String {
     let mut p_pr = String::new();
     if let Some(s) = style {
@@ -1522,6 +1652,8 @@ fn render_styled_paragraph(
     }
     if align == "center" || align == "right" {
         p_pr.push_str(&format!(r#"<w:jc w:val="{align}"/>"#));
+    } else if indent_left_twips > 0 {
+        p_pr.push_str(&format!(r#"<w:ind w:left="{indent_left_twips}"/>"#));
     }
     if space_before_twips > 20 {
         p_pr.push_str(&format!(
@@ -1559,7 +1691,7 @@ fn render_styled_paragraph(
         ));
     }
 
-    format!(r#"<w:p><w:pPr>{p_pr}</w:pPr>{runs}</w:p>"#)
+    format!(r#"<w:p><w:pPr>{p_pr}</w:pPr>{anchor_prefix}{runs}</w:p>"#)
 }
 
 fn render_simple_paragraph(
@@ -1776,5 +1908,72 @@ mod tests {
         let pos_img = doc_xml.find("<w:drawing>").unwrap();
         let pos_body = doc_xml.find("Body paragraph below image").unwrap();
         assert!(pos_title < pos_img && pos_img < pos_body, "elements out of reading order");
+    }
+
+    #[test]
+    fn test_pdf_to_docx_anchors_side_by_side_image_at_exact_coordinates() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("side_by_side.pdf");
+        let docx_path = dir.path().join("side_by_side.docx");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        // 400x400 high-DPI image drawn at 80pt x 80pt on the right side (x=440, y=700..780)
+        // overlapping vertically with text on the left (x=72, y=740)
+        let rgb = vec![37u8, 99, 235].repeat(400 * 400);
+        let img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 400,
+                "Height" => 400,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            rgb,
+        ));
+
+        let content = b"BT /F1 12 Tf 1 0 0 1 72 740 Tm (Left column resume text) Tj ET
+                        q 80 0 0 80 440 700 cm /Im1 Do Q"
+            .to_vec();
+        let cid = doc.add_object(Stream::new(dictionary! {}, content));
+        let pid = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font },
+                "XObject" => dictionary! { "Im1" => img_id },
+            },
+            "Contents" => cid,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![pid.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        doc.save(&pdf_path).unwrap();
+
+        let res = pdf_to_docx(&pdf_path, &docx_path, &PdfToDocxOptions::default()).unwrap();
+        assert_eq!(res.images_extracted, 1);
+
+        let file = File::open(&docx_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let mut doc_xml = String::new();
+        archive.by_name("word/document.xml").unwrap().read_to_string(&mut doc_xml).unwrap();
+        // Side-by-side image MUST use <wp:anchor> with exact 80pt = 1016000 EMU extent (not inflated 200pt!)
+        assert!(doc_xml.contains("<wp:anchor"), "side-by-side image should use <wp:anchor>");
+        assert!(doc_xml.contains(r#"cx="1016000" cy="1016000""#), "image extent should be exact 80pt (1016000 EMU)");
+        assert!(doc_xml.contains("<wp:wrapSquare"), "side-by-side image should wrap text cleanly");
     }
 }
