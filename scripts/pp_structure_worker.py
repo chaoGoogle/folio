@@ -157,6 +157,7 @@ def run_convert(args: argparse.Namespace) -> int:
             use_formula_recognition=True,
             use_seal_recognition=True,
             use_chart_recognition=False,
+            enable_hpi=False,
         )
     else:
         pipeline = PPStructureV3(
@@ -170,6 +171,7 @@ def run_convert(args: argparse.Namespace) -> int:
             use_formula_recognition=False,
             use_seal_recognition=False,
             use_chart_recognition=False,
+            enable_hpi=False,
         )
 
     in_path = Path(args.input).resolve()
