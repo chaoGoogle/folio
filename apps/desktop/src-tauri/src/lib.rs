@@ -185,7 +185,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") {
                 let lower = asset.name.to_lowercase();
                 if arch_hints.is_empty() || arch_hints.iter().any(|h| lower.contains(h)) {
                     return Some((&asset.name, &asset.url, asset.size));
@@ -196,7 +196,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("pdf2docx") {
                 return Some((&asset.name, &asset.url, asset.size));
             }
         }
@@ -701,18 +701,22 @@ async fn cmd_plugin_status() -> IpcResponse<Vec<plugins::PluginStatus>> {
     blocking(|| IpcResponse::success(plugins::plugin_statuses())).await
 }
 
+fn find_plugin_status(id: &str) -> Option<plugins::PluginStatus> {
+    plugins::plugin_statuses().into_iter().find(|p| p.id == id)
+}
+
 #[tauri::command]
 async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
-        if id != "pdfium" {
-            return IpcResponse::fail(format!("未知插件 ID: {}", id));
+        match id.as_str() {
+            "pdfium" => { let _ = plugins::verify_pdfium(); }
+            "pdf2docx" => { let _ = plugins::verify_pdf2docx(); }
+            _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
         }
-        let _ = plugins::verify_pdfium();
-        let status = plugins::plugin_statuses()
-            .into_iter()
-            .next()
-            .unwrap();
-        IpcResponse::success(status)
+        match find_plugin_status(&id) {
+            Some(s) => IpcResponse::success(s),
+            None => IpcResponse::fail(format!("未找到插件: {}", id)),
+        }
     })
     .await
 }
@@ -720,15 +724,17 @@ async fn cmd_verify_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
 #[tauri::command]
 async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
-        if id != "pdfium" {
-            return IpcResponse::fail(format!("未知插件 ID: {}", id));
-        }
         let settings = storage::load_settings();
-        match plugins::install_pdfium(settings.use_cn_mirror) {
-            Ok(_) => {
-                let status = plugins::plugin_statuses().into_iter().next().unwrap();
-                IpcResponse::success(status)
-            }
+        let res = match id.as_str() {
+            "pdfium" => plugins::install_pdfium(settings.use_cn_mirror),
+            "pdf2docx" => plugins::install_pdf2docx(settings.use_cn_mirror),
+            _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
+        };
+        match res {
+            Ok(_) => match find_plugin_status(&id) {
+                Some(s) => IpcResponse::success(s),
+                None => IpcResponse::fail(format!("未找到插件: {}", id)),
+            },
             Err(e) => {
                 storage::log_line("ERROR", "plugins", &e);
                 IpcResponse::fail(e)
@@ -741,14 +747,16 @@ async fn cmd_install_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
 #[tauri::command]
 async fn cmd_delete_plugin(id: String) -> IpcResponse<plugins::PluginStatus> {
     blocking(move || {
-        if id != "pdfium" {
-            return IpcResponse::fail(format!("未知插件 ID: {}", id));
-        }
-        match plugins::delete_pdfium() {
-            Ok(()) => {
-                let status = plugins::plugin_statuses().into_iter().next().unwrap();
-                IpcResponse::success(status)
-            }
+        let res = match id.as_str() {
+            "pdfium" => plugins::delete_pdfium(),
+            "pdf2docx" => plugins::delete_pdf2docx(),
+            _ => return IpcResponse::fail(format!("未知插件 ID: {}", id)),
+        };
+        match res {
+            Ok(()) => match find_plugin_status(&id) {
+                Some(s) => IpcResponse::success(s),
+                None => IpcResponse::fail(format!("未找到插件: {}", id)),
+            },
             Err(e) => {
                 storage::log_line("ERROR", "plugins", &e);
                 IpcResponse::fail(e)
@@ -945,11 +953,26 @@ async fn cmd_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDoc
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let res = ipc_pdf_to_docx(req);
+        let pdf2docx_cli = plugins::verify_pdf2docx().ok();
+        let res = match core_convert::pdf_to_docx_high_fidelity_with_cli(
+            &PathBuf::from(&req.input),
+            &PathBuf::from(&req.output),
+            pdf2docx_cli.as_deref(),
+        ) {
+            Ok(hf) => IpcResponse::success(core_convert::PdfToDocxResult {
+                output_path: hf.output_path,
+                page_count: hf.page_count,
+                paragraph_count: 0,
+                images_extracted: hf.images_extracted,
+                file_size_bytes: hf.file_size_bytes,
+                engine_used: hf.engine_used.display_label().to_string(),
+            }),
+            Err(e) => IpcResponse::fail(e),
+        };
         let summary = res
             .data
             .as_ref()
-            .map(|r| format!("转换 {} 页为 Word", r.page_count))
+            .map(|r| format!("转换 {} 页为 Word（{}）", r.page_count, r.engine_used))
             .unwrap_or_default();
         record_tool_run("pdf-to-docx", "PDF 转 Word", inputs, output, started, &res, summary);
         res

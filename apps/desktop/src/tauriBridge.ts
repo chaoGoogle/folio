@@ -102,7 +102,7 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.5.4",
+      version: "0.5.5",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/folio",
@@ -115,7 +115,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.5.4",
+      version: "0.5.5",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/folio",
@@ -269,12 +269,21 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
     return [
       {
         id: "pdfium",
-        name: "Pdfium 高清渲染插件",
+        name: "Pdfium 高清渲染插件（PDF 转图片）",
         installed: false,
         valid: false,
         path: "%LOCALAPPDATA%\\Folio\\plugins\\pdfium.dll",
         size_bytes: 0,
         approx_size_mb: 4.0,
+      },
+      {
+        id: "pdf2docx",
+        name: "pdf2docx 高保真排版引擎（PDF 转 Word 零错位）",
+        installed: false,
+        valid: false,
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\folio-pdf2docx.exe",
+        size_bytes: 0,
+        approx_size_mb: 28.0,
       },
     ];
   }
@@ -320,8 +329,8 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.5.4",
-        latest_version: "0.5.4",
+        current_version: "0.5.5",
+        latest_version: "0.5.5",
         has_update: false,
         release_name: "Folio v0.5.0",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
