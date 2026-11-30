@@ -1,3 +1,7 @@
+//! 按需下载插件管理与本机硬件画像模块：
+//! - 负责 ONLYOFFICE x2t 与飞桨 PaddleOCR PP-StructureV3 的流式下载、解压、版本校验与清理
+//! - 自动检测 CPU/内存/GPU，为飞桨推荐「轻量模型」或「全量模型」档位
+
 use crate::storage;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -558,11 +562,23 @@ where
     Ok(verified)
 }
 
+const PP_RUNTIME_STAMP: &str = "v2-doc-parser-nomkldnn";
+
 pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
     let py = ppstructure_python_path();
     let worker = ppstructure_worker_path();
+    let stamp = ppstructure_dir().join(".folio_pp_ver");
     if !py.is_file() || !worker.is_file() {
         return Err("PaddleOCR PP-StructureV3 深度排版引擎尚未安装".to_string());
+    }
+    let stamp_ok = fs::read_to_string(&stamp)
+        .map(|s| s.trim() == PP_RUNTIME_STAMP)
+        .unwrap_or(false);
+    let worker_ok = fs::read_to_string(&worker)
+        .map(|s| s.contains("enable_mkldnn=False"))
+        .unwrap_or(false);
+    if !stamp_ok || !worker_ok {
+        return Err("检测到旧版飞桨插件缺少 doc-parser 依赖，需要自动更新插件包".to_string());
     }
     Ok((py, worker))
 }
@@ -616,6 +632,7 @@ where
         use_cn_mirror,
         &mut on_progress,
     )?;
+    let _ = fs::write(ppstructure_dir().join(".folio_pp_ver"), PP_RUNTIME_STAMP);
     let verified = verify_ppstructure()?;
     storage::log_line(
         "INFO",

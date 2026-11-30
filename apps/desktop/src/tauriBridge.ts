@@ -102,7 +102,7 @@ export function isTauriRuntime(): boolean {
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: "0.5.7",
+      version: "0.6.3",
       os: "browser-preview",
       arch: "x86_64",
       repo: "chaoGoogle/folio",
@@ -115,7 +115,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   const res = await invoke<IpcResponse<AppInfo>>("cmd_get_app_info");
   return (
     res.data ?? {
-      version: "0.5.7",
+      version: "0.6.3",
       os: "unknown",
       arch: "unknown",
       repo: "chaoGoogle/folio",
@@ -329,10 +329,10 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
     return {
       ok: true,
       data: {
-        current_version: "0.5.7",
-        latest_version: "0.5.7",
+        current_version: "0.6.3",
+        latest_version: "0.6.3",
         has_update: false,
-        release_name: "Folio v0.5.0",
+        release_name: "Folio v0.6.3",
         release_notes: "浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",
         release_url: "https://github.com/chaoGoogle/folio/releases",
         published_at: new Date().toISOString(),

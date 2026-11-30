@@ -277,6 +277,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item "scripts\pp_structure_worker.py" (Join-Path $stageDir "pp_structure_worker.py") -Force
+          Set-Content -Path (Join-Path $stageDir ".folio_pp_ver") -Value "v2-doc-parser-nomkldnn" -Encoding ASCII
 
           Write-Host "Running Windows x64 REAL E2E PDF->DOCX test on portable PP-StructureV3 runtime..."
           & $pyExe "scripts\test_ppstructure_e2e.py" $stageDir

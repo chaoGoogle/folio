@@ -133,9 +133,27 @@ function autoFillOutputForInput(inputId: string, selectedPath: string) {
   map[inputId]?.();
 }
 
-function showToast(type: "ok" | "err" | "info", message: string, durationMs = 2800) {
+let lastToastMsg = "";
+let lastToastAt = 0;
+let activeToastTimer: number | null = null;
+
+/** 顶部悬浮提示：全局最多同时保留 1 个弹窗（新提示自动替换旧提示），并对相同提示做 1.2 秒节流防抖 */
+function showToast(type: "ok" | "err" | "info", message: string, durationMs = 2600) {
   const container = document.getElementById("folio-toast-container");
   if (!container) return;
+  const now = Date.now();
+  if (message === lastToastMsg && now - lastToastAt < 1200) {
+    return;
+  }
+  lastToastMsg = message;
+  lastToastAt = now;
+
+  if (activeToastTimer !== null) {
+    window.clearTimeout(activeToastTimer);
+    activeToastTimer = null;
+  }
+  container.innerHTML = "";
+
   const toast = document.createElement("div");
   toast.className = `folio-toast ${type}`;
   const dot = document.createElement("span");
@@ -145,13 +163,13 @@ function showToast(type: "ok" | "err" | "info", message: string, durationMs = 28
   toast.appendChild(dot);
   toast.appendChild(text);
   container.appendChild(toast);
-  // Keep at most 3 stacked toasts
-  while (container.children.length > 3) {
-    container.firstElementChild?.remove();
-  }
-  window.setTimeout(() => {
-    toast.classList.add("hide");
-    window.setTimeout(() => toast.remove(), 240);
+
+  activeToastTimer = window.setTimeout(() => {
+    toast.classList.add("fade-out");
+    window.setTimeout(() => {
+      if (toast.parentElement === container) toast.remove();
+    }, 220);
+    activeToastTimer = null;
   }, durationMs);
 }
 
@@ -306,26 +324,11 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
       <div style="color:var(--text-muted);font-size:12px;">${metricsLine}</div>
       ${issuesHtml}
     `;
-    if ((q as Record<string, unknown>).recommend_ocr === true && finalOut) {
-      const recRow = document.createElement("div");
-      recRow.style.cssText = "margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px dashed var(--border);";
-      recRow.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">可启用飞桨 PP-StructureV3（按本机性能自动分档）进行深度版面恢复</span>`;
-      const recBtn = document.createElement("button");
-      recBtn.className = "btn btn-primary btn-sm";
-      recBtn.type = "button";
-      recBtn.textContent = "飞桨深度恢复重转";
-      recBtn.addEventListener("click", async () => {
-        const srcPdf = val("conv-p2w-input");
-        if (!srcPdf) return;
-        recBtn.disabled = true;
-        recBtn.textContent = "深度恢复中…";
-        const r = await runWithProgress("result-convert", "正在通过飞桨 PP-StructureV3 执行深度排版恢复（首次将自动下载插件与模型）…", () =>
-          callIpc("cmd_recover_docx_with_ppstructure", { input: srcPdf, output: finalOut })
-        );
-        showResult("result-convert", r.ok, r.ok ? "飞桨深度排版恢复完成" : (r.error ?? "深度恢复失败"), r.data, finalOut);
-      });
-      recRow.appendChild(recBtn);
-      qCard.appendChild(recRow);
+    if ((q as Record<string, unknown>).recommend_ocr === true) {
+      const tip = document.createElement("div");
+      tip.style.cssText = "margin-top:6px;font-size:12px;color:var(--text-muted);";
+      tip.textContent = "提示：检测到疑似扫描件或复杂版面，可开启上方「飞桨 PP-StructureV3 深度排版」开关后重新转换。";
+      qCard.appendChild(tip);
     }
     box.appendChild(qCard);
   }
@@ -575,18 +578,42 @@ function updateSidebarUpdateUI(info: UpdateCheckResult | null) {
   }
 }
 
-async function runCheckUpdates(silent = false) {
-  const checkBtn = $("btn-check-update-now") as HTMLButtonElement;
-  const pullBtn = $("btn-pull-update-now") as HTMLButtonElement;
+function openUpdateModal(info: UpdateCheckResult) {
+  const modal = document.getElementById("update-modal");
+  if (!modal) return;
+  const sizeText = info.asset_size_bytes
+    ? ` · ${(info.asset_size_bytes / 1048576).toFixed(2)} MB`
+    : "";
+  $("update-modal-title").textContent = `发现新版本 Folio v${info.latest_version}`;
+  $("update-modal-subtitle").textContent = `当前版本 v${info.current_version} → 最新版本 v${info.latest_version}${sizeText}，点击「立即更新」将自动退出、静默替换并重新打开软件。`;
+  $("update-modal-notes").textContent = info.release_notes || info.release_name || "包含功能优化与问题修复。";
+  modal.classList.add("open");
+}
 
-  checkBtn.disabled = true;
-  checkBtn.textContent = "正在检查更新…";
-  pullBtn.classList.add("hidden");
+function syncUpdateActionButton(info: UpdateCheckResult | null) {
+  const btn = $("btn-check-update-now") as HTMLButtonElement;
+  btn.disabled = false;
+  if (info && info.has_update) {
+    btn.classList.add("btn-primary");
+    btn.dataset.mode = "update";
+    btn.textContent = `立即更新 v${info.latest_version}`;
+  } else {
+    btn.classList.remove("btn-primary");
+    btn.dataset.mode = "check";
+    btn.textContent = "检查更新";
+  }
+}
+
+async function runCheckUpdates(silent = false) {
+  const btn = $("btn-check-update-now") as HTMLButtonElement;
+  btn.disabled = true;
+  btn.textContent = "检查中…";
 
   try {
     const res = await checkForUpdates();
     if (!res.ok || !res.data) {
       updateSidebarUpdateUI(null);
+      syncUpdateActionButton(null);
       if (!silent) {
         showToast("err", res.error ?? "检查更新失败");
       } else if (updateRetryCount < UPDATE_RETRY_DELAYS_MS.length) {
@@ -608,26 +635,15 @@ async function runCheckUpdates(silent = false) {
       (info.release_notes || info.release_name || "无更新说明");
 
     updateSidebarUpdateUI(info);
+    syncUpdateActionButton(info);
 
     if (info.has_update) {
-      const sizeText = info.asset_size_bytes
-        ? `（${(info.asset_size_bytes / 1048576).toFixed(2)} MB）`
-        : "";
-      pullBtn.classList.remove("hidden");
-      if (info.asset_download_url && info.asset_name) {
-        pullBtn.textContent = `一键静默更新 v${info.latest_version}${sizeText}`;
-      } else {
-        pullBtn.textContent = `前往发布页下载 v${info.latest_version}`;
-      }
-      if (!silent) {
-        showToast("info", `检测到新版本 v${info.latest_version}，点击「一键静默更新」即可覆盖安装`);
-      }
+      openUpdateModal(info);
     } else if (!silent) {
       showToast("ok", `当前 v${info.current_version} 已是最新版本`);
     }
-  } finally {
-    checkBtn.disabled = false;
-    checkBtn.textContent = "重新检查更新";
+  } catch {
+    syncUpdateActionButton(latestUpdateInfo);
   }
 }
 
@@ -640,9 +656,14 @@ async function runPullUpdate() {
     return;
   }
 
-  const pullBtn = $("btn-pull-update-now") as HTMLButtonElement;
-  pullBtn.disabled = true;
-  pullBtn.textContent = "正在下载安装包…";
+  const btn = $("btn-check-update-now") as HTMLButtonElement;
+  const modalBtn = document.getElementById("btn-update-modal-install") as HTMLButtonElement | null;
+  btn.disabled = true;
+  btn.textContent = "正在更新…";
+  if (modalBtn) {
+    modalBtn.disabled = true;
+    modalBtn.textContent = "正在下载并更新…";
+  }
 
   try {
     const res = await pullUpdate(
@@ -651,20 +672,24 @@ async function runPullUpdate() {
       true
     );
     if (res.ok && res.data) {
+      document.getElementById("update-modal")?.classList.remove("open");
       const mb = (res.data.bytes_written / 1048576).toFixed(2);
       showToast(
         "ok",
         res.data.silent_inplace
-          ? `安装包已下载（${mb} MB），正在静默覆盖安装，软件即将自动退出升级…`
-          : `安装包已下载完成（${mb} MB），已启动安装程序`,
+          ? `更新包已就绪（${mb} MB），软件将自动退出、静默替换并重新打开…`
+          : `安装包已下载完成（${mb} MB），正在自动安装…`,
         4500
       );
     } else {
       showToast("err", res.error ?? "拉取更新失败");
     }
   } finally {
-    pullBtn.disabled = false;
-    pullBtn.textContent = "重新下载并覆盖安装";
+    syncUpdateActionButton(latestUpdateInfo);
+    if (modalBtn) {
+      modalBtn.disabled = false;
+      modalBtn.textContent = "立即更新";
+    }
   }
 }
 
@@ -742,7 +767,7 @@ async function renderPluginManager() {
       const labelEl = dlBtn.querySelector(".btn-prog-label") as HTMLElement | null;
       if (fillEl) fillEl.style.width = "4%";
       if (labelEl) labelEl.textContent = "连接中 2%";
-      showToast("info", `正在下载 ${p.name}…`);
+      showToast("info", "插件下载中…", 4000);
       const unlisten = await subscribePluginProgress((ev: PluginProgressEvent) => {
         if (ev.id !== p.id) return;
         const pct = Math.max(0, Math.min(100, Math.round(ev.percent)));
@@ -844,7 +869,7 @@ async function runTool(action: string) {
     const inputs = val("pdf-merge-inputs").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const output = val("pdf-merge-output");
     if (inputs.length < 2 || !output) {
-      return showResult("result-pdf", false, "请选择至少 2 个 PDF 文件并确认输出路径。");
+      return showToast("err", "请先选择至少 2 个 PDF 文件并确认输出路径");
     }
     const res = await runWithProgress("result-pdf", "正在合并 PDF 文档…", () => callIpc<number>("cmd_merge_pdfs", { inputs, output }));
     return showResult("result-pdf", res.ok, res.ok ? (typeof res.data === "number" ? `合并完成 · 共 ${res.data} 页` : "PDF 合并完成") : (res.error ?? "执行失败"), res.data, output);
@@ -856,7 +881,7 @@ async function runTool(action: string) {
     const output_dir = val("pdf-split-outdir");
     const prefix = val("pdf-split-prefix") || "part";
     if (!input || !ranges_spec || !output_dir) {
-      return showResult("result-pdf", false, "请选择源 PDF、页码范围与输出文件夹。");
+      return showToast("err", "请先选择源 PDF、页码范围与输出文件夹");
     }
     const res = await callIpc<string[]>("cmd_split_pdf_ranges", { input, ranges_spec, output_dir, prefix });
     return showResult("result-pdf", res.ok, res.ok ? "拆分完成" : (res.error ?? "执行失败"), res.data);
@@ -865,7 +890,7 @@ async function runTool(action: string) {
   if (action === "pdf-compress") {
     const input = val("pdf-compress-input");
     const output = val("pdf-compress-output");
-    if (!input || !output) return showResult("result-pdf", false, "请选择源 PDF 文件。");
+    if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
     const res = await runWithProgress("result-pdf", "正在重压缩 PDF 内容流…", () => callIpc("cmd_compress_pdf", { input, output }));
     return showResult("result-pdf", res.ok, res.ok ? "PDF 压缩完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -875,7 +900,7 @@ async function runTool(action: string) {
     const output = val("pdf-wm-output");
     const text = val("pdf-wm-text");
     const opacity = Number(val("pdf-wm-opacity") || "0.25");
-    if (!input || !output || !text) return showResult("result-pdf", false, "请选择源 PDF 并填写水印文字。");
+    if (!input || !output || !text) return showToast("err", "请先选择源 PDF 并填写水印文字");
     const res = await runWithProgress("result-pdf", "正在写入防篡改水印…", () => callIpc("cmd_add_watermark", { input, output, text, opacity }));
     return showResult("result-pdf", res.ok, res.ok ? "水印添加完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -885,7 +910,7 @@ async function runTool(action: string) {
     const output = val("docx-rep-output");
     const find = val("docx-rep-find");
     const replace = val("docx-rep-replace");
-    if (!input || !output || !find) return showResult("result-word", false, "请选择源 Word 文档并填写查找文本。");
+    if (!input || !output || !find) return showToast("err", "请先选择源 Word 文档并填写查找文本");
     const res = await runWithProgress("result-word", "正在执行 Word 无损替换…", () => callIpc("cmd_replace_docx", { input, output, rules: [[find, replace]], use_regex: false }));
     return showResult("result-word", res.ok, res.ok ? "Word 无损替换完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -893,7 +918,7 @@ async function runTool(action: string) {
   if (action === "docx-clean") {
     const input = val("docx-clean-input");
     const output = val("docx-clean-output");
-    if (!input || !output) return showResult("result-word", false, "请选择源 Word 文档。");
+    if (!input || !output) return showToast("err", "请先选择源 Word 文档");
     const res = await runWithProgress("result-word", "正在清理敏感元数据与批注…", () => callIpc("cmd_clean_docx", { input, output }));
     return showResult("result-word", res.ok, res.ok ? "Word 脱敏清理完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -901,7 +926,7 @@ async function runTool(action: string) {
   if (action === "docx-slim") {
     const input = val("docx-slim-input");
     const output = val("docx-slim-output");
-    if (!input || !output) return showResult("result-word", false, "请选择源 Word 文档。");
+    if (!input || !output) return showToast("err", "请先选择源 Word 文档");
     const res = await runWithProgress("result-word", "正在压缩 Word 内嵌图片…", () => callIpc("cmd_slim_docx", { input, output }));
     return showResult("result-word", res.ok, res.ok ? "Word 文档瘦身完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -909,7 +934,7 @@ async function runTool(action: string) {
   if (action === "docx-repair") {
     const input = val("docx-repair-input");
     const output = val("docx-repair-output");
-    if (!input || !output) return showResult("result-word", false, "请选择损坏的 Word 文档。");
+    if (!input || !output) return showToast("err", "请先选择需要修复的 Word 文档");
     const res = await runWithProgress("result-word", "正在重建修复 Word 归档…", () => callIpc("cmd_repair_docx", { input, output }));
     return showResult("result-word", res.ok, res.ok ? "Word 损坏修复完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -917,9 +942,13 @@ async function runTool(action: string) {
   if (action === "pdf-to-docx") {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
-    if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
-    const res = await runWithProgress("result-convert", "正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…", () =>
-      callIpc("cmd_pdf_to_docx", { input, output, engine: "auto" })
+    if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
+    const use_ppstructure = (document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null)?.checked ?? false;
+    const progressLabel = use_ppstructure
+      ? "正在全程使用飞桨 PP-StructureV3 执行深度排版与 OCR 恢复…"
+      : "正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…";
+    const res = await runWithProgress("result-convert", progressLabel, () =>
+      callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure })
     );
     return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -930,7 +959,7 @@ async function runTool(action: string) {
     const dpi = Number(val("conv-p2i-dpi") || "150");
     const format = val("conv-p2i-format") || "png";
     if (!input || !output_dir) {
-      return showResult("result-convert", false, "请选择源 PDF 文件与输出文件夹。");
+      return showToast("err", "请先选择源 PDF 文件与输出文件夹");
     }
     const check = await verifyPlugin("x2t");
     if (!check.data?.valid) {
@@ -951,7 +980,7 @@ async function runTool(action: string) {
   if (action === "pdf-to-md") {
     const input = val("conv-p2m-input");
     const output = val("conv-p2m-output");
-    if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
+    if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
     const res = await runWithProgress("result-convert", "正在提取 Markdown 结构文本…", () => callIpc("cmd_pdf_to_markdown", { input, output }));
     return showResult("result-convert", res.ok, res.ok ? "Markdown 导出完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -959,7 +988,7 @@ async function runTool(action: string) {
   if (action === "ofd-to-pdf") {
     const input = val("conv-ofd-input");
     const output = val("conv-ofd-output");
-    if (!input || !output) return showResult("result-convert", false, "请选择源 OFD 文件。");
+    if (!input || !output) return showToast("err", "请先选择源 OFD 文件");
     const res = await runWithProgress("result-convert", "正在解析国标 OFD 并生成 PDF…", () => callIpc("cmd_ofd_to_pdf", { input, output }));
     return showResult("result-convert", res.ok, res.ok ? "OFD 转 PDF 完成" : (res.error ?? "执行失败"), res.data, output);
   }
@@ -968,7 +997,7 @@ async function runTool(action: string) {
     const dir = val("rename-dir");
     const prefix = val("rename-prefix");
     const start_index = Number(val("rename-start") || "1");
-    if (!dir) return showResult("result-convert", false, "请选择目标文件夹。");
+    if (!dir) return showToast("err", "请先选择需要重命名的目标文件夹");
     const cmd = action === "batch-rename-exec" ? "cmd_execute_batch_rename" : "cmd_preview_batch_rename";
     const label = action === "batch-rename-exec" ? "正在安全执行批量重命名…" : "正在扫描文件夹并生成重命名预览…";
     const res = await runWithProgress("result-convert", label, () =>
@@ -1133,8 +1162,20 @@ document.addEventListener("DOMContentLoaded", async () => {
       document.getElementById("settings-update-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
-  $("btn-check-update-now").addEventListener("click", () => void runCheckUpdates(false));
-  $("btn-pull-update-now").addEventListener("click", () => void runPullUpdate());
+  $("btn-check-update-now").addEventListener("click", () => {
+    const btn = $("btn-check-update-now") as HTMLButtonElement;
+    if (btn.dataset.mode === "update" && latestUpdateInfo?.has_update) {
+      void runPullUpdate();
+    } else {
+      void runCheckUpdates(false);
+    }
+  });
+  document.getElementById("btn-update-modal-later")?.addEventListener("click", () => {
+    document.getElementById("update-modal")?.classList.remove("open");
+  });
+  document.getElementById("btn-update-modal-install")?.addEventListener("click", () => {
+    void runPullUpdate();
+  });
   $("btn-refresh-engines").addEventListener("click", () => void refreshEngines(true));
 
   // Post-install Plugin Onboarding Modal
@@ -1172,7 +1213,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
   $("btn-onboarding-skip").addEventListener("click", () => void closeOnboarding());
   $("btn-onboarding-finish").addEventListener("click", () => void closeOnboarding());
-  document.getElementById("btn-open-onboarding")?.addEventListener("click", () => void openOnboardingModal());
   $("btn-onboarding-download").addEventListener("click", async () => {
     const dlBtn = $("btn-onboarding-download") as HTMLButtonElement;
     const finBtn = $("btn-onboarding-finish") as HTMLButtonElement;
