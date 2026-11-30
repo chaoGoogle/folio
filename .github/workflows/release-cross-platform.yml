@@ -116,13 +116,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install pdf2docx pyinstaller
+          pip uninstall -y opencv-python || true
+          pip install opencv-python-headless
       - name: Build Standalone folio-pdf2docx.exe Plugin
         run: |
-          pyinstaller --onefile --clean --noconsole --name folio-pdf2docx scripts/pdf2docx_sidecar.py
+          pyinstaller --onefile --clean --noconsole --name folio-pdf2docx --collect-data docx --collect-submodules pdf2docx --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy scripts/pdf2docx_sidecar.py
           dir dist\folio-pdf2docx.exe
-      - name: Smoke Test folio-pdf2docx.exe
+      - name: Smoke Test folio-pdf2docx.exe (Real PDF -> DOCX)
         run: |
           dist\folio-pdf2docx.exe --version
+          python -c "import fitz, subprocess, zipfile; d=fitz.open(); p=d.new_page(); p.insert_text((72,72),'Folio pdf2docx CI smoke test'); d.save('smoke.pdf'); d.close(); r=subprocess.run(['dist\\folio-pdf2docx.exe','convert','smoke.pdf','smoke.docx'], capture_output=True, text=True); print(r.stdout, r.stderr); assert r.returncode==0, f'failed: {r.stderr}'; z=zipfile.ZipFile('smoke.docx'); assert 'word/document.xml' in z.namelist(); print('REAL PDF->DOCX SMOKE TEST PASSED!')" 
       - name: Upload pdf2docx Plugin Artifact
         uses: actions/upload-artifact@v7
         with:

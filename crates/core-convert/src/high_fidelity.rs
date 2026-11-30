@@ -329,8 +329,8 @@ pub fn pdf_to_docx_with_engine(
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000);
             }
-            let st = cmd.status()?;
-            if st.success() && is_valid_docx_archive(output) {
+            let out = cmd.output()?;
+            if out.status.success() && is_valid_docx_archive(output) {
                 Ok(HighFidelityDocxResult {
                     output_path: output.to_path_buf(),
                     engine_used: PdfToDocxEngine::Pdf2DocxSidecar,
@@ -340,7 +340,9 @@ pub fn pdf_to_docx_with_engine(
                 })
             } else {
                 let _ = fs::remove_file(output);
-                Err(ConvertError::PdfError("pdf2docx 引擎转换失败或输出文件无效".to_string()))
+                let err_tail = String::from_utf8_lossy(&out.stderr);
+                let detail = err_tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("输出文件无效");
+                Err(ConvertError::PdfError(format!("pdf2docx 引擎转换失败：{}", detail)))
             }
         }
         "word_com" => {

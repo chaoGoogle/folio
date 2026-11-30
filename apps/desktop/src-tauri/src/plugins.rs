@@ -104,6 +104,16 @@ pub fn verify_pdf2docx() -> Result<PathBuf, String> {
             meta.len()
         ));
     }
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Read;
+        let mut magic = [0u8; 2];
+        let valid_pe = File::open(&target).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && magic == *b"MZ";
+        if !valid_pe {
+            let _ = fs::remove_file(&target);
+            return Err("pdf2docx 插件文件头损坏，已自动清理，请重新下载".to_string());
+        }
+    }
     Ok(target)
 }
 
