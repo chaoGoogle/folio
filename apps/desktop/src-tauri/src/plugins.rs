@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{copy, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1089,6 +1089,7 @@ pub fn verify_ppstructure() -> Result<(PathBuf, PathBuf), String> {
 }
 
 pub fn delete_ppstructure() -> Result<(), String> {
+    shutdown_pp_daemon();
     if is_plugin_downloading("pp-structurev3") {
         return Err("飞桨 PP-StructureV3 正在下载中，请等待完成后再删除".to_string());
     }
@@ -1184,8 +1185,17 @@ where
         on_progress(ev);
     };
 
+    shutdown_pp_daemon();
     let major_minor: f32 = cuda_ver.parse::<f32>().unwrap_or(11.8);
-    let (cuda_tag, index_url) = if major_minor >= 12.6 {
+    let gpu_lower = gpu_name.to_ascii_lowercase();
+    let is_rtx50 = gpu_lower.contains("rtx 50")
+        || gpu_lower.contains("5060")
+        || gpu_lower.contains("5070")
+        || gpu_lower.contains("5080")
+        || gpu_lower.contains("5090");
+    let (cuda_tag, index_url) = if is_rtx50 || major_minor >= 12.8 {
+        ("cu129", "https://www.paddlepaddle.org.cn/packages/stable/cu129/")
+    } else if major_minor >= 12.6 {
         ("cu126", "https://www.paddlepaddle.org.cn/packages/stable/cu126/")
     } else {
         ("cu118", "https://www.paddlepaddle.org.cn/packages/stable/cu118/")
@@ -1335,6 +1345,102 @@ fn pump_lossy_lines<R: Read>(reader: R, is_stderr: bool, tx: mpsc::Sender<(bool,
     }
 }
 
+struct PpDaemon {
+    child: Child,
+    stdin: ChildStdin,
+    rx: mpsc::Receiver<(bool, String)>,
+    worker_path: PathBuf,
+}
+
+static PP_DAEMON: OnceLock<Mutex<Option<PpDaemon>>> = OnceLock::new();
+
+fn pp_daemon_slot() -> &'static Mutex<Option<PpDaemon>> {
+    PP_DAEMON.get_or_init(|| Mutex::new(None))
+}
+
+pub fn shutdown_pp_daemon() {
+    if let Ok(mut guard) = pp_daemon_slot().lock() {
+        if let Some(mut d) = guard.take() {
+            let _ = writeln!(d.stdin, "QUIT");
+            let _ = d.stdin.flush();
+            let _ = d.child.kill();
+            let _ = d.child.wait();
+        }
+    }
+}
+
+fn spawn_pp_daemon(py: &Path, worker: &Path, models_dir: &Path, use_cn_mirror: bool) -> Result<PpDaemon, String> {
+    let mut cmd = Command::new(py);
+    cmd.current_dir(ppstructure_dir())
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .env("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+        .env("DISABLE_MODEL_SOURCE_CHECK", "True")
+        .env("PADDLE_PDX_HUGGING_FACE_ENDPOINT", "https://hf-mirror.com")
+        .env("FLAGS_use_mkldnn", "0")
+        .arg("-u")
+        .arg(worker)
+        .arg("serve")
+        .arg("--models-dir")
+        .arg(models_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if use_cn_mirror {
+        cmd.env("PADDLE_PDX_MODEL_SOURCE", "BOS");
+        cmd.arg("--cn-mirror");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 PaddleOCR PP-StructureV3 常驻引擎失败: {}", e))?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "无法接管飞桨常驻引擎标准输入".to_string())?;
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    if let Some(out) = child.stdout.take() {
+        let tx_out = tx.clone();
+        std::thread::spawn(move || pump_lossy_lines(out, false, tx_out));
+    }
+    if let Some(err) = child.stderr.take() {
+        let tx_err = tx.clone();
+        std::thread::spawn(move || pump_lossy_lines(err, true, tx_err));
+    }
+    drop(tx);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        if remain.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("飞桨常驻引擎初始化超时".to_string());
+        }
+        match rx.recv_timeout(remain) {
+            Ok((false, line)) if line.trim() == "FOLIO_DAEMON_READY" => {
+                return Ok(PpDaemon {
+                    child,
+                    stdin,
+                    rx,
+                    worker_path: worker.to_path_buf(),
+                });
+            }
+            Ok(_) => continue,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("飞桨常驻引擎启动异常退出".to_string());
+            }
+        }
+    }
+}
+
 pub fn run_ppstructure_convert<F>(
     input: &Path,
     output: &Path,
@@ -1358,64 +1464,70 @@ where
         _ => "auto",
     };
 
-    let mut cmd = Command::new(&py);
-    cmd.current_dir(ppstructure_dir())
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1")
-        .arg("-u")
-        .arg(&worker)
-        .arg("convert")
-        .arg(input)
-        .arg(output)
-        .arg("--tier")
-        .arg(tier)
-        .arg("--device")
-        .arg(effective_dev)
-        .arg("--models-dir")
-        .arg(&models_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if use_cn_mirror {
-        cmd.arg("--cn-mirror");
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动 PaddleOCR PP-StructureV3 进程失败: {}", e))?;
+    let mut guard = pp_daemon_slot()
+        .lock()
+        .map_err(|_| "飞桨引擎状态锁异常".to_string())?;
 
-    let (tx, rx) = mpsc::channel::<(bool, String)>();
-    let out_handle = child.stdout.take().map(|out| {
-        let tx_out = tx.clone();
-        std::thread::spawn(move || pump_lossy_lines(out, false, tx_out))
-    });
-    let err_handle = child.stderr.take().map(|err| {
-        let tx_err = tx.clone();
-        std::thread::spawn(move || pump_lossy_lines(err, true, tx_err))
-    });
-    drop(tx);
+    let need_spawn = match guard.as_mut() {
+        Some(d) => d.worker_path != worker || d.child.try_wait().ok().flatten().is_some(),
+        None => true,
+    };
+    if need_spawn {
+        if let Some(mut old) = guard.take() {
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+        }
+        *guard = Some(spawn_pp_daemon(&py, &worker, &models_dir, use_cn_mirror)?);
+    }
 
+    let daemon = guard.as_mut().ok_or_else(|| "飞桨常驻引擎未就绪".to_string())?;
+    let payload = serde_json::json!({
+        "input": input.to_string_lossy(),
+        "output": output.to_string_lossy(),
+        "tier": tier,
+        "device": effective_dev,
+        "models_dir": models_dir.to_string_lossy(),
+        "cn_mirror": use_cn_mirror,
+    });
+    if writeln!(daemon.stdin, "{}", payload).is_err() || daemon.stdin.flush().is_err() {
+        // Retry once with a fresh daemon
+        if let Some(mut old) = guard.take() {
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+        }
+        *guard = Some(spawn_pp_daemon(&py, &worker, &models_dir, use_cn_mirror)?);
+        let d2 = guard.as_mut().ok_or_else(|| "飞桨常驻引擎重启失败".to_string())?;
+        writeln!(d2.stdin, "{}", payload).map_err(|e| format!("写入飞桨任务失败: {}", e))?;
+        d2.stdin.flush().map_err(|e| format!("刷新飞桨任务失败: {}", e))?;
+    }
+
+    let daemon = guard.as_mut().ok_or_else(|| "飞桨常驻引擎不可用".to_string())?;
     let mut model_step = 18u8;
     let mut err_lines: VecDeque<String> = VecDeque::with_capacity(200);
     let mut last_model_emit = Instant::now() - Duration::from_secs(1);
     let mut actual_device = "cpu".to_string();
+    let mut job_ok = false;
+    let mut job_err: Option<String> = None;
 
-    for (is_stderr, line) in rx {
+    for (is_stderr, line) in &daemon.rx {
         if is_stderr {
             if err_lines.len() >= 200 {
                 err_lines.pop_front();
             }
             err_lines.push_back(line.clone());
-        } else if line.starts_with("OK ") {
-            for tok in line.split_whitespace() {
-                if let Some(dev) = tok.strip_prefix("device=") {
+        } else if let Some(json_str) = line.strip_prefix("FOLIO_JOB_OK:") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_str) {
+                if let Some(dev) = v.get("device").and_then(|x| x.as_str()) {
                     actual_device = dev.to_string();
                 }
             }
+            job_ok = true;
+            break;
+        } else if let Some(err_str) = line.strip_prefix("FOLIO_JOB_ERR:") {
+            job_err = Some(err_str.trim().to_string());
+            break;
         }
+
         if let Some(rest) = line.strip_prefix("FOLIO_PROGRESS:") {
             if let Some((pct_s, msg)) = rest.split_once(':') {
                 let pct = pct_s.trim().parse::<u8>().unwrap_or(50);
@@ -1438,25 +1550,19 @@ where
         }
     }
 
-    if let Some(h) = out_handle {
-        let _ = h.join();
-    }
-    if let Some(h) = err_handle {
-        let _ = h.join();
-    }
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("等待 PaddleOCR 进程退出失败: {}", e))?;
-
-    if !status.success() || !core_convert::is_valid_docx_archive(output) {
-        let detail = err_lines
-            .iter()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .map(|s| s.as_str())
-            .unwrap_or("转换输出无效");
+    if !job_ok {
+        if let Some(mut broken) = guard.take() {
+            let _ = broken.child.kill();
+            let _ = broken.child.wait();
+        }
+        let detail = job_err
+            .or_else(|| err_lines.iter().rev().find(|l| !l.trim().is_empty()).cloned())
+            .unwrap_or_else(|| "转换输出无效或进程异常退出".to_string());
         return Err(format!("PaddleOCR PP-StructureV3 深度恢复失败: {}", detail));
+    }
+
+    if !core_convert::is_valid_docx_archive(output) {
+        return Err("PaddleOCR PP-StructureV3 生成的 Word 文档不完整".to_string());
     }
     Ok(actual_device)
 }

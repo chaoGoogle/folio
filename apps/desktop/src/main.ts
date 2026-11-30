@@ -1140,8 +1140,11 @@ async function runTool(action: string) {
       try {
         const u = await getSystemUsage();
         if (finished) return;
+        const vramStr = u.gpu_vram_used_mb !== null && u.gpu_vram_total_mb !== null
+          ? ` · 显存 ${(u.gpu_vram_used_mb / 1024).toFixed(1)}/${(u.gpu_vram_total_mb / 1024).toFixed(1)} GB`
+          : "";
         const gpuStr = u.gpu_percent !== null
-          ? `NVIDIA GPU ${u.gpu_percent}%${u.paddle_cuda_enabled ? " (CUDA 加速)" : " (CPU 版 · 设置页可开启 CUDA)"}`
+          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}${u.paddle_cuda_enabled ? " (CUDA)" : " (CPU 版 · 设置页可开启 CUDA)"}`
           : "无 NVIDIA GPU (多核 CPU 优化)";
         curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
         renderLiveBox();
