@@ -167,6 +167,15 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
 
+    // On Windows, prefer the atomic single-binary hot-swap update zip (0.5s silent swap, zero NSIS wizard)
+    if os == "windows" {
+        for asset in assets {
+            if asset.name.eq_ignore_ascii_case("folio-update-win-x64.zip") && !asset.url.is_empty() {
+                return Some((&asset.name, &asset.url, asset.size));
+            }
+        }
+    }
+
     let preferred_exts: &[&str] = match os {
         "windows" => &[".exe", ".msi"],
         "macos" => &[".dmg"],
@@ -249,29 +258,56 @@ fn open_path_with_os(path: &PathBuf) -> bool {
 fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
     #[cfg(target_os = "windows")]
     {
+        use std::io::Read;
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let is_exe = installer_path
+
+        let ext = installer_path
             .extension()
             .and_then(|s| s.to_str())
-            .map(|s| s.eq_ignore_ascii_case("exe"))
-            .unwrap_or(false);
+            .unwrap_or("")
+            .to_ascii_lowercase();
 
-        if is_exe {
+        // 1. Atomic single-binary hot-swap from folio-update-win-x64.zip (0.5s silent swap, zero NSIS wizard)
+        if ext == "zip" {
             if let Ok(cur_exe) = std::env::current_exe() {
-                if let Some(install_dir) = cur_exe.parent() {
+                let staged_exe = installer_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("folio-new.exe");
+                let extracted_ok = (|| -> Result<(), String> {
+                    let f = File::open(installer_path).map_err(|e| e.to_string())?;
+                    let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+                    for i in 0..z.len() {
+                        let mut entry = z.by_index(i).map_err(|e| e.to_string())?;
+                        let name = entry.name().map_err(|e| e.to_string())?.to_ascii_lowercase();
+                        if name.ends_with(".exe") {
+                            let mut out = File::create(&staged_exe).map_err(|e| e.to_string())?;
+                            copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                            let mut magic = [0u8; 2];
+                            let mut chk = File::open(&staged_exe).map_err(|e| e.to_string())?;
+                            chk.read_exact(&mut magic).map_err(|e| e.to_string())?;
+                            if magic == *b"MZ" && std::fs::metadata(&staged_exe).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Err("update zip missing valid exe".to_string())
+                })()
+                .is_ok();
+
+                if extracted_ok {
                     let pid = std::process::id();
-                    let inst_esc = installer_path.to_string_lossy().replace("'", "''");
-                    let dir_esc = install_dir.to_string_lossy().replace("'", "''");
-                    let exe_esc = cur_exe.to_string_lossy().replace("'", "''");
-                    // Hidden PowerShell helper: wait for Folio exit -> NSIS silent /S /D= install -> auto-relaunch
+                    let new_esc = staged_exe.to_string_lossy().replace("'", "''");
+                    let cur_esc = cur_exe.to_string_lossy().replace("'", "''");
+                    let zip_esc = installer_path.to_string_lossy().replace("'", "''");
                     let script = format!(
-                        "Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue;                          Start-Sleep -Milliseconds 350;                          Start-Process -FilePath '{inst_esc}' -ArgumentList '/S', '/D={dir_esc}' -Wait -WindowStyle Hidden;                          Start-Sleep -Milliseconds 400;                          if (Test-Path '{exe_esc}') {{ Start-Process -FilePath '{exe_esc}' }}"
+                        "Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue;                          for ($i = 0; $i -lt 25; $i++) {{                            try {{ Move-Item -LiteralPath '{new_esc}' -Destination '{cur_esc}' -Force -ErrorAction Stop; break }}                            catch {{ Start-Sleep -Milliseconds 200 }}                          }};                          Remove-Item -LiteralPath '{zip_esc}' -Force -ErrorAction SilentlyContinue;                          Start-Process -FilePath '{cur_esc}'"
                     );
                     storage::log_line(
                         "INFO",
                         "updater",
-                        &format!("启动无感后台静默升级（自动退出、安装并重启）: {}", installer_path.display()),
+                        &format!("启动 0.5 秒无感热替换更新并自动重启: {}", cur_exe.display()),
                     );
                     if std::process::Command::new("powershell.exe")
                         .creation_flags(CREATE_NO_WINDOW)
@@ -284,6 +320,8 @@ fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
                 }
             }
         }
+
+        // 2. Fallback for NSIS setup.exe (already compiled with SilentInstall silent + auto-launch hook)
         let ok = std::process::Command::new(installer_path)
             .creation_flags(CREATE_NO_WINDOW)
             .arg("/S")

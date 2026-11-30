@@ -79,6 +79,17 @@ jobs:
             Write-Warning "Timestamp server failed, retrying signature without external timestamp..."
             & $signtool sign /fd SHA256 /f $pfxPath /p $pwd $exe.FullName
           }
+          $appBin = "apps\desktop\src-tauri\target\${{ matrix.rust_target }}\release\folio-desktop.exe"
+          if (Test-Path $appBin) {
+            & $signtool sign /fd SHA256 /f $pfxPath /p $pwd /tr http://timestamp.digicert.com /td SHA256 $appBin
+            if ($LASTEXITCODE -ne 0) {
+              & $signtool sign /fd SHA256 /f $pfxPath /p $pwd $appBin
+            }
+            $updZip = "$nsisDir\folio-update-win-x64.zip"
+            if (Test-Path $updZip) { Remove-Item $updZip -Force }
+            Compress-Archive -Path $appBin -DestinationPath $updZip -CompressionLevel Optimal
+            Write-Host "Packaged signed atomic hot-swap update: $updZip"
+          }
           Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
 
       - name: Upload Installer Artifacts
@@ -88,6 +99,7 @@ jobs:
           path: |
             apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/*.exe
             apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/*.cer
+            apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/folio-update-win-x64.zip
           if-no-files-found: error
 
   build-x2t-plugin:
