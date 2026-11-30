@@ -25,19 +25,7 @@ jobs:
             . -> target
             apps/desktop/src-tauri -> target
 
-      - name: Download Platform Pdfium Binary (for tests only)
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/pdfium"
-          cd "$RUNNER_TEMP/pdfium"
-          curl -sSLf "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz" -o pdfium.tgz
-          tar -xzf pdfium.tgz bin/pdfium.dll
-          mv bin/pdfium.dll pdfium.dll
-          rm -rf bin lib pdfium.tgz
-
       - name: Run Rust Workspace Tests
-        env:
-          PDFIUM_LIB_PATH: ${{ runner.temp }}/pdfium/pdfium.dll
         run: cargo test --workspace
 
       - name: Build Frontend with Bun

@@ -327,7 +327,9 @@ jobs:
               ver = json.load(f)['version']
           tag = f"v{ver}"
           repo = os.environ['GITHUB_REPOSITORY']
-          notes = f"Folio 轻笺 {tag}：接入 ONLYOFFICE x2t 作为唯一全能按需插件（PDF 转 Word / OFD 转 PDF / PDF 转高清图片），移除旧版 pdf2docx 与 Pdfium 插件，安装包保持 ~2.8 MB。"
+          import subprocess
+          recent = subprocess.check_output(["git", "log", "-n", "5", "--pretty=format:- %s"], text=True).strip()
+          notes = f"### Folio 轻笺 {tag} 更新内容\n{recent}"
 
           assets = []
           for fname in sorted(os.listdir('release-files')):
@@ -368,7 +370,7 @@ jobs:
         run: |
           VER=$(python3 -c "import json; print(json.load(open('apps/desktop/src-tauri/tauri.conf.json'))['version'])")
           TAG="v${VER}"
-          NOTES="Folio 轻笺 ${TAG} Windows 64-bit 原生安装包（微内核版）：统一接入 ONLYOFFICE x2t 全能按需插件，移除旧版 pdf2docx 与 Pdfium 插件。"
+          NOTES=$(python3 -c "import json; print(json.load(open('release-files/latest.json', encoding='utf-8'))['notes'])")
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-files/* --clobber
             gh release edit "$TAG" --title "Folio ${TAG}" --notes "$NOTES" --latest
