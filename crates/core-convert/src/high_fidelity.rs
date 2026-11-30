@@ -712,19 +712,77 @@ pub fn x2t_pdf_to_images(
 
 
 /// Pure-Rust OOXML (.docx) -> GitHub-Flavored Markdown converter (preserves headings,
-/// GFM tables, bullet lists, bold/italic emphasis, and page breaks).
+/// GFM tables, bullet lists, bold/italic emphasis, page breaks, and optional embedded images).
 pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
+    let (md, _) = docx_to_markdown_with_assets(docx_path, None, "")?;
+    Ok(md)
+}
+
+/// Pure-Rust OOXML (.docx) -> GFM Markdown converter that also extracts embedded `word/media/*`
+/// images into `assets_dir` and inserts relative `![](<assets_rel_prefix>/img_001.ext)` links.
+pub fn docx_to_markdown_with_assets(
+    docx_path: &Path,
+    assets_dir: Option<&Path>,
+    assets_rel_prefix: &str,
+) -> Result<(String, usize), ConvertError> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
+    use std::collections::HashMap;
 
     let file = fs::File::open(docx_path)?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| ConvertError::PdfError(format!("读取中间态 DOCX 失败: {e}")))?;
+
+    // 1. Parse word/_rels/document.xml.rels to map rId -> word/<target>
+    let mut rel_map: HashMap<String, String> = HashMap::new();
+    if let Ok(mut rels_entry) = archive.by_name("word/_rels/document.xml.rels") {
+        let mut rels_xml = String::new();
+        if rels_entry.read_to_string(&mut rels_xml).is_ok() {
+            let mut r = Reader::from_str(&rels_xml);
+            let mut b = Vec::new();
+            loop {
+                match r.read_event_into(&mut b) {
+                    Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                        if e.name().as_ref().ends_with(b"Relationship") {
+                            let mut id = String::new();
+                            let mut target = String::new();
+                            for attr in e.attributes().flatten() {
+                                let k = attr.key.as_ref();
+                                if k == b"Id" {
+                                    id = String::from_utf8_lossy(attr.value.as_ref()).to_string();
+                                } else if k == b"Target" {
+                                    target = String::from_utf8_lossy(attr.value.as_ref()).to_string();
+                                }
+                            }
+                            if !id.is_empty() && !target.is_empty() {
+                                let norm = target.trim_start_matches('/').to_string();
+                                let zip_path = if norm.starts_with("word/") {
+                                    norm
+                                } else {
+                                    format!("word/{norm}")
+                                };
+                                rel_map.insert(id, zip_path);
+                            }
+                        }
+                    }
+                    Ok(Event::Eof) | Err(_) => break,
+                    _ => {}
+                }
+                b.clear();
+            }
+        }
+    }
+
+    // Read word/document.xml
     let mut doc_xml = String::new();
     archive
         .by_name("word/document.xml")
         .map_err(|e| ConvertError::PdfError(format!("缺少 word/document.xml: {e}")))?
         .read_to_string(&mut doc_xml)?;
+
+    // Helper to extract an image rId lazily from archive
+    let mut extracted_map: HashMap<String, String> = HashMap::new();
+    let mut img_counter: usize = 0;
 
     let mut reader = Reader::from_str(&doc_xml);
     let mut buf = Vec::new();
@@ -765,6 +823,53 @@ pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
         }
     };
 
+    let mut handle_blip = |e: &quick_xml::events::BytesStart<'_>,
+                           p_text: &mut String,
+                           archive: &mut zip::ZipArchive<fs::File>| {
+        let Some(out_dir) = assets_dir else { return };
+        let mut rid = String::new();
+        for attr in e.attributes().flatten() {
+            let k = attr.key.as_ref();
+            if k == b"r:embed" || k.ends_with(b":embed") || k == b"embed" {
+                rid = String::from_utf8_lossy(attr.value.as_ref()).to_string();
+                break;
+            }
+        }
+        if rid.is_empty() {
+            return;
+        }
+        if let Some(rel_link) = extracted_map.get(&rid) {
+            p_text.push_str(&format!("\n![]({rel_link})\n"));
+            return;
+        }
+        if let Some(zip_path) = rel_map.get(&rid) {
+            if let Ok(mut img_entry) = archive.by_name(zip_path) {
+                let mut bytes = Vec::new();
+                if img_entry.read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
+                    if fs::create_dir_all(out_dir).is_ok() {
+                        img_counter += 1;
+                        let ext = Path::new(zip_path)
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .filter(|s| matches!(s.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"))
+                            .unwrap_or_else(|| "png".to_string());
+                        let fname = format!("img_{:03}.{ext}", img_counter);
+                        if fs::write(out_dir.join(&fname), &bytes).is_ok() {
+                            let rel_link = if assets_rel_prefix.is_empty() {
+                                fname
+                            } else {
+                                format!("{assets_rel_prefix}/{fname}")
+                            };
+                            extracted_map.insert(rid, rel_link.clone());
+                            p_text.push_str(&format!("\n![]({rel_link})\n"));
+                        }
+                    }
+                }
+            }
+        }
+    };
+
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
@@ -796,6 +901,9 @@ pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
                     r_bold = true;
                 } else if in_r && (n == b"w:i" || n.ends_with(b":i")) {
                     r_italic = true;
+                } else if in_p && n.ends_with(b"blip") {
+                    flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
+                    handle_blip(&e, &mut p_text, &mut archive);
                 }
             }
             Ok(Event::Empty(e)) => {
@@ -816,6 +924,9 @@ pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
                             }
                         }
                     }
+                } else if in_p && n.ends_with(b"blip") {
+                    flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
+                    handle_blip(&e, &mut p_text, &mut archive);
                 } else if in_r && (n == b"w:b" || n.ends_with(b":b")) {
                     let is_off = e.attributes().flatten().any(|a| {
                         a.key.as_ref().ends_with(b"val")
@@ -909,10 +1020,11 @@ pub fn docx_to_markdown(docx_path: &Path) -> Result<String, ConvertError> {
         buf.clear();
     }
 
-    Ok(blocks.join("\n\n"))
+    Ok((blocks.join("\n\n"), img_counter))
 }
 
-/// Convert PDF -> structured Markdown via ONLYOFFICE `x2t` (PDF -> DOCX -> pure-Rust GFM Markdown).
+/// Convert PDF -> structured Markdown via ONLYOFFICE `x2t` (PDF -> DOCX -> pure-Rust GFM Markdown
+/// with automatic extraction of embedded images to `<stem>_assets/`).
 pub fn x2t_pdf_to_markdown(
     x2t_bin: &Path,
     input: &Path,
@@ -934,16 +1046,27 @@ pub fn x2t_pdf_to_markdown(
             "ONLYOFFICE x2t 中间态 DOCX 校验失败".to_string(),
         ));
     }
-    let markdown = docx_to_markdown(&tmp_docx)?;
-    if markdown.trim().is_empty() {
-        return Err(ConvertError::PdfError(
-            "ONLYOFFICE x2t 未提取到有效文本内容".to_string(),
-        ));
-    }
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
+    }
+    let stem = output
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    let assets_rel = format!("{stem}_assets");
+    let assets_dir = output
+        .parent()
+        .map(|p| p.join(&assets_rel))
+        .unwrap_or_else(|| PathBuf::from(&assets_rel));
+
+    let (markdown, _img_count) =
+        docx_to_markdown_with_assets(&tmp_docx, Some(&assets_dir), &assets_rel)?;
+    if markdown.trim().is_empty() {
+        return Err(ConvertError::PdfError(
+            "ONLYOFFICE x2t 未提取到有效文本内容".to_string(),
+        ));
     }
     fs::write(output, &markdown)?;
     let char_count = markdown.chars().count();
@@ -1089,5 +1212,30 @@ mod tests {
         assert!(md.contains("- First item"));
         assert!(md.contains("| Col A | Col B |"));
         assert!(md.contains("| 100 | PASS |"));
+    }
+
+    #[test]
+    fn test_docx_to_markdown_extracts_images_to_assets_folder() {
+        let dir = tempdir().unwrap();
+        let docx = dir.path().join("with_img.docx");
+        let assets = dir.path().join("with_img_assets");
+        {
+            let f = fs::File::create(&docx).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("[Content_Types].xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, b"<Types/>").unwrap();
+            z.start_file("word/_rels/document.xml.rels", opts).unwrap();
+            std::io::Write::write_all(&mut z, br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId5" Target="media/image1.png"/></Relationships>"#).unwrap();
+            z.start_file("word/media/image1.png", opts).unwrap();
+            std::io::Write::write_all(&mut z, b"\x89PNG\r\n\x1a\nFAKEPNGDATA").unwrap();
+            z.start_file("word/document.xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Before image</w:t></w:r><w:r><w:drawing><a:blip r:embed="rId5"/></w:drawing></w:r></w:p></w:body></w:document>"#).unwrap();
+            z.finish().unwrap();
+        }
+        let (md, count) = docx_to_markdown_with_assets(&docx, Some(&assets), "with_img_assets").unwrap();
+        assert_eq!(count, 1);
+        assert!(md.contains("![](with_img_assets/img_001.png)"));
+        assert!(assets.join("img_001.png").is_file());
     }
 }

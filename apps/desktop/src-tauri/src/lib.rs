@@ -250,6 +250,7 @@ fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let is_exe = installer_path
             .extension()
             .and_then(|s| s.to_str())
@@ -257,34 +258,38 @@ fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
             .unwrap_or(false);
 
         if is_exe {
-            if let Some(install_dir) = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            {
-                let raw_args = format!("/S /D={}", install_dir.display());
-                storage::log_line(
-                    "INFO",
-                    "updater",
-                    &format!(
-                        "启动静默覆盖安装: {} {}",
-                        installer_path.display(),
-                        raw_args
-                    ),
-                );
-                if std::process::Command::new(installer_path)
-                    .raw_arg(&raw_args)
-                    .spawn()
-                    .is_ok()
-                {
-                    return (true, true);
+            if let Ok(cur_exe) = std::env::current_exe() {
+                if let Some(install_dir) = cur_exe.parent() {
+                    let pid = std::process::id();
+                    let inst_esc = installer_path.to_string_lossy().replace(''', "''");
+                    let dir_esc = install_dir.to_string_lossy().replace(''', "''");
+                    let exe_esc = cur_exe.to_string_lossy().replace(''', "''");
+                    // Hidden PowerShell helper: wait for Folio exit -> NSIS silent /S /D= install -> auto-relaunch
+                    let script = format!(
+                        "Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue;                          Start-Sleep -Milliseconds 350;                          Start-Process -FilePath '{inst_esc}' -ArgumentList '/S', '/D={dir_esc}' -Wait -WindowStyle Hidden;                          Start-Sleep -Milliseconds 400;                          if (Test-Path '{exe_esc}') {{ Start-Process -FilePath '{exe_esc}' }}"
+                    );
+                    storage::log_line(
+                        "INFO",
+                        "updater",
+                        &format!("启动无感后台静默升级（自动退出、安装并重启）: {}", installer_path.display()),
+                    );
+                    if std::process::Command::new("powershell.exe")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+                        .spawn()
+                        .is_ok()
+                    {
+                        return (true, true);
+                    }
                 }
             }
         }
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &installer_path.to_string_lossy()])
+        let ok = std::process::Command::new(installer_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .arg("/S")
             .spawn()
             .is_ok();
-        (ok, false)
+        (ok, ok)
     }
     #[cfg(target_os = "macos")]
     {
@@ -985,20 +990,9 @@ async fn cmd_pdf_to_docx(req: PdfToDocxCmdReq) -> IpcResponse<core_convert::PdfT
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let engine_mode = req.engine.unwrap_or_else(|| "auto".to_string());
-        let x2t_bin = if engine_mode.eq_ignore_ascii_case("x2t") {
-            let settings = storage::load_settings();
-            match plugins::ensure_x2t(settings.use_cn_mirror) {
-                Ok(p) => Some(p),
-                Err(e) => {
-                    let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
-                    record_tool_run("pdf-to-docx", "PDF 转 Word", inputs, output, started, &fail, String::new());
-                    return fail;
-                }
-            }
-        } else {
-            plugins::verify_x2t().ok()
-        };
+        let engine_mode = "auto".to_string();
+        let settings = storage::load_settings();
+        let x2t_bin = plugins::ensure_x2t(settings.use_cn_mirror).ok();
         let res = match core_convert::pdf_to_docx_with_engine(
             &PathBuf::from(&req.input),
             &PathBuf::from(&req.output),

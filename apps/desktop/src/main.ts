@@ -888,12 +888,10 @@ async function runTool(action: string) {
   if (action === "pdf-to-docx") {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
-    const engine = val("conv-p2w-engine") || "auto";
     if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
-    const label = engine === "x2t"
-      ? "正在调用 ONLYOFFICE x2t 全能引擎（首次将自动下载插件）…"
-      : "正在将 PDF 转换为 Word…";
-    const res = await runWithProgress("result-convert", label, () => callIpc("cmd_pdf_to_docx", { input, output, engine }));
+    const res = await runWithProgress("result-convert", "正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…", () =>
+      callIpc("cmd_pdf_to_docx", { input, output, engine: "auto" })
+    );
     return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
   }
 

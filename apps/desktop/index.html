@@ -519,18 +519,8 @@
                   </div>
                 </div>
               </div>
-              <div class="field">
-                <label for="conv-p2w-engine">转换引擎选择（可逐一对比效果）</label>
-                <select id="conv-p2w-engine" class="input">
-                  <option value="auto" selected>自动最优（ONLYOFFICE x2t → Word → LibreOffice → 纯 Rust）</option>
-                  <option value="x2t">ONLYOFFICE x2t 全能引擎（C++ 原生高保真排版，未装自动下载）</option>
-                  <option value="word_com">Microsoft Word 原生 PDF 重排引擎（需本机已装 Word）</option>
-                  <option value="libreoffice">LibreOffice Writer 导入引擎（需本机已装 LibreOffice）</option>
-                  <option value="rust">Folio 内置纯 Rust 图文排版引擎（零外部依赖）</option>
-                </select>
-              </div>
               <div class="form-actions">
-                <span class="field-hint">可切换不同引擎分别导出对比排版还原度，选定效果最佳的方案</span>
+                <span class="field-hint">统一采用 ONLYOFFICE x2t 主引擎转换 + Folio 自动质量体检（未安装时自动按需下载）</span>
                 <button class="btn btn-primary" data-run="pdf-to-docx" type="button">转换为 Word</button>
               </div>
             </div>
@@ -565,7 +555,7 @@
                 </div>
               </div>
               <div class="form-actions">
-                <span class="field-hint">按章节与页码结构化提取纯文本 Markdown</span>
+                <span class="field-hint">自动通过 ONLYOFFICE x2t 提取标题、表格、列表，并将内嵌图片保存至同名 _assets 目录</span>
                 <button class="btn btn-primary" data-run="pdf-to-md" type="button">导出 Markdown</button>
               </div>
             </div>
