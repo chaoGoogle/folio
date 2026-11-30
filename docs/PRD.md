@@ -1,10 +1,10 @@
-# Folio 轻笺 产品需求与架构文档（v0.5.2）
+# Folio 轻笺 产品需求与架构文档（v0.5.3）
 
 ## 1. 产品概述
 
 - **产品名称**：**Folio 轻笺**
-- **当前版本**：`v0.5.2`
-- **目标平台**：Windows x64（NSIS 安装包 `Folio_0.5.2_x64-setup.exe`，应用标识 `com.folio.desktop`，支持数字签名与静默原位覆盖更新）
+- **当前版本**：`v0.5.3`
+- **目标平台**：Windows x64（NSIS 安装包 `Folio_0.5.3_x64-setup.exe`，应用标识 `com.folio.desktop`，支持数字签名与静默原位覆盖更新）
 - **核心定位**：基于 Rust + Tauri 2.0 的本地离线 Word / PDF 文档处理工具，采用**纯 Rust 微内核 + 按需渲染插件**架构，日常文档处理无需安装 Microsoft Office 或 WPS。
 - **代码仓库**：`https://github.com/chaoGoogle/folio`（支持设置页配置国内镜像加速与自定义 Gitee 镜像仓库，留空时后端静默使用内置镜像源，前端界面不硬编码展示具体镜像路径）
 
@@ -17,7 +17,7 @@
 ### 2.1 PDF 工具
 - **合并 PDF**（`cmd_merge_pdfs`）：按选择顺序无损合并多个 PDF 文件并统计总页数。
 - **拆分 PDF**（`cmd_split_pdf_ranges`）：按页码范围表达式（如 `1-3, 4-6`）拆分为多个独立 PDF。
-- **压缩体积**（`cmd_compress_pdf`）：重压缩内容流并清理未引用孤立对象（保留被引用空流，防止 PDF 损坏），返回压缩前后体积与节省比例。
+- **压缩体积**（`cmd_compress_pdf`）：内嵌超大图片自动降采样（最长边 1600px）与 JPEG 75 重压缩（保护透明遮罩）、流重压缩与孤立对象清理，内置防膨胀保护确保输出绝不大于原文件。
 - **添加水印**（`cmd_add_watermark`）：支持中英文防篡改倾斜水印与滑块调节透明度（5%–90%）；非 ASCII 中文自动切换 Type0 CIDFont（`STSong-Light` + `/UniGB-UTF16-H` + UTF-16BE Hex 编码），杜绝中文乱码。
 
 ### 2.2 Word 工具（`.docx`）
@@ -27,11 +27,11 @@
 - **损坏修复**（`cmd_repair_docx`）：从截断 ZIP 或畸形 XML 中抢救正文与图片，自动过滤 XML 1.0 非法控制字符并重建标准 `.docx`。
 
 ### 2.3 转换与批量
-- **PDF 转 Word**（`cmd_pdf_to_docx`）：纯 Rust 提取文本并过滤非法 XML 1.0 控制字符，生成标准 OOXML `.docx` 文档。
+- **PDF 转 Word**（`cmd_pdf_to_docx`）：4 级高保真自动路由（`pdf2docx` CLI → Windows Microsoft Word 原生 PDF 重排 COM → LibreOffice Writer → Folio 自研纯 Rust 图文样式引擎），离线零依赖时也能保留内嵌图片、字号、粗斜体、颜色、对齐与阅读顺序。
 - **PDF 转图片**（`cmd_pdf_to_images`）：逐页导出 PNG / JPG / WebP（滑块选择 72–600 DPI）；首次使用时自动下载并校验 Pdfium 渲染插件。
 - **PDF 转 Markdown**（`cmd_pdf_to_markdown`）：按页码与章节结构化提取纯文本 Markdown（支持 UTF-16BE CMap 字体解码）。
-- **OFD 转 PDF**（`cmd_ofd_to_pdf`）：纯 Rust 解析国标 OFD 归档并转换为标准 PDF，中文文本块自动挂载 Type0 CIDFont（`STSong-Light` + `UniGB-UTF16-H`）确保正常渲染。
-- **批量重命名预检**（`cmd_preview_batch_rename`）：自动展开目标文件夹内文件列表并排序，按前缀与起始编号（滑块 0–100）预览映射并检测重名冲突。
+- **OFD 转 PDF**（`cmd_ofd_to_pdf`）：纯 Rust 解析国标 OFD 归档（含 `TemplatePage` 发票模板底板、`PathObject` 矢量表格线条、`DocumentRes`/`PublicRes` 印章与二维码图片以及 Type0 CIDFont 中文文本）并转换为标准 PDF。
+- **批量重命名**（`cmd_preview_batch_rename` / `cmd_execute_batch_rename`）：自动展开目标文件夹内文件列表并排序，支持预览映射、重名冲突检测与一键安全执行重命名。
 
 ### 2.4 转换记录、设置与桌面体验
 - **本地转换记录**（`cmd_get_history` / `cmd_clear_history`）：自动持久化保存最近 200 条文档转换记录至 `%LOCALAPPDATA%\Folio\data\history.json`，支持一键定位输出目录。
