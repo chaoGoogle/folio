@@ -17,4 +17,4 @@ pub use pdf_to_md::{
 };
 
 pub mod high_fidelity;
-pub use high_fidelity::{pdf_to_docx_high_fidelity, HighFidelityDocxResult, PdfToDocxEngine};
+pub use high_fidelity::{pdf_to_docx_high_fidelity, pdf_to_docx_high_fidelity_with_cli, HighFidelityDocxResult, PdfToDocxEngine};

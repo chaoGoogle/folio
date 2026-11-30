@@ -148,10 +148,36 @@ fn count_pdf_pages(pdf_path: &Path) -> usize {
         .unwrap_or(1)
 }
 
+/// Strictly validate that a generated `.docx` is a valid ZIP OOXML archive containing
+/// `[Content_Types].xml` and `word/document.xml` (prevents WPS/Word COM false positives).
+fn is_valid_docx_archive(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut z) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let has_ct = z.by_name("[Content_Types].xml").is_ok();
+    let has_doc = z
+        .by_name("word/document.xml")
+        .map(|e| e.size() > 80)
+        .unwrap_or(false);
+    has_ct && has_doc
+}
+
 /// Convert PDF to Word (.docx) using the highest-fidelity local engine available.
 pub fn pdf_to_docx_high_fidelity(
     input: &Path,
     output: &Path,
+) -> Result<HighFidelityDocxResult, ConvertError> {
+    pdf_to_docx_high_fidelity_with_cli(input, output, None)
+}
+
+/// Convert PDF to Word (.docx), optionally preferring an on-demand downloaded `folio-pdf2docx.exe` plugin path.
+pub fn pdf_to_docx_high_fidelity_with_cli(
+    input: &Path,
+    output: &Path,
+    preferred_pdf2docx_cli: Option<&Path>,
 ) -> Result<HighFidelityDocxResult, ConvertError> {
     if !input.exists() {
         return Err(std::io::Error::new(
@@ -168,15 +194,22 @@ pub fn pdf_to_docx_high_fidelity(
 
     let page_count = count_pdf_pages(input);
 
-    // 1. Try pdf2docx sidecar first
-    if let Some(cli) = find_pdf2docx_cli() {
-        let status = Command::new(cli)
-            .arg("convert")
-            .arg(input)
-            .arg(output)
-            .status();
+    // 1. Try on-demand folio-pdf2docx plugin or local pdf2docx CLI first (MIT PyMuPDF layout engine)
+    let cli_opt = preferred_pdf2docx_cli
+        .filter(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+        .or_else(find_pdf2docx_cli);
+    if let Some(cli) = cli_opt {
+        let mut cmd = Command::new(cli);
+        cmd.arg("convert").arg(input).arg(output);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let status = cmd.status();
         if let Ok(st) = status {
-            if st.success() && output.exists() {
+            if st.success() && is_valid_docx_archive(output) {
                 return Ok(HighFidelityDocxResult {
                     output_path: output.to_path_buf(),
                     engine_used: PdfToDocxEngine::Pdf2DocxSidecar,
@@ -184,12 +217,14 @@ pub fn pdf_to_docx_high_fidelity(
                     page_count,
                     images_extracted: count_docx_media_images(output),
                 });
+            } else {
+                let _ = fs::remove_file(output);
             }
         }
     }
 
     // 2. Try Microsoft Word COM native PDF reflow on Windows
-    if try_word_com_pdf_to_docx(input, output) {
+    if try_word_com_pdf_to_docx(input, output) && is_valid_docx_archive(output) {
         return Ok(HighFidelityDocxResult {
             output_path: output.to_path_buf(),
             engine_used: PdfToDocxEngine::WordCom,
@@ -220,7 +255,7 @@ pub fn pdf_to_docx_high_fidelity(
 
         let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
         let generated = tmp_out_dir.join(format!("{stem}.docx"));
-        let ok = status.map(|s| s.success()).unwrap_or(false) && generated.exists();
+        let ok = status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
         if ok {
             fs::copy(&generated, output)?;
             let _ = fs::remove_dir_all(&tmp_out_dir);
