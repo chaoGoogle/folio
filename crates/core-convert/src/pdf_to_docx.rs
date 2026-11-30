@@ -84,6 +84,21 @@ struct ExtractedImage {
     bytes: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LineSeg {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+#[derive(Debug, Clone)]
+struct DetectedTable {
+    x_cols: Vec<f32>, // ascending X boundaries (cols + 1)
+    y_rows: Vec<f32>, // descending Y boundaries (rows + 1)
+    cells: Vec<Vec<Vec<StyledSpan>>>, // [row][col] -> spans
+}
+
 #[derive(Debug, Clone)]
 enum PageElement {
     Line {
@@ -94,6 +109,7 @@ enum PageElement {
         spans: Vec<StyledSpan>,
     },
     Image(ExtractedImage),
+    Table(DetectedTable),
 }
 
 impl PageElement {
@@ -101,6 +117,7 @@ impl PageElement {
         match self {
             PageElement::Line { y, .. } => *y,
             PageElement::Image(img) => img.y_top,
+            PageElement::Table(t) => t.y_rows.first().copied().unwrap_or(0.0),
         }
     }
 }
@@ -223,6 +240,7 @@ pub fn pdf_to_docx(
 
         let mut spans: Vec<StyledSpan> = Vec::new();
         let mut images: Vec<ExtractedImage> = Vec::new();
+        let mut segments: Vec<LineSeg> = Vec::new();
         let content_bytes = doc.get_page_content(page_id);
         let mut visited_forms = HashSet::new();
 
@@ -235,6 +253,7 @@ pub fn pdf_to_docx(
             &mut GraphicsState::default(),
             &mut spans,
             &mut images,
+            &mut segments,
             &mut visited_forms,
             0,
         );
@@ -269,12 +288,16 @@ pub fn pdf_to_docx(
             }
         }
 
-        // Also check if page has image XObjects that were not triggered via Do (rare, skip duplicates)
-        let mut elements = group_spans_into_lines(spans);
+        // Detect bordered tables from vector grid segments and assign table spans into cells
+        let (tables, remaining_spans) = detect_tables_from_grid(&segments, spans);
+        let mut elements = group_spans_into_lines(remaining_spans);
         for el in &elements {
             if let PageElement::Line { max_font_pt, .. } = el {
                 font_sizes_sample.push(*max_font_pt);
             }
+        }
+        for tbl in tables {
+            elements.push(PageElement::Table(tbl));
         }
         for img in images {
             elements.push(PageElement::Image(img));
@@ -510,6 +533,17 @@ pub fn pdf_to_docx(
                     ));
                     prev_y = Some(img.y_bottom);
                     paragraph_count += 1;
+                }
+                PageElement::Table(tbl) => {
+                    let anchor_prefix = pending_anchors.take().unwrap_or_default();
+                    if !anchor_prefix.is_empty() {
+                        body_xml.push_str(&format!(r#"<w:p>{anchor_prefix}</w:p>"#));
+                    }
+                    body_xml.push_str(&render_ooxml_table(tbl, printable_width_pt));
+                    if let Some(&y_bot) = tbl.y_rows.last() {
+                        prev_y = Some(y_bot);
+                    }
+                    paragraph_count += tbl.cells.len();
                 }
             }
         }
@@ -945,6 +979,7 @@ fn parse_content_stream(
     state: &mut GraphicsState,
     spans: &mut Vec<StyledSpan>,
     images: &mut Vec<ExtractedImage>,
+    segments: &mut Vec<LineSeg>,
     visited_forms: &mut HashSet<ObjectId>,
     depth: usize,
 ) {
@@ -959,6 +994,8 @@ fn parse_content_stream(
     let mut tm = Matrix::identity();
     let mut tlm = Matrix::identity();
     let mut leading: f32 = 0.0;
+    let mut path_cur: Option<(f32, f32)> = None;
+    let mut path_start: Option<(f32, f32)> = None;
 
     for op in content.operations {
         match op.operator.as_str() {
@@ -1005,6 +1042,61 @@ fn parse_content_stream(
                     let g = ((1.0 - m) * (1.0 - k) * 255.0).round() as u8;
                     let b = ((1.0 - y) * (1.0 - k) * 255.0).round() as u8;
                     state.fill_rgb = (r, g, b);
+                }
+            }
+            "m" => {
+                if op.operands.len() >= 2 {
+                    let x = obj_f32(&op.operands[0]).unwrap_or(0.0);
+                    let y = obj_f32(&op.operands[1]).unwrap_or(0.0);
+                    let pt = state.ctm.transform_point(x, y);
+                    path_cur = Some(pt);
+                    path_start = Some(pt);
+                }
+            }
+            "l" => {
+                if op.operands.len() >= 2 {
+                    let x = obj_f32(&op.operands[0]).unwrap_or(0.0);
+                    let y = obj_f32(&op.operands[1]).unwrap_or(0.0);
+                    let pt = state.ctm.transform_point(x, y);
+                    if let Some(prev) = path_cur {
+                        segments.push(LineSeg { x0: prev.0, y0: prev.1, x1: pt.0, y1: pt.1 });
+                    }
+                    path_cur = Some(pt);
+                }
+            }
+            "h" => {
+                if let (Some(prev), Some(st)) = (path_cur, path_start) {
+                    segments.push(LineSeg { x0: prev.0, y0: prev.1, x1: st.0, y1: st.1 });
+                    path_cur = Some(st);
+                }
+            }
+            "re" => {
+                if op.operands.len() >= 4 {
+                    let x = obj_f32(&op.operands[0]).unwrap_or(0.0);
+                    let y = obj_f32(&op.operands[1]).unwrap_or(0.0);
+                    let w = obj_f32(&op.operands[2]).unwrap_or(0.0);
+                    let h = obj_f32(&op.operands[3]).unwrap_or(0.0);
+                    let p0 = state.ctm.transform_point(x, y);
+                    let p1 = state.ctm.transform_point(x + w, y);
+                    let p2 = state.ctm.transform_point(x + w, y + h);
+                    let p3 = state.ctm.transform_point(x, y + h);
+                    let rw = (p1.0 - p0.0).abs();
+                    let rh = (p3.1 - p0.1).abs();
+                    if rh <= 3.5 && rw >= 12.0 {
+                        // Thin horizontal bar (common in Word/LibreOffice table borders)
+                        let ym = (p0.1 + p3.1) * 0.5;
+                        segments.push(LineSeg { x0: p0.0.min(p1.0), y0: ym, x1: p0.0.max(p1.0), y1: ym });
+                    } else if rw <= 3.5 && rh >= 8.0 {
+                        // Thin vertical bar
+                        let xm = (p0.0 + p1.0) * 0.5;
+                        segments.push(LineSeg { x0: xm, y0: p0.1.min(p3.1), x1: xm, y1: p0.1.max(p3.1) });
+                    } else if rw >= 12.0 && rh >= 8.0 {
+                        // Cell / box rectangle: emit all 4 borders
+                        segments.push(LineSeg { x0: p0.0, y0: p0.1, x1: p1.0, y1: p1.1 });
+                        segments.push(LineSeg { x0: p3.0, y0: p3.1, x1: p2.0, y1: p2.1 });
+                        segments.push(LineSeg { x0: p0.0, y0: p0.1, x1: p3.0, y1: p3.1 });
+                        segments.push(LineSeg { x0: p1.0, y0: p1.1, x1: p2.0, y1: p2.1 });
+                    }
                 }
             }
             "BT" => {
@@ -1203,6 +1295,7 @@ fn parse_content_stream(
                                             &mut sub_state,
                                             spans,
                                             images,
+                                            segments,
                                             visited_forms,
                                             depth + 1,
                                         );
@@ -1488,6 +1581,193 @@ fn get_color_space_name(doc: &Document, dict: &lopdf::Dictionary) -> Option<Stri
         }
         _ => None,
     }
+}
+
+
+fn cluster_coords(mut vals: Vec<f32>, tol: f32) -> Vec<f32> {
+    if vals.is_empty() {
+        return Vec::new();
+    }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut clusters: Vec<(f32, usize)> = Vec::new();
+    for v in vals {
+        if let Some(last) = clusters.last_mut() {
+            if (v - last.0).abs() <= tol {
+                let n = last.1 as f32;
+                last.0 = (last.0 * n + v) / (n + 1.0);
+                last.1 += 1;
+                continue;
+            }
+        }
+        clusters.push((v, 1));
+    }
+    clusters.into_iter().map(|(c, _)| c).collect()
+}
+
+fn detect_tables_from_grid(
+    segments: &[LineSeg],
+    spans: Vec<StyledSpan>,
+) -> (Vec<DetectedTable>, Vec<StyledSpan>) {
+    let mut h_lines: Vec<(f32, f32, f32)> = Vec::new(); // (y, x_min, x_max)
+    let mut v_lines: Vec<(f32, f32, f32)> = Vec::new(); // (x, y_min, y_max)
+
+    for seg in segments {
+        let dx = (seg.x1 - seg.x0).abs();
+        let dy = (seg.y1 - seg.y0).abs();
+        if dy <= 2.5 && dx >= 15.0 {
+            h_lines.push(((seg.y0 + seg.y1) * 0.5, seg.x0.min(seg.x1), seg.x0.max(seg.x1)));
+        } else if dx <= 2.5 && dy >= 8.0 {
+            v_lines.push(((seg.x0 + seg.x1) * 0.5, seg.y0.min(seg.y1), seg.y0.max(seg.y1)));
+        }
+    }
+
+    if h_lines.len() < 3 || v_lines.len() < 3 {
+        return (Vec::new(), spans);
+    }
+
+    // Group intersecting h/v segments into connected table bounding boxes
+    let n = h_lines.len() + v_lines.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    fn union(p: &mut [usize], a: usize, b: usize) {
+        let ra = find(p, a);
+        let rb = find(p, b);
+        if ra != rb {
+            p[ra] = rb;
+        }
+    }
+
+    let tol = 4.5_f32;
+    for (hi, &(hy, hx0, hx1)) in h_lines.iter().enumerate() {
+        for (vi, &(vx, vy0, vy1)) in v_lines.iter().enumerate() {
+            if vx >= hx0 - tol && vx <= hx1 + tol && hy >= vy0 - tol && hy <= vy1 + tol {
+                union(&mut parent, hi, h_lines.len() + vi);
+            }
+        }
+    }
+
+    let mut groups: HashMap<usize, (Vec<f32>, Vec<f32>)> = HashMap::new();
+    for (hi, &(hy, _, _)) in h_lines.iter().enumerate() {
+        let root = find(&mut parent, hi);
+        groups.entry(root).or_default().1.push(hy);
+    }
+    for (vi, &(vx, _, _)) in v_lines.iter().enumerate() {
+        let root = find(&mut parent, h_lines.len() + vi);
+        groups.entry(root).or_default().0.push(vx);
+    }
+
+    let mut tables: Vec<DetectedTable> = Vec::new();
+    for (_, (xs_raw, ys_raw)) in groups {
+        let x_cols = cluster_coords(xs_raw, 4.0);
+        let mut y_rows = cluster_coords(ys_raw, 4.0);
+        y_rows.reverse(); // descending Y (top to bottom)
+        if x_cols.len() >= 3 && y_rows.len() >= 3 {
+            let nrows = y_rows.len() - 1;
+            let ncols = x_cols.len() - 1;
+            if nrows <= 80 && ncols <= 20 {
+                tables.push(DetectedTable {
+                    x_cols,
+                    y_rows,
+                    cells: vec![vec![Vec::new(); ncols]; nrows],
+                });
+            }
+        }
+    }
+
+    if tables.is_empty() {
+        return (Vec::new(), spans);
+    }
+
+    let mut remaining = Vec::with_capacity(spans.len());
+    for sp in spans {
+        let cx = sp.x + sp.width_est * 0.25;
+        let cy = sp.y + sp.font_size_pt * 0.3;
+        let mut placed = false;
+        for tbl in &mut tables {
+            let x0 = tbl.x_cols[0] - 3.0;
+            let x1 = *tbl.x_cols.last().unwrap() + 3.0;
+            let y_top = tbl.y_rows[0] + 3.0;
+            let y_bot = *tbl.y_rows.last().unwrap() - 3.0;
+            if cx >= x0 && cx <= x1 && cy <= y_top && cy >= y_bot {
+                let mut col_idx = tbl.x_cols.len() - 2;
+                for c in 0..(tbl.x_cols.len() - 1) {
+                    if cx < tbl.x_cols[c + 1] + 2.0 {
+                        col_idx = c;
+                        break;
+                    }
+                }
+                let mut row_idx = tbl.y_rows.len() - 2;
+                for r in 0..(tbl.y_rows.len() - 1) {
+                    if cy > tbl.y_rows[r + 1] - 2.0 {
+                        row_idx = r;
+                        break;
+                    }
+                }
+                tbl.cells[row_idx][col_idx].push(sp.clone());
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            remaining.push(sp);
+        }
+    }
+
+    // Drop empty decorative grids that captured zero text
+    tables.retain(|t| t.cells.iter().any(|r| r.iter().any(|c| !c.is_empty())));
+    (tables, remaining)
+}
+
+fn render_ooxml_table(tbl: &DetectedTable, max_width_pt: f32) -> String {
+    let raw_total_w = (*tbl.x_cols.last().unwrap() - tbl.x_cols[0]).max(40.0);
+    let scale = if raw_total_w > max_width_pt {
+        max_width_pt / raw_total_w
+    } else {
+        1.0
+    };
+    let col_twips: Vec<u32> = tbl
+        .x_cols
+        .windows(2)
+        .map(|w| (((w[1] - w[0]).max(18.0) * scale * 20.0).round() as u32).max(360))
+        .collect();
+    let total_twips: u32 = col_twips.iter().sum();
+
+    let mut grid_xml = String::new();
+    for &cw in &col_twips {
+        grid_xml.push_str(&format!(r#"<w:gridCol w:w="{cw}"/>"#));
+    }
+
+    let mut rows_xml = String::new();
+    for row in &tbl.cells {
+        let mut cells_xml = String::new();
+        for (ci, cell_spans) in row.iter().enumerate() {
+            let cw = col_twips.get(ci).copied().unwrap_or(1440);
+            let cell_lines = group_spans_into_lines(cell_spans.clone());
+            let mut cell_body = String::new();
+            for el in cell_lines {
+                if let PageElement::Line { spans, .. } = el {
+                    cell_body.push_str(&render_styled_paragraph(&spans, None, "left", 0, 0, ""));
+                }
+            }
+            if cell_body.is_empty() {
+                cell_body.push_str("<w:p/>");
+            }
+            cells_xml.push_str(&format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="{cw}" w:type="dxa"/><w:tcMar><w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar></w:tcPr>{cell_body}</w:tc>"#
+            ));
+        }
+        rows_xml.push_str(&format!("<w:tr>{cells_xml}</w:tr>"));
+    }
+
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="{total_twips}" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:left w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:right w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/></w:tblBorders></w:tblPr><w:tblGrid>{grid_xml}</w:tblGrid>{rows_xml}</w:tbl>"#
+    )
 }
 
 fn group_spans_into_lines(mut spans: Vec<StyledSpan>) -> Vec<PageElement> {

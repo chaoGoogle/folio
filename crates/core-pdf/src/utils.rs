@@ -209,29 +209,30 @@ pub(crate) fn append_content_stream(
             page_dict.set("Contents", Object::Reference(new_stream_id));
         }
         Some(Object::Reference(existing_id)) => {
-            // Check whether existing_id points to a Stream or an Array of Stream refs
-            let is_array = doc
-                .get_object(existing_id)
-                .map(|o| matches!(o, Object::Array(_)))
-                .unwrap_or(false);
-            if is_array {
-                let arr = doc.get_object_mut(existing_id)?.as_array_mut()?;
-                arr.push(Object::Reference(new_stream_id));
-            } else {
-                let page_dict = doc.get_object_mut(page_id)?.as_dict_mut()?;
-                page_dict.set(
-                    "Contents",
-                    Object::Array(vec![
-                        Object::Reference(existing_id),
-                        Object::Reference(new_stream_id),
-                    ]),
-                );
-            }
-        }
-        Some(Object::Array(mut arr)) => {
-            arr.push(Object::Reference(new_stream_id));
+            let q_id = doc.add_object(Stream::new(dictionary! {}, b"q\n".to_vec()));
+            let big_q_id = doc.add_object(Stream::new(dictionary! {}, b"\nQ\n".to_vec()));
+            let existing_items: Vec<Object> = match doc.get_object(existing_id) {
+                Ok(Object::Array(arr)) => arr.clone(),
+                _ => vec![Object::Reference(existing_id)],
+            };
+            let mut combined = Vec::with_capacity(existing_items.len() + 3);
+            combined.push(Object::Reference(q_id));
+            combined.extend(existing_items);
+            combined.push(Object::Reference(big_q_id));
+            combined.push(Object::Reference(new_stream_id));
             let page_dict = doc.get_object_mut(page_id)?.as_dict_mut()?;
-            page_dict.set("Contents", Object::Array(arr));
+            page_dict.set("Contents", Object::Array(combined));
+        }
+        Some(Object::Array(arr)) => {
+            let q_id = doc.add_object(Stream::new(dictionary! {}, b"q\n".to_vec()));
+            let big_q_id = doc.add_object(Stream::new(dictionary! {}, b"\nQ\n".to_vec()));
+            let mut combined = Vec::with_capacity(arr.len() + 3);
+            combined.push(Object::Reference(q_id));
+            combined.extend(arr);
+            combined.push(Object::Reference(big_q_id));
+            combined.push(Object::Reference(new_stream_id));
+            let page_dict = doc.get_object_mut(page_id)?.as_dict_mut()?;
+            page_dict.set("Contents", Object::Array(combined));
         }
         Some(_) => {
             return Err(PdfError::Structure(
