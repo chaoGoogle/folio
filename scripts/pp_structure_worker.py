@@ -4,9 +4,8 @@ Folio PaddleOCR PP-StructureV3 Portable Worker
 - Supports adaptive hardware tiers:
     * lite: PP-DocLayout-M + PP-OCRv5_mobile + table recognition (fast CPU, ~80-120MB models)
     * full: PP-DocLayout_plus-L + PP-OCRv5_server + SLANeXt table + formula + seal (~350-500MB models)
-- Exports structured Markdown + images, and builds an editable .docx (preferring native
-  save_to_docx when available, otherwise rendering headings, paragraphs, HTML tables, and
-  images into native OOXML via python-docx).
+- Emits real-time `FOLIO_PROGRESS:<pct>:<message>` lines to stdout so desktop UI never freezes.
+- Exports structured Markdown + images, and builds an editable .docx via python-docx.
 """
 
 import argparse
@@ -15,6 +14,21 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+
+
+def emit_progress(pct: int, msg: str) -> None:
+    print(f"FOLIO_PROGRESS:{max(0, min(100, pct))}:{msg}", flush=True)
+
+
+def detect_paddle_cuda() -> bool:
+    try:
+        import paddle
+        return bool(
+            paddle.device.is_compiled_with_cuda()
+            and paddle.device.cuda.device_count() > 0
+        )
+    except Exception:
+        return False
 
 
 def parse_args() -> argparse.Namespace:
@@ -38,8 +52,9 @@ def self_check() -> int:
     import docx  # noqa: F401
     from bs4 import BeautifulSoup  # noqa: F401
 
+    cuda_ok = detect_paddle_cuda()
     print(
-        f"OK paddle={paddle.__version__} paddleocr={getattr(paddleocr, '__version__', '3.x')}",
+        f"OK paddle={paddle.__version__} paddleocr={getattr(paddleocr, '__version__', '3.x')} cuda={cuda_ok}",
         flush=True,
     )
     return 0
@@ -95,7 +110,6 @@ def markdown_bundle_to_docx(md_files: list[Path], out_docx: Path) -> None:
         base_dir = md_path.parent
         text = md_path.read_text(encoding="utf-8", errors="replace")
 
-        # Split out HTML <table>...</table> blocks so tables become real Word tables
         parts = re.split(r"(<table[\s\S]*?</table>)", text, flags=re.IGNORECASE)
         for part in parts:
             stripped = part.strip()
@@ -130,7 +144,6 @@ def markdown_bundle_to_docx(md_files: list[Path], out_docx: Path) -> None:
                 if line.startswith("- ") or line.startswith("* "):
                     doc.add_paragraph(line[2:].strip(), style="List Bullet")
                 else:
-                    # Clean simple markdown bold/italic markers
                     clean = line.replace("**", "").replace("__", "")
                     doc.add_paragraph(clean)
 
@@ -139,6 +152,7 @@ def markdown_bundle_to_docx(md_files: list[Path], out_docx: Path) -> None:
 
 
 def run_convert(args: argparse.Namespace) -> int:
+    emit_progress(8, "正在初始化飞桨 PP-StructureV3 环境…")
     if args.models_dir:
         models_dir = Path(args.models_dir)
         models_dir.mkdir(parents=True, exist_ok=True)
@@ -147,15 +161,13 @@ def run_convert(args: argparse.Namespace) -> int:
     if args.cn_mirror:
         os.environ["PADDLE_PDX_MODEL_SOURCE"] = "BOS"
     os.environ["FLAGS_use_mkldnn"] = "0"
-    import paddle
-    has_cuda = False
-    try:
-        has_cuda = bool(paddle.device.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0)
-    except Exception:
-        has_cuda = False
+
+    has_cuda = detect_paddle_cuda()
     runtime_device = "gpu:0" if has_cuda else "cpu"
+    device_cn = "NVIDIA GPU" if has_cuda else "CPU 多线程"
     cpu_threads = min(os.cpu_count() or 4, 8)
 
+    emit_progress(15, f"正在加载/校验飞桨大模型（{args.tier} 档 · {device_cn}）…")
     from paddleocr import PPStructureV3
 
     if args.tier == "full":
@@ -195,32 +207,35 @@ def run_convert(args: argparse.Namespace) -> int:
         print(f"Input file not found: {in_path}", file=sys.stderr)
         return 2
 
-    results = list(pipeline.predict(input=str(in_path)))
-    if not results:
-        print("PP-StructureV3 produced no output pages", file=sys.stderr)
-        return 3
+    emit_progress(52, f"模型已就绪（{device_cn}），开始逐页识别版面与表格…")
 
     with tempfile.TemporaryDirectory(prefix="folio_pp_") as tmp:
         tmp_dir = Path(tmp)
         md_files: list[Path] = []
-        for idx, res in enumerate(results):
+        page_count = 0
+        for idx, res in enumerate(pipeline.predict(input=str(in_path))):
+            page_count += 1
+            pct = min(90, 54 + page_count * 6)
+            emit_progress(pct, f"正在深度识别第 {page_count} 页（{device_cn}）…")
             page_dir = tmp_dir / f"page_{idx:04d}"
             page_dir.mkdir(parents=True, exist_ok=True)
             res.save_to_markdown(save_path=str(page_dir))
             found = sorted(page_dir.glob("*.md"))
             md_files.extend(found)
 
-        if not md_files:
+        if page_count == 0 or not md_files:
             print("PP-StructureV3 did not emit markdown output", file=sys.stderr)
             return 4
 
+        emit_progress(93, f"已识别 {page_count} 页，正在重建 Word 排版与表格…")
         markdown_bundle_to_docx(md_files, out_docx)
 
     if not out_docx.is_file() or out_docx.stat().st_size < 500:
         print("Generated DOCX is missing or invalid", file=sys.stderr)
         return 5
 
-    print(f"OK tier={args.tier} pages={len(results)} size={out_docx.stat().st_size}", flush=True)
+    emit_progress(98, "飞桨深度恢复完成，正在执行质量体检…")
+    print(f"OK tier={args.tier} device={runtime_device} pages={page_count} size={out_docx.stat().st_size}", flush=True)
     return 0
 
 
