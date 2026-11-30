@@ -7,7 +7,7 @@ use crate::storage;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{copy, BufRead, BufReader, Read, Write};
+use std::io::{copy, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,7 +23,7 @@ const EMBEDDED_PP_WORKER_PY: &str = include_str!("../../../../scripts/pp_structu
 
 static ACTIVE_DOWNLOADS: OnceLock<Mutex<HashMap<String, PluginProgressEvent>>> = OnceLock::new();
 static ACTIVE_PP_CONVERTS: AtomicUsize = AtomicUsize::new(0);
-static NVIDIA_GPU_CACHE: OnceLock<(bool, String, String)> = OnceLock::new();
+static NVIDIA_GPU_CACHE: OnceLock<(bool, String, String, Option<u64>)> = OnceLock::new();
 static TOTAL_RAM_CACHE: OnceLock<f64> = OnceLock::new();
 static PROBE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 static DOWNLOAD_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -178,6 +178,8 @@ pub struct HardwareProfile {
     pub has_nvidia_gpu: bool,
     pub gpu_name: String,
     #[serde(default)]
+    pub gpu_vram_mb: Option<u64>,
+    #[serde(default)]
     pub nvidia_cuda_version: String,
     #[serde(default)]
     pub paddle_cuda_enabled: bool,
@@ -187,25 +189,49 @@ pub struct HardwareProfile {
 }
 
 /// 检测 `hardware profile`（所属模块：`plugins`）。
+fn can_recommend_full_tier(
+    total_ram_gb: f64,
+    cpu_cores: usize,
+    has_nvidia_gpu: bool,
+    gpu_vram_mb: Option<u64>,
+) -> bool {
+    if total_ram_gb < 15.5 {
+        return false;
+    }
+    if has_nvidia_gpu {
+        gpu_vram_mb.is_some_and(|mb| mb >= 8 * 1024)
+    } else {
+        cpu_cores >= 8
+    }
+}
+
 pub fn detect_hardware_profile() -> HardwareProfile {
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
 
     let total_ram_gb = detect_total_ram_gb();
-    let (has_nvidia_gpu, gpu_name, nvidia_cuda_version) = detect_nvidia_gpu();
+    let (has_nvidia_gpu, gpu_name, nvidia_cuda_version, gpu_vram_mb) = detect_nvidia_gpu();
     let paddle_cuda_enabled = is_paddle_cuda_installed();
+    let vram_note = gpu_vram_mb
+        .map(|mb| format!(" / {:.1} GB 显存", mb as f64 / 1024.0))
+        .unwrap_or_default();
     let gpu_note = if has_nvidia_gpu {
         if paddle_cuda_enabled {
-            format!(" · NVIDIA 独显 {}（CUDA {} GPU 加速已就绪，优先使用独显推理）", gpu_name, nvidia_cuda_version)
+            format!(" · NVIDIA 独显 {}{}（CUDA {} 组件已安装）", gpu_name, vram_note, nvidia_cuda_version)
         } else {
-            format!(" · 检测到 NVIDIA 独显 {}（驱动支持 CUDA {}，当前为 CPU 便携版，可在设置页一键开启 NVIDIA GPU 加速）", gpu_name, nvidia_cuda_version)
+            format!(" · 检测到 NVIDIA 独显 {}{}（驱动支持 CUDA {}，GPU 推理组件尚未安装）", gpu_name, vram_note, nvidia_cuda_version)
         }
     } else {
         " · 未检测到 NVIDIA 独显，自动回退多核 CPU 优化推理".to_string()
     };
 
-    let (recommended_tier, reason) = if total_ram_gb >= 15.5 && (has_nvidia_gpu || cpu_cores >= 8) {
+    let (recommended_tier, reason) = if can_recommend_full_tier(
+        total_ram_gb,
+        cpu_cores,
+        has_nvidia_gpu,
+        gpu_vram_mb,
+    ) {
         (
             "full".to_string(),
             format!(
@@ -217,7 +243,7 @@ pub fn detect_hardware_profile() -> HardwareProfile {
         (
             "lite".to_string(),
             format!(
-                "检测到 {} 核 CPU / {:.1} GB 内存{}，自动推荐轻量模型（PP-DocLayout-M + PP-OCRv5_mobile，省内存且响应快）",
+                "检测到 {} 核 CPU / {:.1} GB 内存{}，自动推荐轻量模型（显存不足或未知、或系统内存/CPU 不足时避免全量模型拖慢或显存溢出）",
                 cpu_cores, total_ram_gb, gpu_note
             ),
         )
@@ -228,6 +254,7 @@ pub fn detect_hardware_profile() -> HardwareProfile {
         total_ram_gb: (total_ram_gb * 10.0).round() / 10.0,
         has_nvidia_gpu,
         gpu_name,
+        gpu_vram_mb,
         nvidia_cuda_version,
         paddle_cuda_enabled,
         recommended_tier,
@@ -398,12 +425,15 @@ pub fn has_nvidia_gpu() -> bool {
 }
 
 /// 检测 `nvidia gpu`（所属模块：`plugins`）。
-fn detect_nvidia_gpu() -> (bool, String, String) {
+fn detect_nvidia_gpu() -> (bool, String, String, Option<u64>) {
     NVIDIA_GPU_CACHE
         .get_or_init(|| {
             let smi_bin = find_nvidia_smi();
             let mut cmd = Command::new(&smi_bin);
-            cmd.args(["--query-gpu=name", "--format=csv,noheader"]);
+            cmd.args([
+                "--query-gpu=name,memory.total",
+                "--format=csv,noheader,nounits",
+            ]);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -411,12 +441,16 @@ fn detect_nvidia_gpu() -> (bool, String, String) {
             }
             if let Ok(out) = cmd.output() {
                 if out.status.success() {
-                    let name = String::from_utf8_lossy(&out.stdout)
+                    let line = String::from_utf8_lossy(&out.stdout)
                         .lines()
                         .next()
                         .unwrap_or("")
-                        .trim()
                         .to_string();
+                    let mut columns = line.splitn(2, ',');
+                    let name = columns.next().unwrap_or("").trim().to_string();
+                    let gpu_vram_mb = columns
+                        .next()
+                        .and_then(|value| value.trim().parse::<u64>().ok());
                     if !name.is_empty() {
                         let mut cuda_ver = String::new();
                         let mut vcmd = Command::new(&smi_bin);
@@ -440,11 +474,11 @@ fn detect_nvidia_gpu() -> (bool, String, String) {
                         if cuda_ver.is_empty() {
                             cuda_ver = "11.8+".to_string();
                         }
-                        return (true, name, cuda_ver);
+                        return (true, name, cuda_ver, gpu_vram_mb);
                     }
                 }
             }
-            (false, String::new(), String::new())
+            (false, String::new(), String::new(), None)
         })
         .clone()
 }
@@ -534,7 +568,7 @@ pub fn get_system_usage() -> SystemUsage {
     let mut gpu_percent: Option<u32> = None;
     let mut gpu_vram_used_mb: Option<u64> = None;
     let mut gpu_vram_total_mb: Option<u64> = None;
-    let (has_nv, cached_gpu_name, _) = detect_nvidia_gpu();
+    let (has_nv, cached_gpu_name, _, _) = detect_nvidia_gpu();
     let mut gpu_name = cached_gpu_name;
 
     if has_nv {
@@ -1212,7 +1246,7 @@ pub fn upgrade_ppstructure_to_cuda_with_progress<F>(mut on_progress: F) -> Resul
 where
     F: FnMut(PluginProgressEvent),
 {
-    let (has_nv, gpu_name, cuda_ver) = detect_nvidia_gpu();
+    let (has_nv, gpu_name, cuda_ver, _) = detect_nvidia_gpu();
     if !has_nv {
         return Err("未检测到 NVIDIA 独立显卡，无法启用 CUDA GPU 加速（将继续使用多核 CPU 推理）".to_string());
     }
@@ -1370,25 +1404,43 @@ where
 }
 
 /// 流式读取并转发 `lossy lines`（所属模块：`plugins`）。
-fn pump_lossy_lines<R: Read>(reader: R, is_stderr: bool, tx: mpsc::Sender<(bool, String)>) {
-    let mut br = BufReader::new(reader);
+fn send_pump_line(
+    buf: &mut Vec<u8>,
+    is_stderr: bool,
+    tx: &mpsc::Sender<(bool, String)>,
+) -> bool {
+    if buf.is_empty() {
+        return true;
+    }
+    let line = String::from_utf8_lossy(buf).trim().to_string();
+    buf.clear();
+    line.is_empty() || tx.send((is_stderr, line)).is_ok()
+}
+
+fn pump_lossy_lines<R: Read>(mut reader: R, is_stderr: bool, tx: mpsc::Sender<(bool, String)>) {
+    let mut chunk = [0u8; 4096];
     let mut buf = Vec::with_capacity(512);
     loop {
-        buf.clear();
-        match br.read_until(b'\n', &mut buf) {
+        match reader.read(&mut chunk) {
             Ok(0) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buf);
-                for seg in text.split('\r') {
-                    let s = seg.trim();
-                    if !s.is_empty() && tx.send((is_stderr, s.to_string())).is_err() {
-                        return;
+            Ok(n) => {
+                for byte in &chunk[..n] {
+                    if *byte == b'\n' || *byte == b'\r' {
+                        if !send_pump_line(&mut buf, is_stderr, &tx) {
+                            return;
+                        }
+                    } else {
+                        buf.push(*byte);
+                        if buf.len() >= 4096 && !send_pump_line(&mut buf, is_stderr, &tx) {
+                            return;
+                        }
                     }
                 }
             }
             Err(_) => break,
         }
     }
+    let _ = send_pump_line(&mut buf, is_stderr, &tx);
 }
 
 struct PpDaemon {
@@ -1559,7 +1611,29 @@ where
     let mut job_ok = false;
     let mut job_err: Option<String> = None;
 
-    for (is_stderr, line) in &daemon.rx {
+    let mut last_message = "飞桨进程正在启动".to_string();
+    let mut last_percent = model_step;
+    let process_started = Instant::now();
+    let mut last_activity = Instant::now();
+    loop {
+        let (is_stderr, line) = match daemon.rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(message) => {
+                last_activity = Instant::now();
+                message
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let idle_secs = last_activity.elapsed().as_secs();
+                on_progress(
+                    last_percent,
+                    format!(
+                        "{last_message}（仍在运行，静默 {idle_secs} 秒，已运行 {} 秒）",
+                        process_started.elapsed().as_secs()
+                    ),
+                );
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if is_stderr {
             if err_lines.len() >= 200 {
                 err_lines.pop_front();
@@ -1581,11 +1655,15 @@ where
         if let Some(rest) = line.strip_prefix("FOLIO_PROGRESS:") {
             if let Some((pct_s, msg)) = rest.split_once(':') {
                 let pct = pct_s.trim().parse::<u8>().unwrap_or(50);
-                on_progress(pct, msg.trim().to_string());
+                last_percent = pct;
+                last_message = msg.trim().to_string();
+                on_progress(pct, last_message.clone());
             }
         } else if line.contains("Creating model:") {
             model_step = (model_step + 4).min(48);
-            on_progress(model_step, format!("正在加载/下载飞桨模型：{}", line));
+            last_percent = model_step;
+            last_message = format!("正在加载/下载飞桨模型：{}", line);
+            on_progress(model_step, last_message.clone());
         } else if (line.contains("Downloading") || line.contains("Fetching") || line.contains("download"))
             && last_model_emit.elapsed() >= Duration::from_millis(600)
         {
@@ -1596,7 +1674,9 @@ where
             } else {
                 line
             };
-            on_progress(model_step, format!("正在拉取飞桨模型权重：{}", short));
+            last_percent = model_step;
+            last_message = format!("正在拉取飞桨模型权重：{}", short);
+            on_progress(model_step, last_message.clone());
         }
     }
 
@@ -1618,6 +1698,35 @@ where
 }
 
 /// 执行 `plugin statuses` 内部处理逻辑（所属模块：`plugins`）。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_tier_recommendation_accounts_for_gpu_memory() {
+        assert!(!can_recommend_full_tier(16.0, 16, true, Some(4096)));
+        assert!(!can_recommend_full_tier(16.0, 16, true, None));
+        assert!(can_recommend_full_tier(16.0, 16, true, Some(8192)));
+        assert!(can_recommend_full_tier(16.0, 8, false, None));
+        assert!(!can_recommend_full_tier(8.0, 16, false, None));
+    }
+
+    #[test]
+    fn progress_reader_splits_carriage_returns_and_newlines() {
+        let (tx, rx) = mpsc::channel();
+        pump_lossy_lines(
+            &b"Downloading model 1%\rDownloading model 2%\r\nReady\n"[..],
+            false,
+            tx,
+        );
+        let lines: Vec<String> = rx.into_iter().map(|(_, line)| line).collect();
+        assert_eq!(
+            lines,
+            ["Downloading model 1%", "Downloading model 2%", "Ready"]
+        );
+    }
+}
+
 pub fn plugin_statuses() -> Vec<PluginStatus> {
     let active_snapshot = active_downloads_map()
         .lock()

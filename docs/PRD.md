@@ -23,10 +23,11 @@ Folio 轻笺是一款面向 Windows 64-bit 用户的**纯本地离线 Word（`.d
 ### 第二层：专业排版与 OCR 恢复 — 飞桨 PaddleOCR `PP-StructureV3`（按需便携插件）
 - **交互入口**：在「格式转换 → PDF 转 Word」面板提供转换前开关 **「开启飞桨 PP-StructureV3 深度排版与 OCR 恢复」**。开启后直接全程走飞桨转换，无需先转完再二次选择。
 - **硬件自适应分档（纯 Rust 自动画像）**：
-  - 自动检测 CPU 逻辑核数、总物理内存与 NVIDIA 独显：
-    - **全量模型档（`full`）**：内存 `>= 16 GB` 且（有 NVIDIA 独显或 `>= 8` 核），启用 `PP-DocLayout_plus-L` + `PP-OCRv5_server` + `SLANeXt` 表格 + 公式 + 印章。
+  - 自动检测 CPU 逻辑核数、总物理内存、NVIDIA 独显与显存：
+    - **全量模型档（`full`）**：内存 `>= 16 GB` 且（NVIDIA 显存 `>= 8 GB`，或无 NVIDIA 独显但 CPU `>= 8` 核），启用 `PP-DocLayout_plus-L` + `PP-OCRv5_server` + `SLANeXt` 表格 + 公式 + 印章。
     - **轻量模型档（`lite`）**：其他普通办公本自动推荐，启用 `PP-DocLayout-M` + `PP-OCRv5_mobile` + 基础表格识别，省内存且响应快。
   - 设置页展示本机硬件画像，同时允许手动覆盖为「自动分档 / 强制轻量 / 强制全量」。
+  - 强制 GPU 模式在 CUDA 不可用或 GPU 初始化/推理失败时明确报错，不静默回退 CPU；自动模式保留 CPU 回退。模型加载及推理静默时每 5 秒更新一次状态，避免长时间无反馈。
 - **便携运行时与自动版本校验**：
   - 基于 Python 3.11.9 Windows 嵌入式环境打包 `paddlepaddle` + `paddleocr[doc-parser]` + `pypdfium2` + `python-docx` + `beautifulsoup4`（`folio-ppstructurev3-win-x64.zip`），强制关闭 Windows PIR oneDNN 异常路径（`enable_mkldnn=False`）。
   - 写入 `.folio_pp_ver` 版本标记，自动识别并淘汰旧版缺依赖缓存包。

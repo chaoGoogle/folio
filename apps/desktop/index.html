@@ -532,7 +532,7 @@
               <div id="conv-p2w-device-row" class="setting-row hidden" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
                 <div class="setting-info">
                   <div class="setting-label">飞桨推理计算设备</div>
-                  <div class="setting-desc">检测到 NVIDIA 独显时自动按需安装 CUDA 加速组件并优先使用独显；无独显时自动回退多核 CPU</div>
+                  <div class="setting-desc">自动模式优先尝试 CUDA；强制 GPU 模式若 CUDA 不可用会明确报错，不会静默改用 CPU。PDF 解码与 Word 重建仍由 CPU 执行，因此 GPU 利用率会随推理阶段波动</div>
                 </div>
                 <div style="min-width:240px;">
                   <select id="conv-p2w-pp-device" class="input">
@@ -853,7 +853,7 @@
             <div class="setting-row" style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
                 <div class="setting-info">
                   <div class="setting-label">飞桨 PP-StructureV3 模型档位 <span class="update-badge" id="hw-profile-badge" style="margin-left:6px;">硬件检测中…</span></div>
-                  <div class="setting-desc" id="hw-profile-desc">仅在 PDF → Word 遇到扫描件、复杂表格或多栏版面时按需启用；轻量档约 100 MB 模型，全量档约 400 MB 模型</div>
+                  <div class="setting-desc" id="hw-profile-desc">首次使用会下载模型权重并缓存；自动档会结合系统内存、CPU 与显存选择轻量/全量模型，全量档建议 NVIDIA 显存至少 8 GB</div>
                 </div>
                 <div style="min-width:210px;">
                   <select id="set-pp-tier" class="input">
@@ -866,7 +866,7 @@
             <div class="setting-row" style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
                 <div class="setting-info">
                   <div class="setting-label">飞桨默认计算设备</div>
-                  <div class="setting-desc">有 NVIDIA 独显时优先启用 CUDA GPU 加速；无独显（核显/纯 CPU）时自动使用多核 CPU 优化推理</div>
+                  <div class="setting-desc">自动模式优先尝试 CUDA 并可回退 CPU；强制 GPU 不会静默回退。GPU 只负责神经网络推理，PDF 解码与 Word 重建仍由 CPU 执行，利用率会波动</div>
                 </div>
                 <div style="min-width:230px;">
                   <select id="set-pp-device" class="input">

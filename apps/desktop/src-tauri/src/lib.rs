@@ -1261,10 +1261,23 @@ async fn cmd_pdf_to_docx(
                     );
                 }
             } else if device_mode == "gpu" && !plugins::has_nvidia_gpu() {
+                let message = "强制 GPU 模式不可用：未检测到 NVIDIA 独立显卡（当前飞桨 GPU 版不支持核显 DirectML）".to_string();
                 let _ = app.emit(
                     "folio://convert-progress",
-                    serde_json::json!({ "percent": 5, "message": "未检测到 NVIDIA 独显（Windows 飞桨暂不支持核显 DirectML），已自动切换多核 CPU 推理…" }),
+                    serde_json::json!({ "percent": 5, "message": message }),
                 );
+                let fail: IpcResponse<core_convert::PdfToDocxResult> =
+                    IpcResponse::fail(message);
+                record_tool_run(
+                    "pdf-to-docx",
+                    "PDF 转 Word（飞桨）",
+                    inputs,
+                    output,
+                    started,
+                    &fail,
+                    String::new(),
+                );
+                return fail;
             }
 
             let tier = plugins::resolve_pp_tier(&settings.pp_tier);

@@ -1030,7 +1030,7 @@ async function loadSettingsUI() {
     const desc = document.getElementById("hw-profile-desc");
     if (badge) {
       const gpuBadge = hw.has_nvidia_gpu
-        ? (hw.paddle_cuda_enabled ? " · NVIDIA CUDA ✓" : " · NVIDIA 待启用 CUDA")
+        ? ` · NVIDIA ${hw.gpu_vram_mb ? `${(hw.gpu_vram_mb / 1024).toFixed(1)}GB 显存` : "显存未知"}${hw.paddle_cuda_enabled ? " · CUDA 组件已安装" : " · 待启用 CUDA"}`
         : " · CPU 优化";
       badge.textContent = `推荐：${hw.recommended_tier === "full" ? "全量档" : "轻量档"}（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB${gpuBadge}）`;
     }
@@ -1185,7 +1185,7 @@ async function runTool(action: string) {
           ? ` · 显存 ${(u.gpu_vram_used_mb / 1024).toFixed(1)}/${(u.gpu_vram_total_mb / 1024).toFixed(1)} GB`
           : "";
         const gpuStr = u.gpu_percent !== null
-          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}${u.paddle_cuda_enabled ? " (CUDA)" : " (CPU 版 · 设置页可开启 CUDA)"}`
+          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}${u.paddle_cuda_enabled ? " (CUDA 组件已安装)" : " (仅 CPU 版 · 设置页可开启 CUDA)"}`
           : "无 NVIDIA GPU (多核 CPU 优化)";
         curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
         renderLiveBox();

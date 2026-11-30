@@ -450,6 +450,7 @@ export interface HardwareProfile {
   total_ram_gb: number;
   has_nvidia_gpu: boolean;
   gpu_name: string;
+  gpu_vram_mb: number | null;
   nvidia_cuda_version?: string;
   paddle_cuda_enabled?: boolean;
   recommended_tier: "full" | "lite";
@@ -464,6 +465,7 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
       total_ram_gb: 16.0,
       has_nvidia_gpu: true,
       gpu_name: "NVIDIA GeForce RTX（演示）",
+      gpu_vram_mb: 8192,
       nvidia_cuda_version: "12.6",
       paddle_cuda_enabled: false,
       recommended_tier: "full",
@@ -476,6 +478,7 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
     total_ram_gb: 8.0,
     has_nvidia_gpu: false,
     gpu_name: "",
+    gpu_vram_mb: null,
     nvidia_cuda_version: "",
     paddle_cuda_enabled: false,
     recommended_tier: "lite",

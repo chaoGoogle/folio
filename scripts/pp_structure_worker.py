@@ -77,21 +77,42 @@ def register_cuda_dll_dirs() -> None:
         os.environ["PATH"] = os.pathsep.join(added_path + path_entries)
 
 
-def detect_paddle_cuda() -> bool:
-    """Verify both CUDA compilation and a real lightweight CUDA kernel allocation."""
+def detect_paddle_cuda() -> tuple[bool, str]:
     register_cuda_dll_dirs()
     try:
         import paddle
 
-        if not (paddle.device.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0):
-            return False
+        if not paddle.device.is_compiled_with_cuda():
+            return False, "当前安装的 Paddle 并非 CUDA 构建"
+        count = int(paddle.device.cuda.device_count())
+        if count <= 0:
+            return False, "Paddle CUDA 构建未检测到可用 GPU"
         paddle.set_device("gpu:0")
         t = paddle.zeros([2, 2], dtype="float32")
         _ = float(t.sum().item())
-        return True
+        return True, f"检测到 {count} 个 CUDA 设备"
     except Exception as e:
         print(f"[WARN] CUDA kernel smoke check failed: {e}", file=sys.stderr, flush=True)
-        return False
+        return False, f"{type(e).__name__}: {e}"
+
+
+def resolve_runtime_device(
+    req_device: str, has_cuda: bool, cuda_error: str = ""
+) -> tuple[str, str]:
+    if req_device == "cpu":
+        return "cpu", "CPU 多线程（已手动指定）"
+    if has_cuda:
+        return "gpu:0", "NVIDIA GPU (CUDA)"
+    if req_device == "gpu":
+        raise RuntimeError(
+            "强制 GPU 模式不可用：当前 Paddle 进程未检测到可用 CUDA GPU；"
+            f"请检查 NVIDIA 驱动和 paddlepaddle-gpu 安装。诊断：{cuda_error or '未检测到 CUDA 设备'}"
+        )
+    return "cpu", "CPU 多线程优化"
+
+
+def should_fallback_to_cpu(req_device: str, runtime_device: str) -> bool:
+    return req_device == "auto" and runtime_device.startswith("gpu")
 
 
 def dir_size_mb(path: Path) -> float:
@@ -150,7 +171,7 @@ def self_check() -> int:
 
     compiled_cuda = bool(paddle.device.is_compiled_with_cuda())
     dev_count = int(paddle.device.cuda.device_count()) if compiled_cuda else 0
-    cuda_ok = detect_paddle_cuda() if (compiled_cuda and dev_count > 0) else False
+    cuda_ok, _ = detect_paddle_cuda() if (compiled_cuda and dev_count > 0) else (False, "")
     print(
         f"OK paddle={paddle.__version__} paddleocr={getattr(paddleocr, '__version__', '3.x')} compiled_cuda={compiled_cuda} gpu_count={dev_count} cuda={cuda_ok}",
         flush=True,
@@ -342,7 +363,6 @@ def configure_env(models_dir_str: str, cn_mirror: bool) -> Path | None:
         return mdir
     return None
 
-
 def execute_convert(
     input_str: str,
     output_str: str,
@@ -351,25 +371,16 @@ def execute_convert(
     models_dir: Path | None,
 ) -> tuple[int, str, int, int]:
     emit_progress(8, "飞桨引擎已启动，正在检测 NVIDIA GPU / CPU 计算设备…")
-    has_cuda = False if req_device == "cpu" else detect_paddle_cuda()
-    if req_device == "cpu":
-        runtime_device = "cpu"
-        device_cn = "CPU 多线程（已手动指定）"
-    elif has_cuda:
-        runtime_device = "gpu:0"
-        device_cn = "NVIDIA GPU (CUDA 批处理加速)"
-    else:
-        runtime_device = "cpu"
-        if req_device == "gpu":
-            emit_progress(10, "当前运行环境未检测到可用 CUDA GPU，自动回退 CPU 多线程…")
-            print(
-                "[WARN] --device gpu requested but detect_paddle_cuda() returned False; falling back to CPU",
-                file=sys.stderr,
-                flush=True,
-            )
-            device_cn = "CPU 多线程（CUDA 不可用回退）"
-        else:
-            device_cn = "CPU 多线程优化"
+    has_cuda, cuda_error = (False, "") if req_device == "cpu" else detect_paddle_cuda()
+    try:
+        runtime_device, device_cn = resolve_runtime_device(req_device, has_cuda, cuda_error)
+    except RuntimeError as err:
+        emit_progress(10, str(err))
+        print(f"[ERROR] {err}", file=sys.stderr, flush=True)
+        raise
+    if req_device == "auto" and not has_cuda and cuda_error:
+        emit_progress(10, f"CUDA 不可用（{cuda_error}），自动使用 CPU 多线程")
+        print(f"[WARN] CUDA unavailable: {cuda_error}; using CPU", file=sys.stderr, flush=True)
     cpu_threads = min(os.cpu_count() or 4, 8)
 
     in_path = Path(input_str).resolve()
@@ -384,7 +395,11 @@ def execute_convert(
         pipeline = get_or_build_pipeline(tier, runtime_device, cpu_threads, models_dir, device_cn)
     except Exception as gpu_err:
         if runtime_device.startswith("gpu"):
-            emit_progress(18, "NVIDIA GPU 初始化异常，自动回退 CPU 多线程继续…")
+            if not should_fallback_to_cpu(req_device, runtime_device):
+                emit_progress(18, f"强制 GPU 模型初始化失败：{gpu_err}")
+                print(f"[ERROR] GPU model initialization failed: {gpu_err}", file=sys.stderr, flush=True)
+                raise RuntimeError(f"GPU model initialization failed: {gpu_err}") from gpu_err
+            emit_progress(18, f"NVIDIA GPU 初始化异常，自动回退 CPU 多线程继续…")
             print(f"[WARN] GPU init failed ({gpu_err}), falling back to CPU", file=sys.stderr, flush=True)
             runtime_device = "cpu"
             device_cn = "CPU 多线程（GPU 回退）"
@@ -427,6 +442,10 @@ def execute_convert(
         md_files, page_count = run_predict(pipeline, device_cn)
     except Exception as pred_err:
         if runtime_device.startswith("gpu"):
+            if not should_fallback_to_cpu(req_device, runtime_device):
+                emit_progress(54, f"强制 GPU 推理失败：{pred_err}")
+                print(f"[ERROR] GPU inference failed: {pred_err}", file=sys.stderr, flush=True)
+                raise RuntimeError(f"GPU inference failed: {pred_err}") from pred_err
             emit_progress(54, "NVIDIA GPU 显存不足或推理异常，自动切换 CPU 多线程重试…")
             print(f"[WARN] GPU predict failed ({pred_err}), falling back to CPU", file=sys.stderr, flush=True)
             _PIPELINE_CACHE.pop((tier, runtime_device), None)
