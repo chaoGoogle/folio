@@ -279,53 +279,7 @@ jobs:
           Copy-Item "scripts\pp_structure_worker.py" (Join-Path $stageDir "pp_structure_worker.py") -Force
 
           Write-Host "Running Windows x64 REAL E2E PDF->DOCX test on portable PP-StructureV3 runtime..."
-          & $pyExe (Join-Path $stageDir "pp_structure_worker.py") --self-check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $e2eDir = "$env:RUNNER_TEMP\pp_e2e"
-          $e2eModels = "$env:RUNNER_TEMP\pp_e2e_models"
-          New-Item -ItemType Directory -Force -Path $e2eDir | Out-Null
-          New-Item -ItemType Directory -Force -Path $e2eModels | Out-Null
-
-          $smokePdf = Join-Path $e2eDir "smoke_pp.pdf"
-          $smokeDocx = Join-Path $e2eDir "smoke_pp.docx"
-          & $pyExe -c @"
-import pathlib
-pdf = b'''%PDF-1.4
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj
-4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
-5 0 obj << /Length 74 >> stream
-BT /F1 24 Tf 72 720 Td (Folio PaddleOCR Windows E2E Test) Tj ET
-endstream endobj
-xref
-0 6
-0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000241 00000 n 
-0000000309 00000 n 
-trailer << /Size 6 /Root 1 0 R >>
-startxref
-433
-%%EOF
-'''
-pathlib.Path(r'$smokePdf').write_bytes(pdf)
-"@
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          & $pyExe (Join-Path $stageDir "pp_structure_worker.py") convert $smokePdf $smokeDocx --tier lite --models-dir $e2eModels
-          if ($LASTEXITCODE -ne 0) { Write-Error "Real PP-StructureV3 E2E conversion failed!"; exit $LASTEXITCODE }
-
-          & $pyExe -c @"
-import zipfile
-with zipfile.ZipFile(r'$smokeDocx') as z:
-    xml = z.read('word/document.xml').decode('utf-8', errors='replace')
-    assert 'Folio' in xml or 'PaddleOCR' in xml, f'Expected text missing in DOCX: {xml[:400]}'
-    print('Windows x64 REAL PP-StructureV3 PDF->DOCX E2E: PASS!')
-"@
+          & $pyExe "scripts\test_ppstructure_e2e.py" $stageDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Prune __pycache__ and pip cache to reduce archive size
