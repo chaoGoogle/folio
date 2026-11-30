@@ -146,6 +146,7 @@ def run_convert(args: argparse.Namespace) -> int:
         os.environ["PADDLEOCR_HOME"] = str(models_dir)
     if args.cn_mirror:
         os.environ["PADDLE_PDX_MODEL_SOURCE"] = "BOS"
+    os.environ["FLAGS_use_mkldnn"] = "0"
 
     from paddleocr import PPStructureV3
 
@@ -158,6 +159,7 @@ def run_convert(args: argparse.Namespace) -> int:
             use_seal_recognition=True,
             use_chart_recognition=False,
             enable_hpi=False,
+            enable_mkldnn=False,
         )
     else:
         pipeline = PPStructureV3(
@@ -172,6 +174,7 @@ def run_convert(args: argparse.Namespace) -> int:
             use_seal_recognition=False,
             use_chart_recognition=False,
             enable_hpi=False,
+            enable_mkldnn=False,
         )
 
     in_path = Path(args.input).resolve()
