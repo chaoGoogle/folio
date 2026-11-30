@@ -122,10 +122,52 @@ jobs:
         run: |
           pyinstaller --onefile --clean --noconsole --name folio-pdf2docx --collect-data docx --collect-submodules pdf2docx --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy scripts/pdf2docx_sidecar.py
           dir dist\folio-pdf2docx.exe
-      - name: Smoke Test folio-pdf2docx.exe (Real PDF -> DOCX)
+      - name: Windows E2E Test folio-pdf2docx.exe (convert + compress + to-md + to-images)
+        shell: bash
         run: |
-          dist\folio-pdf2docx.exe --version
-          python -c "import fitz, subprocess, zipfile; d=fitz.open(); p=d.new_page(); p.insert_text((72,72),'Folio pdf2docx CI smoke test'); d.save('smoke.pdf'); d.close(); r=subprocess.run(['dist\\folio-pdf2docx.exe','convert','smoke.pdf','smoke.docx'], capture_output=True, text=True); print(r.stdout, r.stderr); assert r.returncode==0, f'failed: {r.stderr}'; z=zipfile.ZipFile('smoke.docx'); assert 'word/document.xml' in z.namelist(); print('REAL PDF->DOCX SMOKE TEST PASSED!')" 
+          ./dist/folio-pdf2docx.exe --version
+          python - << 'PY'
+          import fitz, subprocess, zipfile
+          from pathlib import Path
+
+          d = fitz.open()
+          p = d.new_page()
+          p.insert_text((72, 72), "Folio Windows E2E Report", fontsize=20)
+          p.insert_text((72, 110), "Testing convert, compress, to-md, and to-images on Windows x64.", fontsize=11)
+          p.draw_rect(fitz.Rect(72, 140, 372, 200))
+          p.draw_line((72, 170), (372, 170))
+          p.draw_line((222, 140), (222, 200))
+          p.insert_text((80, 160), "Item")
+          p.insert_text((230, 160), "Status")
+          p.insert_text((80, 190), "MuPDF")
+          p.insert_text((230, 190), "PASS")
+          d.save("smoke.pdf")
+          d.close()
+
+          exe = "dist/folio-pdf2docx.exe"
+          r1 = subprocess.run([exe, "convert", "smoke.pdf", "smoke.docx"], capture_output=True, text=True)
+          assert r1.returncode == 0, f"convert failed: {r1.stderr}"
+          with zipfile.ZipFile("smoke.docx") as z:
+              assert "word/document.xml" in z.namelist()
+          print("1. Windows E2E convert (PDF->DOCX): PASS")
+
+          r2 = subprocess.run([exe, "compress", "smoke.pdf", "smoke_comp.pdf"], capture_output=True, text=True)
+          assert r2.returncode == 0, f"compress failed: {r2.stderr}"
+          assert Path("smoke_comp.pdf").stat().st_size <= Path("smoke.pdf").stat().st_size
+          print("2. Windows E2E compress (PDF deep compress): PASS")
+
+          r3 = subprocess.run([exe, "to-md", "smoke.pdf", "smoke.md"], capture_output=True, text=True)
+          assert r3.returncode == 0, f"to-md failed: {r3.stderr}"
+          md = Path("smoke.md").read_text(encoding="utf-8")
+          assert "Folio Windows E2E Report" in md
+          print("3. Windows E2E to-md (PDF->Markdown): PASS")
+
+          r4 = subprocess.run([exe, "to-images", "smoke.pdf", "smoke_imgs", "150", "png"], capture_output=True, text=True)
+          assert r4.returncode == 0, f"to-images failed: {r4.stderr}"
+          imgs = list(Path("smoke_imgs").glob("*.png"))
+          assert len(imgs) == 1 and imgs[0].stat().st_size > 500
+          print("4. Windows E2E to-images (PDF->PNG): PASS")
+          PY 
       - name: Upload pdf2docx Plugin Artifact
         uses: actions/upload-artifact@v7
         with:

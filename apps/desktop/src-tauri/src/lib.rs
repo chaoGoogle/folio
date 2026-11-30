@@ -842,13 +842,43 @@ async fn cmd_remove_watermark(req: PathPairReq) -> IpcResponse<usize> {
     blocking(move || ipc_remove_watermark(req)).await
 }
 
+fn run_mupdf_plugin(cli: &std::path::Path, args: &[&str]) -> bool {
+    let mut cmd = std::process::Command::new(cli);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
 #[tauri::command]
 async fn cmd_compress_pdf(req: PathPairReq) -> IpcResponse<CompressPdfData> {
     blocking(move || {
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let res = ipc_compress_pdf(req);
+        let orig_bytes = std::fs::metadata(&req.input).map(|m| m.len()).unwrap_or(0);
+
+        // Prefer MuPDF deep compression when folio-pdf2docx plugin is installed
+        let mupdf_ok = if let Ok(cli) = plugins::verify_pdf2docx() {
+            run_mupdf_plugin(&cli, &["compress", &req.input, &req.output])
+                && std::fs::metadata(&req.output).map(|m| m.len() > 100).unwrap_or(false)
+        } else {
+            false
+        };
+
+        let res = if mupdf_ok {
+            let comp_bytes = std::fs::metadata(&req.output).map(|m| m.len()).unwrap_or(orig_bytes);
+            IpcResponse::success(CompressPdfData {
+                original_bytes: orig_bytes,
+                compressed_bytes: comp_bytes,
+                pruned_objects: 0,
+            })
+        } else {
+            ipc_compress_pdf(req)
+        };
         let summary = res
             .data
             .as_ref()
@@ -935,7 +965,30 @@ async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfT
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let res = ipc_pdf_to_markdown(req);
+
+        // Prefer MuPDF structured Markdown + table extraction when folio-pdf2docx plugin is installed
+        let mupdf_md = if let Ok(cli) = plugins::verify_pdf2docx() {
+            if run_mupdf_plugin(&cli, &["to-md", &req.input, &req.output]) {
+                std::fs::read_to_string(&req.output).ok().filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let res = if let Some(markdown) = mupdf_md {
+            let pages = markdown.matches("## Page ").count().max(1);
+            let char_count = markdown.chars().count();
+            IpcResponse::success(core_convert::PdfToMarkdownResult {
+                markdown,
+                total_pages: pages,
+                extracted_pages: pages,
+                char_count,
+            })
+        } else {
+            ipc_pdf_to_markdown(req)
+        };
         let summary = res
             .data
             .as_ref()

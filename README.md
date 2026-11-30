@@ -5,7 +5,7 @@
 - **下载最新版**：[GitHub Releases](https://github.com/chaoGoogle/folio/releases/latest)
 - **产品与架构文档**：[docs/PRD.md](./docs/PRD.md)
 
-## 核心功能（v0.5.6）
+## 核心功能（v0.5.7）
 
 - **PDF 工具**：保序合并、按页码范围拆分、流压缩优化、自定义中英文防篡改水印（Type0 CIDFont 中文无乱码）；内核另已实现页面旋转/删页、去水印、拼长图、图片转 PDF。
 - **Word 工具（`.docx`）**：XML 级跨 Run 无损批量查找替换、作者/日期/批注脱敏清理（严格兼容 Word Schema）、内嵌图片瘦身、损坏归档修复；内核另已实现文档对比、多文档合并、CSV 模板填充。
