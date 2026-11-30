@@ -1,10 +1,10 @@
-# Folio 轻笺 产品需求与架构文档（v0.5.3）
+# Folio 轻笺 产品需求与架构文档（v0.5.4）
 
 ## 1. 产品概述
 
 - **产品名称**：**Folio 轻笺**
-- **当前版本**：`v0.5.3`
-- **目标平台**：Windows x64（NSIS 安装包 `Folio_0.5.3_x64-setup.exe`，应用标识 `com.folio.desktop`，支持数字签名与静默原位覆盖更新）
+- **当前版本**：`v0.5.4`
+- **目标平台**：Windows x64（NSIS 安装包 `Folio_0.5.4_x64-setup.exe`，应用标识 `com.folio.desktop`，支持数字签名与静默原位覆盖更新）
 - **核心定位**：基于 Rust + Tauri 2.0 的本地离线 Word / PDF 文档处理工具，采用**纯 Rust 微内核 + 按需渲染插件**架构，日常文档处理无需安装 Microsoft Office 或 WPS。
 - **代码仓库**：`https://github.com/chaoGoogle/folio`（支持设置页配置国内镜像加速与自定义 Gitee 镜像仓库，留空时后端静默使用内置镜像源，前端界面不硬编码展示具体镜像路径）
 
