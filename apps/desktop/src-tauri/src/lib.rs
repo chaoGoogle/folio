@@ -947,16 +947,38 @@ async fn cmd_pdf_to_markdown(req: PathPairReq) -> IpcResponse<core_convert::PdfT
     .await
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfToDocxCmdReq {
+    pub input: String,
+    pub output: String,
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
 #[tauri::command]
-async fn cmd_pdf_to_docx(req: PathPairReq) -> IpcResponse<core_convert::PdfToDocxResult> {
+async fn cmd_pdf_to_docx(req: PdfToDocxCmdReq) -> IpcResponse<core_convert::PdfToDocxResult> {
     blocking(move || {
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        let pdf2docx_cli = plugins::verify_pdf2docx().ok();
-        let res = match core_convert::pdf_to_docx_high_fidelity_with_cli(
+        let engine_mode = req.engine.unwrap_or_else(|| "auto".to_string());
+        let pdf2docx_cli = if engine_mode.eq_ignore_ascii_case("pdf2docx") {
+            let settings = storage::load_settings();
+            match plugins::verify_pdf2docx().or_else(|_| plugins::install_pdf2docx(settings.use_cn_mirror)) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    let fail: IpcResponse<core_convert::PdfToDocxResult> = IpcResponse::fail(e);
+                    record_tool_run("pdf-to-docx", "PDF 转 Word", inputs, output, started, &fail, String::new());
+                    return fail;
+                }
+            }
+        } else {
+            plugins::verify_pdf2docx().ok()
+        };
+        let res = match core_convert::pdf_to_docx_with_engine(
             &PathBuf::from(&req.input),
             &PathBuf::from(&req.output),
+            &engine_mode,
             pdf2docx_cli.as_deref(),
         ) {
             Ok(hf) => IpcResponse::success(core_convert::PdfToDocxResult {

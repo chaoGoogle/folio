@@ -283,6 +283,136 @@ pub fn pdf_to_docx_high_fidelity_with_cli(
     })
 }
 
+
+/// Convert PDF to Word (.docx) with an explicit engine mode for A/B comparison:
+/// `"auto"` | `"pdf2docx"` | `"word_com"` | `"libreoffice"` | `"rust"`
+pub fn pdf_to_docx_with_engine(
+    input: &Path,
+    output: &Path,
+    engine_mode: &str,
+    preferred_pdf2docx_cli: Option<&Path>,
+) -> Result<HighFidelityDocxResult, ConvertError> {
+    let mode = engine_mode.trim().to_ascii_lowercase();
+    if mode.is_empty() || mode == "auto" {
+        return pdf_to_docx_high_fidelity_with_cli(input, output, preferred_pdf2docx_cli);
+    }
+
+    if !input.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file not found: {}", input.display()),
+        )
+        .into());
+    }
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let page_count = count_pdf_pages(input);
+
+    match mode.as_str() {
+        "pdf2docx" => {
+            let cli = preferred_pdf2docx_cli
+                .filter(|p| p.is_file())
+                .map(|p| p.to_path_buf())
+                .or_else(find_pdf2docx_cli)
+                .ok_or_else(|| {
+                    ConvertError::PdfError(
+                        "未检测到 pdf2docx 高保真插件，请先在「设置 → 按需渲染依赖管理」中下载".to_string(),
+                    )
+                })?;
+            let mut cmd = Command::new(cli);
+            cmd.arg("convert").arg(input).arg(output);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let st = cmd.status()?;
+            if st.success() && is_valid_docx_archive(output) {
+                Ok(HighFidelityDocxResult {
+                    output_path: output.to_path_buf(),
+                    engine_used: PdfToDocxEngine::Pdf2DocxSidecar,
+                    file_size_bytes: fs::metadata(output)?.len(),
+                    page_count,
+                    images_extracted: count_docx_media_images(output),
+                })
+            } else {
+                let _ = fs::remove_file(output);
+                Err(ConvertError::PdfError("pdf2docx 引擎转换失败或输出文件无效".to_string()))
+            }
+        }
+        "word_com" => {
+            if try_word_com_pdf_to_docx(input, output) && is_valid_docx_archive(output) {
+                Ok(HighFidelityDocxResult {
+                    output_path: output.to_path_buf(),
+                    engine_used: PdfToDocxEngine::WordCom,
+                    file_size_bytes: fs::metadata(output)?.len(),
+                    page_count,
+                    images_extracted: count_docx_media_images(output),
+                })
+            } else {
+                let _ = fs::remove_file(output);
+                Err(ConvertError::PdfError(
+                    "Microsoft Word 原生重排引擎不可用或输出校验失败（需本机安装正版 Microsoft Word）".to_string(),
+                ))
+            }
+        }
+        "libreoffice" => {
+            let soffice = find_soffice().ok_or_else(|| {
+                ConvertError::PdfError("本机未检测到 LibreOffice (soffice)，无法使用该引擎".to_string())
+            })?;
+            let tmp_profile = std::env::temp_dir().join(format!("lo_hf_{}", std::process::id()));
+            let tmp_out_dir = std::env::temp_dir().join(format!("lo_hf_out_{}", std::process::id()));
+            let _ = fs::create_dir_all(&tmp_out_dir);
+            let status = Command::new(soffice)
+                .arg(format!("-env:UserInstallation={}", path_to_file_uri(&tmp_profile)))
+                .arg("--headless")
+                .arg("--nologo")
+                .arg("--nofirststartwizard")
+                .arg("--infilter=writer_pdf_import")
+                .arg("--convert-to")
+                .arg("docx")
+                .arg("--outdir")
+                .arg(&tmp_out_dir)
+                .arg(input)
+                .env("HOME", std::env::temp_dir())
+                .status();
+            let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+            let generated = tmp_out_dir.join(format!("{stem}.docx"));
+            let ok = status.map(|s| s.success()).unwrap_or(false) && is_valid_docx_archive(&generated);
+            if ok {
+                fs::copy(&generated, output)?;
+                let _ = fs::remove_dir_all(&tmp_out_dir);
+                let _ = fs::remove_dir_all(&tmp_profile);
+                Ok(HighFidelityDocxResult {
+                    output_path: output.to_path_buf(),
+                    engine_used: PdfToDocxEngine::LibreOfficeWriterImport,
+                    file_size_bytes: fs::metadata(output)?.len(),
+                    page_count,
+                    images_extracted: count_docx_media_images(output),
+                })
+            } else {
+                let _ = fs::remove_dir_all(&tmp_out_dir);
+                let _ = fs::remove_dir_all(&tmp_profile);
+                Err(ConvertError::PdfError("LibreOffice PDF 导入转换失败或输出文件无效".to_string()))
+            }
+        }
+        "rust" => {
+            let res = pdf_to_docx(input, output, &PdfToDocxOptions::default())?;
+            Ok(HighFidelityDocxResult {
+                output_path: res.output_path,
+                engine_used: PdfToDocxEngine::RustTextFallback,
+                file_size_bytes: res.file_size_bytes,
+                page_count: res.page_count,
+                images_extracted: res.images_extracted,
+            })
+        }
+        other => Err(ConvertError::PdfError(format!("不支持的 PDF 转 Word 引擎模式: {other}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -829,8 +829,12 @@ async function runTool(action: string) {
   if (action === "pdf-to-docx") {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
+    const engine = val("conv-p2w-engine") || "auto";
     if (!input || !output) return showResult("result-convert", false, "请选择源 PDF 文件。");
-    const res = await runWithProgress("result-convert", "正在将 PDF 转换为 Word…", () => callIpc("cmd_pdf_to_docx", { input, output }));
+    const label = engine === "pdf2docx"
+      ? "正在调用 pdf2docx 高保真引擎（首次将自动下载插件）…"
+      : "正在将 PDF 转换为 Word…";
+    const res = await runWithProgress("result-convert", label, () => callIpc("cmd_pdf_to_docx", { input, output, engine }));
     return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
   }
 

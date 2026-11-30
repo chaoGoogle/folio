@@ -519,8 +519,18 @@
                   </div>
                 </div>
               </div>
+              <div class="field">
+                <label for="conv-p2w-engine">转换引擎选择（可逐一对比效果）</label>
+                <select id="conv-p2w-engine" class="input">
+                  <option value="auto" selected>自动最优（pdf2docx → Word → LibreOffice → 纯 Rust）</option>
+                  <option value="pdf2docx">pdf2docx 高保真引擎（MIT · MuPDF 版面重排，未装自动下载）</option>
+                  <option value="word_com">Microsoft Word 原生 PDF 重排引擎（需本机已装 Word）</option>
+                  <option value="libreoffice">LibreOffice Writer 导入引擎（需本机已装 LibreOffice）</option>
+                  <option value="rust">Folio 内置纯 Rust 图文排版引擎（零外部依赖）</option>
+                </select>
+              </div>
               <div class="form-actions">
-                <span class="field-hint">内置引擎直接可用；本机装有 Office/LibreOffice 时自动增强复杂排版</span>
+                <span class="field-hint">可切换不同引擎分别导出对比排版还原度，选定效果最佳的方案</span>
                 <button class="btn btn-primary" data-run="pdf-to-docx" type="button">转换为 Word</button>
               </div>
             </div>
