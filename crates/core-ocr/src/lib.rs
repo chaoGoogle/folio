@@ -123,6 +123,34 @@ pub struct OcrTextSummary {
 }
 
 static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
+#[cfg(target_os = "windows")]
+static DIRECTML_MODULE: OnceLock<usize> = OnceLock::new();
+
+/// 在 Windows 上优先将插件目录随附的新版 `DirectML.dll` (1.15.4) 预加载到当前进程，
+/// 避免 `onnxruntime.dll` 命中旧版 `C:\Windows\System32\directml.dll` 触发 `0x887A0004`。
+#[cfg(target_os = "windows")]
+fn preload_bundled_directml(onnx_dll_path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut std::ffi::c_void;
+    }
+    let Some(parent) = onnx_dll_path.parent() else {
+        return;
+    };
+    let dml_path = parent.join("DirectML.dll");
+    if !dml_path.is_file() {
+        return;
+    }
+    let _ = DIRECTML_MODULE.get_or_init(|| {
+        let wide: Vec<u16> = dml_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+        handle as usize
+    });
+}
 
 /// 确保 ONNX Runtime 动态库仅初始化一次并返回全局 Environment 引用。
 fn ensure_ort_env(dll_path: &Path) -> Result<&'static Environment> {
@@ -132,6 +160,8 @@ fn ensure_ort_env(dll_path: &Path) -> Result<&'static Environment> {
             dll_path.display()
         )));
     }
+    #[cfg(target_os = "windows")]
+    preload_bundled_directml(dll_path);
     let res = ORT_ENV.get_or_init(|| {
         ort::init_from(dll_path)
             .map_err(|e| format!("加载 ONNX Runtime 动态库失败: {}", e))?
@@ -182,6 +212,7 @@ impl NativeOcrEngine {
                 (Ok(det), Ok(rec)) => (det, rec, "directml".to_string(), None),
                 (d_res, r_res) => {
                     let err_msg = match (d_res.err(), r_res.err()) {
+                        (Some(OcrError::Ort(s)), _) | (_, Some(OcrError::Ort(s))) => s,
                         (Some(e), _) | (_, Some(e)) => e.to_string(),
                         _ => "DirectML GPU 加速初始化不可用".to_string(),
                     };
@@ -592,26 +623,30 @@ fn build_directml_session(env: &Environment, model_path: &Path, _threads: usize)
                 .with_device_id(0)
                 .build()
                 .error_on_failure(),
+            ort::ep::DirectML::default()
+                .with_device_id(1)
+                .build()
+                .error_on_failure(),
         ];
         let mut last_err = String::from("DirectML 执行提供器不可用");
         for ep in candidates {
-            let attempt = (|| -> Result<Session> {
+            let attempt = (|| -> std::result::Result<Session, String> {
                 Session::builder(env)
-                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .map_err(|e| e.to_string())?
                     .with_memory_pattern(false)
-                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .map_err(|e| e.to_string())?
                     .with_parallel_execution(false)
-                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .map_err(|e| e.to_string())?
                     .with_optimization_level(GraphOptimizationLevel::Level2)
-                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .map_err(|e| e.to_string())?
                     .with_execution_providers([ep])
-                    .map_err(|e| OcrError::Ort(format!("注册 DirectML 执行提供器失败: {}", e)))?
+                    .map_err(|e| format!("注册 DirectML 执行提供器失败: {}", e))?
                     .commit_from_file(model_path)
-                    .map_err(|e| OcrError::Ort(format!("加载 ONNX 模型至 DirectML 失败: {}", e)))
+                    .map_err(|e| format!("加载 ONNX 模型至 DirectML 失败: {}", e))
             })();
             match attempt {
                 Ok(sess) => return Ok(sess),
-                Err(e) => last_err = e.to_string(),
+                Err(e) => last_err = e,
             }
         }
         Err(OcrError::Ort(last_err))

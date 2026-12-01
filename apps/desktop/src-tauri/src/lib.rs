@@ -27,7 +27,11 @@ async fn blocking<T: Send + 'static>(
 ) -> IpcResponse<T> {
     tauri::async_runtime::spawn_blocking(f)
         .await
-        .unwrap_or_else(|e| IpcResponse::fail(format!("后台任务异常: {}", e)))
+        .unwrap_or_else(|e| {
+            let msg = format!("后台任务异常: {}", e);
+            storage::log_line("ERROR", "runtime", &msg);
+            IpcResponse::fail(msg)
+        })
 }
 
 /// 记录 `tool run`（所属模块：`lib`）。

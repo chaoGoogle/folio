@@ -267,6 +267,17 @@ jobs:
           Copy-Item (Join-Path $ortDir "runtimes\win-x64\native\onnxruntime.dll") -Destination (Join-Path $stageDir "onnxruntime.dll") -Force
           Remove-Item $ortPkg, $ortDir -Recurse -Force -ErrorAction SilentlyContinue
 
+          Write-Host "1b. Downloading Microsoft.AI.DirectML 1.15.4 (fixes Windows 10 0x887A0004 old System32 directml.dll)..."
+          $dmlPkg = "$env:RUNNER_TEMP\directml.nupkg"
+          curl.exe -sSLf "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg" -o $dmlPkg
+          $dmlDir = "$env:RUNNER_TEMP\directml_unpack"
+          Expand-Archive -Path $dmlPkg -DestinationPath $dmlDir -Force
+          $dmlDll = Get-ChildItem -Path $dmlDir -Recurse -Filter "DirectML.dll" | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $dmlDll) { throw "Failed to locate x64 DirectML.dll inside Microsoft.AI.DirectML 1.15.4 nupkg" }
+          Copy-Item $dmlDll.FullName -Destination (Join-Path $stageDir "DirectML.dll") -Force
+          Write-Host "Bundled DirectML.dll: $($dmlDll.FullName) ($((Get-Item (Join-Path $stageDir 'DirectML.dll')).Length) bytes)"
+          Remove-Item $dmlPkg, $dmlDir -Recurse -Force -ErrorAction SilentlyContinue
+
           Write-Host "2. Downloading Apache-2.0 PP-OCRv4 ONNX models and dictionary..."
           curl.exe -sSLf "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx" -o (Join-Path $stageDir "ch_PP-OCRv4_det_infer.onnx")
           curl.exe -sSLf "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx" -o (Join-Path $stageDir "ch_PP-OCRv4_rec_infer.onnx")

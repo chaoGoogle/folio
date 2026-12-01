@@ -1001,6 +1001,14 @@ pub fn verify_native_ocr() -> Result<core_ocr::OcrEngineConfig, String> {
     if !dll.is_file() {
         return Err("原生 ONNX OCR 引擎尚未安装（缺少 onnxruntime 动态库）".to_string());
     }
+    #[cfg(target_os = "windows")]
+    {
+        let dml_dll = dir.join("DirectML.dll");
+        let dml_ok = fs::metadata(&dml_dll).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
+        if !dml_ok {
+            return Err("原生 ONNX OCR 插件缺少 DirectML 1.15 运行库，请升级插件包以启用 GPU 加速".to_string());
+        }
+    }
     let det_ok = fs::metadata(&det).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false);
     let rec_ok = fs::metadata(&rec).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
     let dict_ok = fs::metadata(&dict).map(|m| m.len() > 10 * 1024).unwrap_or(false);
@@ -1108,7 +1116,16 @@ where
         None => true,
     };
     if need_load {
-        let engine = core_ocr::NativeOcrEngine::load(&cfg).map_err(|e| e.to_string())?;
+        let engine = core_ocr::NativeOcrEngine::load(&cfg).map_err(|e| {
+            let msg = e.to_string();
+            storage::log_line("ERROR", "ocr", &format!("原生 OCR 引擎加载失败 (mode={}): {}", eff_mode, msg));
+            msg
+        })?;
+        if let Some(reason) = engine.fallback_reason() {
+            storage::log_line("WARN", "ocr", &format!("DirectML GPU 回退至 CPU (mode={}): {}", eff_mode, reason));
+        } else {
+            storage::log_line("INFO", "ocr", &format!("原生 OCR 引擎已就绪: device={} (requested={})", engine.actual_device(), eff_mode));
+        }
         *guard = Some((eff_mode.to_string(), engine));
     }
     let (_, engine) = guard.as_mut().ok_or_else(|| "原生 OCR 引擎未就绪".to_string())?;

@@ -75,11 +75,28 @@ pub fn data_dir() -> PathBuf {
     app_data_dir().join("data")
 }
 
+/// 检测目录是否具备实际写入权限（用于规避 Windows Program Files 安装目录只读导致日志无法写入）。
+fn is_dir_writable(dir: &PathBuf) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".folio_write_probe");
+    if fs::write(&probe, b"ok").is_ok() {
+        let _ = fs::remove_file(&probe);
+        true
+    } else {
+        false
+    }
+}
+
 /// 获取默认的 `logs dir`（所属模块：`storage`）。
 pub fn default_logs_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            return parent.join("logs");
+            let candidate = parent.join("logs");
+            if is_dir_writable(&candidate) {
+                return candidate;
+            }
         }
     }
     app_data_dir().join("logs")
@@ -225,29 +242,34 @@ pub fn log_line(level: &str, module: &str, msg: &str) {
         let ts = now_timestamp();
         let clean_msg = msg.replace('\r', " ").replace('\n', " | ");
         let _ = writeln!(file, "[{}] [{}] [{}] {}", ts, level, module, clean_msg);
+        let _ = file.flush();
     }
+}
+
+/// 在指定目录中定位最新的运行日志文件。
+fn find_latest_log_in_dir(dir: &PathBuf, today: &str) -> Option<PathBuf> {
+    let today_file = dir.join(format!("folio-{}.log", today));
+    if today_file.is_file() {
+        return Some(today_file);
+    }
+    fs::read_dir(dir).ok().and_then(|entries| {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("log"))
+            .collect();
+        files.sort();
+        files.pop()
+    })
 }
 
 /// 读取 `recent logs`（所属模块：`storage`）。
 pub fn read_recent_logs(max_lines: usize) -> String {
     let dir = logs_dir();
+    let fallback_dir = app_data_dir().join("logs");
     let today = Zoned::now().strftime("%Y-%m-%d").to_string();
-    let today_file = dir.join(format!("folio-{}.log", today));
-    let target = if today_file.is_file() {
-        Some(today_file)
-    } else {
-        fs::read_dir(&dir)
-            .ok()
-            .and_then(|entries| {
-                let mut files: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("log"))
-                    .collect();
-                files.sort();
-                files.pop()
-            })
-    };
+    let target = find_latest_log_in_dir(&dir, &today)
+        .or_else(|| find_latest_log_in_dir(&fallback_dir, &today));
 
     let Some(path) = target else {
         return "暂无运行日志。".to_string();
