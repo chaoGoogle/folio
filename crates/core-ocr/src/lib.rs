@@ -309,14 +309,8 @@ impl NativeOcrEngine {
             }
         }
 
-        mapped.sort_by(|a, b| {
-            let dy = (a[1] as i64) - (b[1] as i64);
-            if dy.abs() <= 12 {
-                a[0].cmp(&b[0])
-            } else {
-                a[1].cmp(&b[1])
-            }
-        });
+        // 使用严格全序键（按 12px 垂直行桶 + X 坐标 + 原始 Y 坐标），彻底避免 Rust driftsort 非传递性 panic
+        mapped.sort_by_key(|b| (b[1] / 12, b[0], b[1]));
         Ok(mapped)
     }
 
@@ -338,7 +332,7 @@ impl NativeOcrEngine {
                 (idx, b, w / h)
             })
             .collect();
-        indexed.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+        indexed.sort_by(|a, b| a.2.total_cmp(&b.2));
 
         let mut results: Vec<Option<OcrLine>> = vec![None; boxes.len()];
 
@@ -584,27 +578,47 @@ impl NativeOcrEngine {
     }
 }
 
-/// 构建优先启用 DirectML（通吃 NVIDIA/AMD/Intel 独显与核显）的 ONNX Runtime 会话。
-fn build_directml_session(env: &Environment, model_path: &Path, threads: usize) -> Result<Session> {
+/// 构建真正启用 DirectML（优先高性能独显，强制 error_on_failure 禁止静默回退 CPU）的 ONNX Runtime 会话。
+fn build_directml_session(env: &Environment, model_path: &Path, _threads: usize) -> Result<Session> {
     #[cfg(target_os = "windows")]
     {
-        let ep = ort::ep::DirectML::default()
-            .with_performance_preference(ort::ep::directml::PerformancePreference::HighPerformance)
-            .build();
-        Session::builder(env)
-            .map_err(|e| OcrError::Ort(e.to_string()))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| OcrError::Ort(e.to_string()))?
-            .with_intra_threads(threads)
-            .map_err(|e| OcrError::Ort(e.to_string()))?
-            .with_execution_providers([ep])
-            .map_err(|e| OcrError::Ort(format!("注册 DirectML 执行提供器失败: {}", e)))?
-            .commit_from_file(model_path)
-            .map_err(|e| OcrError::Ort(format!("加载 ONNX 模型至 DirectML 失败: {}", e)))
+        // DirectML 官方硬性要求：必须关闭 memory_pattern 与 parallel_execution，且调用 error_on_failure 避免静默回退 CPU
+        let candidates = [
+            ort::ep::DirectML::default()
+                .with_performance_preference(ort::ep::directml::PerformancePreference::HighPerformance)
+                .build()
+                .error_on_failure(),
+            ort::ep::DirectML::default()
+                .with_device_id(0)
+                .build()
+                .error_on_failure(),
+        ];
+        let mut last_err = String::from("DirectML 执行提供器不可用");
+        for ep in candidates {
+            let attempt = (|| -> Result<Session> {
+                Session::builder(env)
+                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .with_memory_pattern(false)
+                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .with_parallel_execution(false)
+                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .with_optimization_level(GraphOptimizationLevel::Level2)
+                    .map_err(|e| OcrError::Ort(e.to_string()))?
+                    .with_execution_providers([ep])
+                    .map_err(|e| OcrError::Ort(format!("注册 DirectML 执行提供器失败: {}", e)))?
+                    .commit_from_file(model_path)
+                    .map_err(|e| OcrError::Ort(format!("加载 ONNX 模型至 DirectML 失败: {}", e)))
+            })();
+            match attempt {
+                Ok(sess) => return Ok(sess),
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(OcrError::Ort(last_err))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (env, model_path, threads);
+        let _ = (env, model_path, _threads);
         Err(OcrError::Ort("DirectML 仅在 Windows 平台可用".to_string()))
     }
 }
