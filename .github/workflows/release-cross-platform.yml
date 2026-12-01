@@ -456,10 +456,16 @@ jobs:
               with open(fpath, "rb") as fp:
                   for chunk in iter(lambda: fp.read(65536), b""):
                       h.update(chunk)
+              fsize = os.path.getsize(fpath)
+              asset_url = (
+                  f"https://gh-proxy.com/https://github.com/chaoGoogle/folio/releases/download/{tag}/{fname}"
+                  if fsize > 95 * 1024 * 1024
+                  else f"https://gitee.com/{repo}/releases/download/latest/{fname}"
+              )
               assets.append({
                   "name": fname,
-                  "url": f"https://gitee.com/{repo}/releases/download/latest/{fname}",
-                  "size": os.path.getsize(fpath),
+                  "url": asset_url,
+                  "size": fsize,
                   "sha256": h.hexdigest(),
               })
               upload_list.append(fpath)

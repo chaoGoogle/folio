@@ -576,21 +576,9 @@ async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
             "https://gitee.com/{}/releases/download/latest/latest.json",
             effective_gitee
         );
-        let probe_agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(4)))
-            .build()
-            .into();
-        let gitee_ok = probe_agent
-            .head(&gitee_manifest_url)
-            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
-            .call()
-            .is_ok();
-
-        if gitee_ok {
-            storage::log_line("INFO", "updater", "Gitee 连通性检测通畅，优先从国内 Gitee 检查更新");
+        // 不再使用容易被 Gitee 防火墙拦截返回 403/405 的 HEAD 探测，直接以标准浏览器 UA 发起 GET 请求，失败自动回退国内镜像与 GitHub
+        if settings.use_cn_mirror || !gitee.is_empty() {
             sources.push(("Gitee 国内源".to_string(), gitee_manifest_url));
-        } else {
-            storage::log_line("INFO", "updater", "Gitee 暂不可达，切换 GitHub 检查更新");
         }
         if settings.use_cn_mirror {
             sources.push((
@@ -607,11 +595,13 @@ async fn cmd_check_for_updates() -> IpcResponse<UpdateCheckResult> {
 
         let mut last_err = String::new();
         let mut fetched: Option<(String, LatestManifest)> = None;
+        let browser_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
         for (label, url) in &sources {
             match agent
                 .get(url)
-                .header("User-Agent", &format!("Folio/{}", APP_VERSION))
+                .header("User-Agent", browser_ua)
+                .header("Accept", "application/json, */*")
                 .call()
             {
                 Ok(mut r) => match r.body_mut().read_json::<LatestManifest>() {

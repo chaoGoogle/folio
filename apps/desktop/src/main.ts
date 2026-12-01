@@ -810,15 +810,37 @@ async function loadHistoryUI() {
 
     const meta = document.createElement("div");
     meta.className = "history-meta";
-    meta.innerHTML = `
-      <div class="history-head">
-        <span class="history-title">${escapeHtml(r.tool_label)}</span>
-        <span class="${r.success ? "history-badge-ok" : "history-badge-err"}">${r.success ? "成功" : "失败"}</span>
-        <span class="history-time">${r.timestamp} · ${r.duration_ms} ms</span>
-      </div>
-      <div class="history-path">${r.summary}</div>
-      ${r.output ? `<div class="history-time">输出：${r.output}</div>` : ""}
-    `;
+
+    const head = document.createElement("div");
+    head.className = "history-head";
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "history-title";
+    titleEl.textContent = r.tool_label;
+    head.appendChild(titleEl);
+
+    const badgeEl = document.createElement("span");
+    badgeEl.className = r.success ? "history-badge-ok" : "history-badge-err";
+    badgeEl.textContent = r.success ? "成功" : "失败";
+    head.appendChild(badgeEl);
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "history-time";
+    timeEl.textContent = `${r.timestamp} · ${r.duration_ms} ms`;
+    head.appendChild(timeEl);
+    meta.appendChild(head);
+
+    const summaryEl = document.createElement("div");
+    summaryEl.className = "history-path";
+    summaryEl.textContent = r.summary;
+    meta.appendChild(summaryEl);
+
+    if (r.output) {
+      const outEl = document.createElement("div");
+      outEl.className = "history-time";
+      outEl.textContent = `输出：${r.output}`;
+      meta.appendChild(outEl);
+    }
     item.appendChild(meta);
 
     if (r.output) {
