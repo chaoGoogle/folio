@@ -46,7 +46,7 @@ jobs:
 
       - name: Build Native Installer via Tauri 2.0
         working-directory: apps/desktop
-        run: bunx @tauri-apps/cli build --target ${{ matrix.rust_target }}
+        run: bunx @tauri-apps/cli@2.12.6 build --target ${{ matrix.rust_target }}
 
       - name: Sign Windows Installer (Official Secret or Self-Signed Cert)
         shell: pwsh

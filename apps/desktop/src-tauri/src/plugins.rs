@@ -233,21 +233,6 @@ pub fn detect_hardware_profile() -> HardwareProfile {
     }
 }
 
-/// 解析确定 `pp tier`（所属模块：`plugins`）。
-pub fn resolve_pp_tier(setting_tier: &str) -> &'static str {
-    match setting_tier.trim().to_ascii_lowercase().as_str() {
-        "full" => "full",
-        "lite" => "lite",
-        _ => {
-            if detect_hardware_profile().recommended_tier == "full" {
-                "full"
-            } else {
-                "lite"
-            }
-        }
-    }
-}
-
 #[cfg(target_os = "windows")]
 #[repr(C)]
 struct MemoryStatusEx {
@@ -388,11 +373,6 @@ fn find_nvidia_smi() -> PathBuf {
         }
     }
     PathBuf::from("nvidia-smi")
-}
-
-/// 检测是否存在 `nvidia gpu`（所属模块：`plugins`）。
-pub fn has_nvidia_gpu() -> bool {
-    detect_nvidia_gpu().0
 }
 
 /// 检测 `nvidia gpu`（所属模块：`plugins`）。
