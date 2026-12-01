@@ -1386,28 +1386,36 @@ async fn cmd_pdf_to_docx(
 
             let ocr_trigger_reason: Option<String> = match &x2t_attempt {
                 Ok(hf) => {
+                    // 对主转换结果执行无损 XML 版面修整（收窄超宽表格与大图，完整保留原生排版）
+                    let opt = core_convert::optimize_docx_layout(&hf.output_path).unwrap_or_default();
                     let q = core_convert::inspect_docx_quality(&in_pb, &hf.output_path);
+                    let severe_garbled = q.garbled_chars >= 20 && q.garbled_chars * 100 >= q.output_chars.max(1) * 5;
                     let needs_ocr = q.likely_scanned
-                        || q.recommend_ocr
-                        || q.garbled_chars >= 15
+                        || severe_garbled
                         || (q.output_chars < 40 && q.page_count_pdf > 0);
                     if !needs_ocr {
+                        let opt_note = if opt.fixed_tables > 0 || opt.fixed_images > 0 {
+                            format!(" · 已无损收窄 {} 个超宽表格 / {} 张超宽图", opt.fixed_tables, opt.fixed_images)
+                        } else {
+                            String::new()
+                        };
                         let _ = app.emit(
                             "folio://convert-progress",
-                            serde_json::json!({ "percent": 100, "message": format!("主转换质量优秀（评分 {} 分，提取 {} 字），已完整保留原排版", q.score, q.output_chars) }),
+                            serde_json::json!({ "percent": 100, "message": format!("主转换质量优秀（评分 {} 分，提取 {} 字{}），已完整保留原排版", q.score, q.output_chars, opt_note) }),
                         );
                         let para_count = q.paragraph_count;
+                        let new_size = std::fs::metadata(&hf.output_path).map(|m| m.len()).unwrap_or(hf.file_size_bytes);
                         let res = IpcResponse::success(core_convert::PdfToDocxResult {
                             output_path: hf.output_path.clone(),
                             page_count: hf.page_count,
                             paragraph_count: para_count,
                             images_extracted: hf.images_extracted,
-                            file_size_bytes: hf.file_size_bytes,
-                            engine_used: format!("{}（已体检通过 · 原排版完整保留，无需 OCR 覆写）", hf.engine_used.display_label()),
+                            file_size_bytes: new_size,
+                            engine_used: format!("{}（原排版完整保留{}）", hf.engine_used.display_label(), opt_note),
                             quality: Some(q),
                         });
-                        let summary = format!("先转后优：主转换高保真通过（{} 页，保留原排版）", hf.page_count);
-                        record_tool_run("pdf-to-docx", "PDF 转 Word（智能 OCR 优化）", inputs, output, started, &res, summary);
+                        let summary = format!("先转后优：主转换高保真通过（{} 页{}）", hf.page_count, opt_note);
+                        record_tool_run("pdf-to-docx", "PDF 转 Word（智能排版优化）", inputs, output, started, &res, summary);
                         return res;
                     }
                     let reason = if q.likely_scanned || q.output_chars < 40 {
@@ -1496,6 +1504,7 @@ async fn cmd_pdf_to_docx(
             x2t_bin.as_deref(),
         ) {
             Ok(hf) => {
+                let _ = core_convert::optimize_docx_layout(&hf.output_path);
                 let quality = core_convert::inspect_docx_quality(&in_pb, &hf.output_path);
                 let para_count = quality.paragraph_count;
                 IpcResponse::success(core_convert::PdfToDocxResult {

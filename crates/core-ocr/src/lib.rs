@@ -3,6 +3,9 @@
 //! - 完整实现飞桨 PP-OCRv4 DBNet 文本检测、批处理 CTC 文本识别、XY-Cut 多栏阅读顺序恢复、
 //!   非文本插图区域自动裁切嵌回、跨列合并单元格表格重建，以及 Word / Markdown / 纯文本 / 双层可搜索 PDF 四大输出能力。
 
+pub mod layout;
+pub use layout::{LayoutRegion, StructuredTable, TableCell};
+
 use image::{imageops::FilterType, DynamicImage, GenericImageView, ImageFormat};
 use ort::environment::Environment;
 use ort::session::{builder::GraphOptimizationLevel, Session};
@@ -53,6 +56,10 @@ pub struct OcrEngineConfig {
     pub dict_path: PathBuf,
     /// 期望计算后端：`auto`（优先 DirectML GPU）、`gpu`（强制 DirectML）或 `cpu`。
     pub device_mode: String,
+    /// 可选：YOLOv8-Layout 版面分析模型路径（`yolov8n_layout_general6.onnx`）。
+    pub layout_model_path: Option<PathBuf>,
+    /// 可选：SLANet_plus 表格结构识别模型路径（`slanet-plus.onnx`）。
+    pub table_model_path: Option<PathBuf>,
     /// CPU 回退推理时的线程数上限。
     pub cpu_threads: usize,
 }
@@ -87,6 +94,8 @@ pub struct OcrPageResult {
     pub height: u32,
     pub lines: Vec<OcrLine>,
     pub figures: Vec<ExtractedFigure>,
+    pub regions: Vec<LayoutRegion>,
+    pub tables: Vec<StructuredTable>,
 }
 
 /// 单次整份文档 OCR 转换汇总结果。
@@ -175,6 +184,8 @@ fn ensure_ort_env(dll_path: &Path) -> Result<&'static Environment> {
 pub struct NativeOcrEngine {
     det_session: Session,
     rec_session: Session,
+    layout_session: Option<Session>,
+    table_session: Option<Session>,
     dict: Vec<String>,
     actual_device: String,
     fallback_reason: Option<String>,
@@ -229,9 +240,27 @@ impl NativeOcrEngine {
             }
         };
 
+        let load_opt_session = |opt_path: &Option<PathBuf>| -> Option<Session> {
+            let p = opt_path.as_deref()?;
+            if !p.is_file() {
+                return None;
+            }
+            if actual_device == "directml" {
+                build_directml_session(env, p, threads)
+                    .or_else(|_| build_cpu_session(env, p, threads))
+                    .ok()
+            } else {
+                build_cpu_session(env, p, threads).ok()
+            }
+        };
+        let layout_session = load_opt_session(&cfg.layout_model_path);
+        let table_session = load_opt_session(&cfg.table_model_path);
+
         Ok(Self {
             det_session,
             rec_session,
+            layout_session,
+            table_session,
             dict,
             actual_device,
             fallback_reason,
@@ -257,12 +286,54 @@ impl NativeOcrEngine {
         } else {
             self.recognize_cropped_boxes(img, &boxes)?
         };
-        let figures = detect_non_text_figures(img, &boxes);
+        let mut regions = Vec::new();
+        let mut tables = Vec::new();
+        let mut figures = Vec::new();
+
+        if let Some(ref mut lsess) = self.layout_session {
+            if let Ok(det_regions) = layout::run_yolov8_layout(lsess, img) {
+                regions = det_regions;
+            }
+        }
+
+        if !regions.is_empty() {
+            for r in &regions {
+                if matches!(r.label.as_str(), "Figure" | "Equation")
+                    && r.x1 > r.x0 + 36
+                    && r.y1 > r.y0 + 28
+                {
+                    let crop = img.crop_imm(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+                    let mut buf = Cursor::new(Vec::new());
+                    if crop.write_to(&mut buf, ImageFormat::Png).is_ok() {
+                        figures.push(ExtractedFigure {
+                            x0: r.x0,
+                            y0: r.y0,
+                            x1: r.x1,
+                            y1: r.y1,
+                            width_px: r.x1 - r.x0,
+                            height_px: r.y1 - r.y0,
+                            png_bytes: buf.into_inner(),
+                        });
+                    }
+                } else if r.label == "Table" {
+                    if let Some(ref mut tsess) = self.table_session {
+                        if let Ok(Some(st)) = layout::run_slanet_table(tsess, img, [r.x0, r.y0, r.x1, r.y1], &lines) {
+                            tables.push(st);
+                        }
+                    }
+                }
+            }
+        } else {
+            figures = detect_non_text_figures(img, &boxes);
+        }
+
         Ok(OcrPageResult {
             width: w,
             height: h,
             lines,
             figures,
+            regions,
+            tables,
         })
     }
 
@@ -1021,7 +1092,7 @@ pub fn ctc_greedy_decode(
 }
 
 /// 对文本进行 XML 特殊字符转义，保证生成的 OOXML 合法安全。
-fn xml_escape(s: &str) -> String {
+pub(crate) fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -1086,7 +1157,7 @@ fn build_docx_image_paragraph(rel_id: &str, doc_pr_id: usize, width_emu: u64, he
 }
 
 /// 按中英文排版习惯智能拼接相邻 OCR 文本片段（中文字符间不插入多余空格，英文单词间补空格）。
-fn join_text_fragments(left: &str, right: &str) -> String {
+pub(crate) fn join_text_fragments(left: &str, right: &str) -> String {
     let l = left.trim_end();
     let r = right.trim_start();
     if l.is_empty() {
@@ -1221,8 +1292,20 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
         heights.sort_unstable();
         let median_h = heights.get(heights.len() / 2).copied().unwrap_or(24) as f32;
 
-        let columns = split_columns_xy_cut(&page.lines, page.width);
+        // 过滤掉已由 SLANet_plus 结构化表格吸收的文本框，避免表格文字在正文中重复输出
+        let non_table_lines: Vec<OcrLine> = page
+            .lines
+            .iter()
+            .filter(|l| {
+                let cx = (l.x0 + l.x1) / 2;
+                let cy = (l.y0 + l.y1) / 2;
+                !page.tables.iter().any(|t| cx >= t.x0 && cx <= t.x1 && cy >= t.y0 && cy <= t.y1)
+            })
+            .cloned()
+            .collect();
+        let columns = split_columns_xy_cut(&non_table_lines, page.width);
         let mut fig_emitted = vec![false; page.figures.len()];
+        let mut tbl_emitted = vec![false; page.tables.len()];
 
         for col_lines in columns {
             let raw_rows = group_lines_into_rows(&col_lines);
@@ -1246,6 +1329,15 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
             let mut i = 0usize;
             while i < rows.len() {
                 let cur_y = rows[i][0].y0;
+                // 若当前位置上方有未输出的神经识别结构化表格（SLANet_plus），先按视觉顺序嵌入 Word
+                for (ti, st) in page.tables.iter().enumerate() {
+                    if !tbl_emitted[ti] && st.y0 <= cur_y {
+                        tbl_emitted[ti] = true;
+                        table_count += 1;
+                        body_xml.push_str(&layout::render_structured_table_docx(st));
+                    }
+                }
+
                 // 若当前位置上方有未输出的插图，先按视觉顺序嵌入 Word
                 for (fi, fig) in page.figures.iter().enumerate() {
                     if !fig_emitted[fi] && fig.y0 <= cur_y {
@@ -1345,7 +1437,13 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                     && row_w as f32 <= page.width as f32 * 0.50
                     && row_x0 > page.width / 2
                     && row_x1.abs_diff(col_right_x) <= (median_h * 2.5) as u32;
-                let is_heading = row.len() == 1 && avg_h >= median_h * 1.25 && row_text.chars().count() <= 45;
+                let row_cy = (row[0].y0 + row[0].y1) / 2;
+                let in_title_region = page.regions.iter().any(|r| {
+                    r.label == "Title" && row_cx >= r.x0 && row_cx <= r.x1 && row_cy >= r.y0 && row_cy <= r.y1
+                });
+                let is_heading = row.len() == 1
+                    && (in_title_region || avg_h >= median_h * 1.25)
+                    && row_text.chars().count() <= 50;
 
                 if is_heading {
                     let sz = if avg_h >= median_h * 1.55 { 32 } else { 26 };
@@ -1429,6 +1527,14 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                     ind_xml,
                     xml_escape(&para_text)
                 ));
+            }
+        }
+
+        // 输出页面底部尚未嵌入的剩余神经结构化表格
+        for (ti, st) in page.tables.iter().enumerate() {
+            if !tbl_emitted[ti] {
+                table_count += 1;
+                body_xml.push_str(&layout::render_structured_table_docx(st));
             }
         }
 
@@ -1541,8 +1647,19 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
         let mut heights: Vec<u32> = page.lines.iter().map(|l| l.y1.saturating_sub(l.y0).max(1)).collect();
         heights.sort_unstable();
         let median_h = heights.get(heights.len() / 2).copied().unwrap_or(24) as f32;
+        let non_table_lines: Vec<OcrLine> = page
+            .lines
+            .iter()
+            .filter(|l| {
+                let cx = (l.x0 + l.x1) / 2;
+                let cy = (l.y0 + l.y1) / 2;
+                !page.tables.iter().any(|t| cx >= t.x0 && cx <= t.x1 && cy >= t.y0 && cy <= t.y1)
+            })
+            .cloned()
+            .collect();
+        let mut md_tbl_emitted = vec![false; page.tables.len()];
 
-        for col in split_columns_xy_cut(&page.lines, page.width) {
+        for col in split_columns_xy_cut(&non_table_lines, page.width) {
             let raw_rows = group_lines_into_rows(&col);
             let rows: Vec<Vec<OcrLine>> = raw_rows
                 .iter()
@@ -1596,6 +1713,12 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
             }
         }
 
+        for (ti, st) in page.tables.iter().enumerate() {
+            if !md_tbl_emitted[ti] {
+                md_tbl_emitted[ti] = true;
+                md.push_str(&layout::render_structured_table_markdown(st));
+            }
+        }
         for fig in &page.figures {
             fig_count += 1;
             let _ = fs::create_dir_all(&assets_dir);
@@ -1930,6 +2053,8 @@ mod tests {
                 OcrLine { x0: 360, y0: 171, x1: 740, y1: 195, text: "合并两列状态说明".into(), score: 0.99 },
             ],
             figures: Vec::new(),
+            regions: Vec::new(),
+            tables: Vec::new(),
         };
         let tmp_docx = std::env::temp_dir().join("folio_core_ocr_v2_test.docx");
         let tables = write_ocr_pages_to_docx(&[table_page.clone()], &tmp_docx).expect("write docx");
@@ -1969,6 +2094,8 @@ mod tests {
                 score: 0.99,
             }],
             figures: Vec::new(),
+            regions: Vec::new(),
+            tables: Vec::new(),
         };
         write_searchable_pdf(&[image_path.clone()], &[page], &pdf_path).expect("write searchable PDF");
         let pdf = fs::read(&pdf_path).unwrap();
@@ -2033,6 +2160,8 @@ mod tests {
             rec_model_path: base.join("ch_PP-OCRv4_rec_infer.onnx"),
             dict_path: base.join("ppocr_keys_v1.txt"),
             device_mode: "auto".to_string(),
+            layout_model_path: Some(base.join("yolov8n_layout_general6.onnx")),
+            table_model_path: Some(base.join("slanet-plus.onnx")),
             cpu_threads: 4,
         };
         let mut engine = NativeOcrEngine::load(&cfg).expect("load native ONNX OCR engine");
@@ -2075,6 +2204,8 @@ mod tests {
                 OcrLine { x0: 418, y0: 134, x1: 735, y1: 158, text: "并且在这里正常结束。".into(), score: 0.99 },
             ],
             figures: Vec::new(),
+            regions: Vec::new(),
+            tables: Vec::new(),
         };
         let tmp_docx = std::env::temp_dir().join("folio_layout_reflow_test.docx");
         let tables = write_ocr_pages_to_docx(&[prose_page], &tmp_docx).expect("write reflow docx");
@@ -2094,5 +2225,25 @@ mod tests {
         let gray_paper = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(400, 500, image::Rgb([230, 230, 226])));
         let figs = detect_non_text_figures(&gray_paper, &[]);
         assert!(figs.is_empty(), "uniform gray scan paper must produce 0 fake figures");
+
+        // 3. 验证 SLANet_plus 表格结构解码支持 colspan + rowspan 并正确渲染 Word gridSpan + vMerge
+        let toks = [
+            "<tr>", "<td", " rowspan=\"2\"", ">", "</td>", "<td", " colspan=\"2\"", ">", "</td>", "</tr>",
+            "<tr>", "<td></td>", "<td></td>", "</tr>",
+        ];
+        let boxes = vec![[0, 0, 100, 40]; toks.len()];
+        let mut rows = layout::decode_slanet_tokens(&toks, &boxes);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].rowspan, 2);
+        assert_eq!(rows[0][1].colspan, 2);
+        rows[0][0].text = "类别".into();
+        rows[0][1].text = "指标汇总".into();
+        rows[1][0].text = "Q1".into();
+        rows[1][1].text = "Q2".into();
+        let st = StructuredTable { x0: 0, y0: 0, x1: 400, y1: 120, rows };
+        let tbl_xml = layout::render_structured_table_docx(&st);
+        assert!(tbl_xml.contains("w:gridSpan w:val=\"2\""));
+        assert!(tbl_xml.contains("w:vMerge w:val=\"restart\""));
+        assert!(tbl_xml.contains("<w:vMerge/>"));
     }
 }

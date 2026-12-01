@@ -308,11 +308,14 @@ pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualit
         ));
     }
 
-    if textbox_count >= 12 && paragraph_count > 0 && (textbox_count * 2 >= paragraph_count) {
-        score -= 12;
+    if garbled_chars >= 20 && garbled_chars * 100 >= output_chars.max(1) * 5 {
         recommend_ocr = true;
+    }
+
+    if textbox_count >= 12 && paragraph_count > 0 && (textbox_count * 2 >= paragraph_count) {
+        score -= 8;
         issues.push(format!(
-            "浮空文本框偏多（{} 个），二次编辑排版时可能出现错位",
+            "包含 {} 个定位文本框以还原原版面坐标（电子文字完整，无需 OCR 覆写）",
             textbox_count
         ));
     }
@@ -345,6 +348,235 @@ pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualit
         fonts_detected: fonts_set.into_iter().take(12).collect(),
         issues,
     }
+}
+
+
+/// 无损 Word 版面后处理优化结果统计。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DocxOptimizeReport {
+    /// 自动按比例收窄至页边距内的超宽表格数量。
+    pub fixed_tables: usize,
+    /// 自动按比例缩放至版心宽度内的超宽图片数量。
+    pub fixed_images: usize,
+}
+
+/// 在 XML 字符串中按比例缩放指定标签内满足上限阈值的 `w:w` 数值属性。
+fn scale_xml_attr_in_fragment(fragment: &str, tag_prefix: &str, attr_name: &str, scale: f64) -> String {
+    let mut out = String::with_capacity(fragment.len());
+    let mut rest = fragment;
+    while let Some(pos) = rest.find(tag_prefix) {
+        out.push_str(&rest[..pos]);
+        let after_tag = &rest[pos..];
+        let Some(end_tag) = after_tag.find('>') else {
+            out.push_str(after_tag);
+            return out;
+        };
+        let tag_slice = &after_tag[..=end_tag];
+        if let Some(attr_pos) = tag_slice.find(attr_name) {
+            let val_start = attr_pos + attr_name.len();
+            if let Some(val_end_rel) = tag_slice[val_start..].find('"') {
+                let raw_val = &tag_slice[val_start..val_start + val_end_rel];
+                if let Ok(num) = raw_val.trim().parse::<i64>() {
+                    if num > 0 {
+                        let scaled = ((num as f64) * scale).round().max(120.0) as i64;
+                        out.push_str(&tag_slice[..val_start]);
+                        out.push_str(&scaled.to_string());
+                        out.push_str(&tag_slice[val_start + val_end_rel..]);
+                        rest = &after_tag[end_tag + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_str(tag_slice);
+        rest = &after_tag[end_tag + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 扫描并按比例收窄单个 `<w:tbl>...</w:tbl>` 中超出页面版心宽度的表格列宽与单元格宽。
+fn fix_overflowing_tables_xml(xml: &str, max_w_twips: i64) -> (String, usize) {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    let mut fixed = 0usize;
+
+    while let Some(tbl_start) = rest.find("<w:tbl>") .or_else(|| rest.find("<w:tbl ")) {
+        out.push_str(&rest[..tbl_start]);
+        let after = &rest[tbl_start..];
+        let Some(tbl_end_rel) = after.find("</w:tbl>") else {
+            out.push_str(after);
+            return (out, fixed);
+        };
+        let tbl_end = tbl_end_rel + "</w:tbl>".len();
+        let tbl_slice = &after[..tbl_end];
+
+        // 统计 tblGrid 中所有 gridCol 宽度之和
+        let mut grid_sum: i64 = 0;
+        if let Some(gs) = tbl_slice.find("<w:tblGrid") {
+            if let Some(ge_rel) = tbl_slice[gs..].find("</w:tblGrid>") {
+                let grid_xml = &tbl_slice[gs..gs + ge_rel];
+                let mut g_rest = grid_xml;
+                while let Some(cp) = g_rest.find("<w:gridCol") {
+                    let c_after = &g_rest[cp..];
+                    let Some(ce) = c_after.find('>') else { break; };
+                    let c_tag = &c_after[..=ce];
+                    if let Some(ap) = c_tag.find("w:w=\"") {
+                        let vs = ap + 5;
+                        if let Some(ve) = c_tag[vs..].find('"') {
+                            if let Ok(v) = c_tag[vs..vs + ve].parse::<i64>() {
+                                grid_sum += v.max(0);
+                            }
+                        }
+                    }
+                    g_rest = &c_after[ce + 1..];
+                }
+            }
+        }
+
+        if grid_sum > (max_w_twips as f64 * 1.02) as i64 {
+            let scale = (max_w_twips as f64) / (grid_sum as f64);
+            let s1 = scale_xml_attr_in_fragment(tbl_slice, "<w:gridCol", "w:w=\"", scale);
+            let s2 = scale_xml_attr_in_fragment(&s1, "<w:tblW", "w:w=\"", scale);
+            let s3 = scale_xml_attr_in_fragment(&s2, "<w:tcW", "w:w=\"", scale);
+            out.push_str(&s3);
+            fixed += 1;
+        } else {
+            out.push_str(tbl_slice);
+        }
+        rest = &after[tbl_end..];
+    }
+    out.push_str(rest);
+    (out, fixed)
+}
+
+/// 扫描并按原宽高比缩放超出页面版心宽度的 `<wp:extent>` / `<a:ext>` 嵌入图片尺寸。
+fn fix_overflowing_images_xml(xml: &str, max_w_emu: i64) -> (String, usize) {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    let mut fixed = 0usize;
+
+    while let Some(pos) = rest.find("<wp:extent ") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let Some(end_tag) = after.find('>') else {
+            out.push_str(after);
+            return (out, fixed);
+        };
+        let tag = &after[..=end_tag];
+        let cx_opt = tag.find("cx=\"").and_then(|p| {
+            let s = &tag[p + 4..];
+            s.find('"').and_then(|e| s[..e].parse::<i64>().ok())
+        });
+        let cy_opt = tag.find("cy=\"").and_then(|p| {
+            let s = &tag[p + 4..];
+            s.find('"').and_then(|e| s[..e].parse::<i64>().ok())
+        });
+        if let (Some(cx), Some(cy)) = (cx_opt, cy_opt) {
+            if cx > (max_w_emu as f64 * 1.02) as i64 && cy > 0 {
+                let scale = (max_w_emu as f64) / (cx as f64);
+                let new_cx = max_w_emu;
+                let new_cy = ((cy as f64) * scale).round().max(100_000.0) as i64;
+                let replaced = tag
+                    .replace(&format!("cx=\"{}\"", cx), &format!("cx=\"{}\"", new_cx))
+                    .replace(&format!("cy=\"{}\"", cy), &format!("cy=\"{}\"", new_cy));
+                out.push_str(&replaced);
+                fixed += 1;
+                rest = &after[end_tag + 1..];
+                continue;
+            }
+        }
+        out.push_str(tag);
+        rest = &after[end_tag + 1..];
+    }
+    out.push_str(rest);
+    (out, fixed)
+}
+
+/// 对 ONLYOFFICE x2t 等引擎生成的 `.docx` 执行无损 XML 版面修整：
+/// 自动收窄超宽表格与超宽图片至页边距版心内，完整保留原文档所有字体、样式、页眉页脚与排版结构。
+pub fn optimize_docx_layout(docx_path: &Path) -> Result<DocxOptimizeReport, String> {
+    let file = File::open(docx_path).map_err(|e| format!("打开 DOCX 失败: {}", e))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("读取 DOCX 归档失败: {}", e))?;
+
+    let mut doc_xml = String::new();
+    {
+        let mut entry = archive
+            .by_name("word/document.xml")
+            .map_err(|e| format!("缺少 word/document.xml: {}", e))?;
+        entry
+            .read_to_string(&mut doc_xml)
+            .map_err(|e| format!("读取 word/document.xml 失败: {}", e))?;
+    }
+
+    // 解析页面版心宽度（默认 A4: 11906 - 2*1440 = 9026 twips）
+    let mut page_w: i64 = 11906;
+    let mut mar_l: i64 = 1440;
+    let mut mar_r: i64 = 1440;
+    let mut reader = Reader::from_str(&doc_xml);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let n = e.name();
+                let nb = n.as_ref();
+                if nb.ends_with(b"pgSz") {
+                    if let Some(w) = attr_i64(&e, b":w").or_else(|| attr_i64(&e, b"w")) {
+                        if w > 2000 {
+                            page_w = w;
+                        }
+                    }
+                } else if nb.ends_with(b"pgMar") {
+                    if let Some(l) = attr_i64(&e, b"left") {
+                        mar_l = l;
+                    }
+                    if let Some(r) = attr_i64(&e, b"right") {
+                        mar_r = r;
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    let max_w_twips = (page_w - mar_l - mar_r).max(3600);
+    let max_w_emu = max_w_twips * 635;
+
+    let (xml_after_tbl, fixed_tables) = fix_overflowing_tables_xml(&doc_xml, max_w_twips);
+    let (xml_final, fixed_images) = fix_overflowing_images_xml(&xml_after_tbl, max_w_emu);
+
+    if fixed_tables == 0 && fixed_images == 0 {
+        return Ok(DocxOptimizeReport::default());
+    }
+
+    // 原子重写 ZIP，其他所有条目原样无损拷贝
+    let tmp_path = docx_path.with_extension("opt.tmp.docx");
+    {
+        let out_file = File::create(&tmp_path).map_err(|e| format!("创建临时优化 DOCX 失败: {}", e))?;
+        let mut writer = zip::ZipWriter::new(out_file);
+        for idx in 0..archive.len() {
+            let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
+            let name = entry.name().map_err(|e| e.to_string())?.to_string();
+            let opts = zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+            if name == "word/document.xml" {
+                writer.start_file(&name, opts).map_err(|e| e.to_string())?;
+                std::io::Write::write_all(&mut writer, xml_final.as_bytes()).map_err(|e| e.to_string())?;
+            } else {
+                let mut raw = Vec::new();
+                entry.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+                writer.start_file(&name, opts).map_err(|e| e.to_string())?;
+                std::io::Write::write_all(&mut writer, &raw).map_err(|e| e.to_string())?;
+            }
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp_path, docx_path).map_err(|e| format!("替换优化后的 DOCX 失败: {}", e))?;
+    Ok(DocxOptimizeReport {
+        fixed_tables,
+        fixed_images,
+    })
 }
 
 #[cfg(test)]
@@ -429,5 +661,11 @@ mod tests {
         assert_eq!(r_bad.garbled_chars, 1);
         assert!(r_bad.score < 70, "expected low score for bad doc, got {:?}", r_bad);
         assert!(r_bad.issues.len() >= 2);
+
+        // Lossless XML layout optimizer should shrink overflowing table into page margins
+        let opt = optimize_docx_layout(&bad).expect("optimize docx layout");
+        assert_eq!(opt.fixed_tables, 1);
+        let r_after = inspect_docx_quality(&pdf, &bad);
+        assert_eq!(r_after.overflow_tables, 0, "overflow table must be resolved after optimization");
     }
 }

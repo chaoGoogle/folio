@@ -16,7 +16,7 @@ pub use pdf_to_docx::{pdf_to_docx, PdfToDocxOptions, PdfToDocxResult};
 pub use pdf_to_md::{
     pdf_to_markdown, pdf_to_markdown_file, PdfToMarkdownOptions, PdfToMarkdownResult,
 };
-pub use quality::{inspect_docx_quality, DocxQualityReport};
+pub use quality::{inspect_docx_quality, optimize_docx_layout, DocxOptimizeReport, DocxQualityReport};
 
 pub mod high_fidelity;
 pub use high_fidelity::{

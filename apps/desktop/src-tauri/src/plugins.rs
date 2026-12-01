@@ -996,6 +996,8 @@ pub fn verify_native_ocr() -> Result<core_ocr::OcrEngineConfig, String> {
     let dll = native_ocr_dll_path();
     let det = dir.join("ch_PP-OCRv4_det_infer.onnx");
     let rec = dir.join("ch_PP-OCRv4_rec_infer.onnx");
+    let layout_model = dir.join("yolov8n_layout_general6.onnx");
+    let table_model = dir.join("slanet-plus.onnx");
     let dict = dir.join("ppocr_keys_v1.txt");
 
     if !dll.is_file() {
@@ -1011,9 +1013,11 @@ pub fn verify_native_ocr() -> Result<core_ocr::OcrEngineConfig, String> {
     }
     let det_ok = fs::metadata(&det).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false);
     let rec_ok = fs::metadata(&rec).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
+    let layout_ok = fs::metadata(&layout_model).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
+    let table_ok = fs::metadata(&table_model).map(|m| m.len() > 3 * 1024 * 1024).unwrap_or(false);
     let dict_ok = fs::metadata(&dict).map(|m| m.len() > 10 * 1024).unwrap_or(false);
-    if !det_ok || !rec_ok || !dict_ok {
-        return Err("原生 ONNX OCR 插件模型权重不完整，请重新下载".to_string());
+    if !det_ok || !rec_ok || !layout_ok || !table_ok || !dict_ok {
+        return Err("原生 ONNX OCR 插件需要升级至新版（含 YOLOv8 版面分析 + SLANet_plus 表格结构模型）".to_string());
     }
     Ok(core_ocr::OcrEngineConfig {
         dll_path: dll,
@@ -1021,6 +1025,8 @@ pub fn verify_native_ocr() -> Result<core_ocr::OcrEngineConfig, String> {
         rec_model_path: rec,
         dict_path: dict,
         device_mode: "auto".to_string(),
+        layout_model_path: Some(layout_model),
+        table_model_path: Some(table_model),
         cpu_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8),
     })
 }
