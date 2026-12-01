@@ -558,22 +558,36 @@
               </div>
               <div class="setting-row" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);margin-top:2px;">
                 <div class="setting-info">
-                  <div class="setting-label">开启原生 ONNX 深度 OCR 与版面恢复（DirectML 全显卡加速 · 零 Python）</div>
-                  <div class="setting-desc">开启后直接全程使用飞桨进行扫描件 OCR、复杂表格与多栏版面重建（按本机性能自动分档）；关闭则由 ONLYOFFICE x2t 极速转换</div>
+                  <div class="setting-label">主转换引擎（电子 PDF 排版核心）</div>
+                  <div class="setting-desc">默认使用内置 ONLYOFFICE x2t 离线转换；若本机已安装 Microsoft Word，也可切换为 Word 原生引擎获得更流畅的流式段落重排</div>
                 </div>
-                <label class="toggle-switch" aria-label="开启飞桨 PP-StructureV3 深度排版恢复">
+                <div style="min-width:240px;">
+                  <select id="conv-p2w-engine" class="input">
+                    <option value="auto" selected>自动选择（默认 ONLYOFFICE x2t）</option>
+                    <option value="word_com">本机 Microsoft Word 原生引擎</option>
+                    <option value="x2t">ONLYOFFICE x2t 离线引擎</option>
+                    <option value="libreoffice">本机 LibreOffice 引擎</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
+                <div class="setting-info">
+                  <div class="setting-label">扫描件 / 乱码自动启用高精度 OCR（PP-OCRv4 Server + YOLOv8 + SLANet）</div>
+                  <div class="setting-desc">先执行主转换并无损收窄超宽表格与图片；电子 PDF 完整保留原排版不覆写，仅在纯扫描件或严重乱码时自动触发 220 DPI 原生 ONNX OCR 重建</div>
+                </div>
+                <label class="toggle-switch" aria-label="扫描件自动启用高精度 OCR">
                   <input id="conv-p2w-use-pp" type="checkbox" />
                   <span class="toggle-track"><span class="toggle-thumb"></span></span>
                 </label>
               </div>
               <div id="conv-p2w-device-row" class="setting-row hidden" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
                 <div class="setting-info">
-                  <div class="setting-label">飞桨推理计算设备</div>
-                  <div class="setting-desc">检测到 NVIDIA 独显时自动按需安装 CUDA 加速组件并优先使用独显；无独显时自动回退多核 CPU</div>
+                  <div class="setting-label">ONNX OCR 推理计算设备</div>
+                  <div class="setting-desc">默认自动优先使用 DirectML GPU 加速（支持 NVIDIA / AMD / 核显），不可用时自动回退多核 CPU</div>
                 </div>
                 <div style="min-width:240px;">
                   <select id="conv-p2w-pp-device" class="input">
-                    <option value="auto" selected>自动优先 NVIDIA GPU（推荐）</option>
+                    <option value="auto" selected>自动优先 DirectML GPU（推荐）</option>
                     <option value="gpu">强制 DirectML GPU 加速（NVIDIA / AMD / 核显）</option>
                     <option value="cpu">仅使用多核 CPU</option>
                   </select>

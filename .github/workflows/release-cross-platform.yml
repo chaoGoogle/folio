@@ -280,7 +280,7 @@ jobs:
 
           Write-Host "2. Downloading Apache-2.0 PP-OCRv4 + YOLOv8-Layout + SLANet_plus ONNX models and dictionary..."
           curl.exe -sSLf "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx" -o (Join-Path $stageDir "ch_PP-OCRv4_det_infer.onnx")
-          curl.exe -sSLf "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx" -o (Join-Path $stageDir "ch_PP-OCRv4_rec_infer.onnx")
+          curl.exe -sSLf "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_server_infer.onnx" -o (Join-Path $stageDir "ch_PP-OCRv4_rec_server_infer.onnx")
           curl.exe -sSLf "https://www.modelscope.cn/models/RapidAI/RapidLayout/resolve/v1.2.0/onnx/360/yolov8n_layout_general6.onnx" -o (Join-Path $stageDir "yolov8n_layout_general6.onnx")
           curl.exe -sSLf "https://www.modelscope.cn/models/RapidAI/RapidTable/resolve/v2.0.0/slanet-plus.onnx" -o (Join-Path $stageDir "slanet-plus.onnx")
           curl.exe -sSLf "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt" -o (Join-Path $stageDir "ppocr_keys_v1.txt")

@@ -349,7 +349,8 @@ impl NativeOcrEngine {
             return Ok(Vec::new());
         }
 
-        let max_side = 960.0f32;
+        // 提升检测长边至 1536px + 双三次插值 + OpenCV BGR 通道，显著提升密集小字号中文检出率
+        let max_side = 1536.0f32;
         let ratio = if (orig_w.max(orig_h) as f32) > max_side {
             max_side / (orig_w.max(orig_h) as f32)
         } else {
@@ -358,7 +359,7 @@ impl NativeOcrEngine {
         let resize_w = (((orig_w as f32 * ratio) / 32.0).round().max(1.0) as u32) * 32;
         let resize_h = (((orig_h as f32 * ratio) / 32.0).round().max(1.0) as u32) * 32;
 
-        let resized = img.resize_exact(resize_w, resize_h, FilterType::Triangle).to_rgb8();
+        let resized = img.resize_exact(resize_w, resize_h, FilterType::CatmullRom).to_rgb8();
         let hw = (resize_h * resize_w) as usize;
         let mut input_data = vec![0.0f32; 3 * hw];
         const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -368,9 +369,10 @@ impl NativeOcrEngine {
             for x in 0..resize_w as usize {
                 let px = resized.get_pixel(x as u32, y as u32);
                 let idx = y * (resize_w as usize) + x;
-                input_data[idx] = (px[0] as f32 / 255.0 - MEAN[0]) / STD[0];
+                // PaddleOCR DBNet 训练输入为 OpenCV BGR 通道顺序
+                input_data[idx] = (px[2] as f32 / 255.0 - MEAN[0]) / STD[0];
                 input_data[hw + idx] = (px[1] as f32 / 255.0 - MEAN[1]) / STD[1];
-                input_data[2 * hw + idx] = (px[2] as f32 / 255.0 - MEAN[2]) / STD[2];
+                input_data[2 * hw + idx] = (px[0] as f32 / 255.0 - MEAN[2]) / STD[2];
             }
         }
 
@@ -398,8 +400,8 @@ impl NativeOcrEngine {
         for [bx0, by0, bx1, by1] in raw_boxes {
             let bw = (bx1.saturating_sub(bx0)).max(1) as f32;
             let bh = (by1.saturating_sub(by0)).max(1) as f32;
-            let pad_x = (bh * 0.45).max(3.0);
-            let pad_y = (bh * 0.32).max(2.0);
+            let pad_x = (bh * 0.55).max(4.0);
+            let pad_y = (bh * 0.40).max(3.0);
             let x0 = ((bx0 as f32 - pad_x).max(0.0) * scale_x).floor() as u32;
             let y0 = ((by0 as f32 - pad_y).max(0.0) * scale_y).floor() as u32;
             let x1 = (((bx1 as f32 + pad_x).min(resize_w as f32)) * scale_x).ceil() as u32;
@@ -442,12 +444,12 @@ impl NativeOcrEngine {
             let mut max_w = 320usize;
             let mut resized_crops = Vec::with_capacity(chunk.len());
             for &(_, b, ratio) in chunk {
-                let target_w = ((REC_H as f32 * ratio).ceil() as usize).clamp(16, 1280);
+                let target_w = ((REC_H as f32 * ratio).ceil() as usize).clamp(16, 1600);
                 if target_w > max_w {
                     max_w = target_w;
                 }
                 let crop = img.crop_imm(b[0], b[1], b[2] - b[0], b[3] - b[1]);
-                let rgb = crop.resize_exact(target_w as u32, REC_H as u32, FilterType::Triangle).to_rgb8();
+                let rgb = crop.resize_exact(target_w as u32, REC_H as u32, FilterType::CatmullRom).to_rgb8();
                 resized_crops.push((target_w, rgb));
             }
             max_w = ((max_w + 31) / 32) * 32;
@@ -462,9 +464,10 @@ impl NativeOcrEngine {
                     for x in 0..*tw {
                         let px = rgb.get_pixel(x as u32, y as u32);
                         let off = y * max_w + x;
-                        batch_buf[base + off] = (px[0] as f32 / 255.0 - 0.5) / 0.5;
+                        // PaddleOCR PP-OCRv4 识别模型按 OpenCV BGR 顺序训练
+                        batch_buf[base + off] = (px[2] as f32 / 255.0 - 0.5) / 0.5;
                         batch_buf[base + plane + off] = (px[1] as f32 / 255.0 - 0.5) / 0.5;
-                        batch_buf[base + 2 * plane + off] = (px[2] as f32 / 255.0 - 0.5) / 0.5;
+                        batch_buf[base + 2 * plane + off] = (px[0] as f32 / 255.0 - 0.5) / 0.5;
                     }
                 }
             }
@@ -2157,7 +2160,7 @@ mod tests {
         let cfg = OcrEngineConfig {
             dll_path: base.join("onnxruntime.dll"),
             det_model_path: base.join("ch_PP-OCRv4_det_infer.onnx"),
-            rec_model_path: base.join("ch_PP-OCRv4_rec_infer.onnx"),
+            rec_model_path: if base.join("ch_PP-OCRv4_rec_server_infer.onnx").is_file() { base.join("ch_PP-OCRv4_rec_server_infer.onnx") } else { base.join("ch_PP-OCRv4_rec_infer.onnx") },
             dict_path: base.join("ppocr_keys_v1.txt"),
             device_mode: "auto".to_string(),
             layout_model_path: Some(base.join("yolov8n_layout_general6.onnx")),

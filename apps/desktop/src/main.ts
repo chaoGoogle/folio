@@ -1118,10 +1118,12 @@ async function runTool(action: string) {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
     if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
+    const selectedEngine = getVal("conv-p2w-engine") || "auto";
     const use_ppstructure = (document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null)?.checked ?? false;
     if (!use_ppstructure) {
-      const res = await runWithProgress("result-convert", "正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…", () =>
-        callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: false })
+      const engLabel = selectedEngine === "word_com" ? "本机 Microsoft Word" : selectedEngine === "libreoffice" ? "LibreOffice" : "ONLYOFFICE x2t";
+      const res = await runWithProgress("result-convert", `正在通过 ${engLabel} 转换为 Word 并执行无损版面修整…`, () =>
+        callIpc("cmd_pdf_to_docx", { input, output, engine: selectedEngine, use_ppstructure: false })
       );
       return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
     }
@@ -1193,7 +1195,7 @@ async function runTool(action: string) {
       });
 
       const pp_device = (val("conv-p2w-pp-device") || currentSettings.pp_device || "auto") as "auto" | "gpu" | "cpu";
-      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: "auto", use_ppstructure: true, pp_device });
+      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: selectedEngine, use_ppstructure: true, pp_device });
       finished = true;
       if (sysTimer !== null) {
         window.clearInterval(sysTimer);

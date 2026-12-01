@@ -995,7 +995,7 @@ pub fn verify_native_ocr() -> Result<core_ocr::OcrEngineConfig, String> {
     let dir = native_ocr_dir();
     let dll = native_ocr_dll_path();
     let det = dir.join("ch_PP-OCRv4_det_infer.onnx");
-    let rec = dir.join("ch_PP-OCRv4_rec_infer.onnx");
+    let rec = dir.join("ch_PP-OCRv4_rec_server_infer.onnx");
     let layout_model = dir.join("yolov8n_layout_general6.onnx");
     let table_model = dir.join("slanet-plus.onnx");
     let dict = dir.join("ppocr_keys_v1.txt");
@@ -1012,7 +1012,7 @@ pub fn verify_native_ocr() -> Result<core_ocr::OcrEngineConfig, String> {
         }
     }
     let det_ok = fs::metadata(&det).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false);
-    let rec_ok = fs::metadata(&rec).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
+    let rec_ok = fs::metadata(&rec).map(|m| m.len() > 50 * 1024 * 1024).unwrap_or(false);
     let layout_ok = fs::metadata(&layout_model).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
     let table_ok = fs::metadata(&table_model).map(|m| m.len() > 3 * 1024 * 1024).unwrap_or(false);
     let dict_ok = fs::metadata(&dict).map(|m| m.len() > 10 * 1024).unwrap_or(false);
@@ -1154,7 +1154,7 @@ fn render_pdf_pages_for_ocr(
     ));
     let guard = TempPathGuard::new(vec![render_dir.clone()]);
     let _ = fs::create_dir_all(&render_dir);
-    let page_images = core_convert::x2t_pdf_to_images(&x2t_bin, input, &render_dir, "png", 150, false)
+    let page_images = core_convert::x2t_pdf_to_images(&x2t_bin, input, &render_dir, "png", 220, false)
         .map_err(|e| format!("渲染 PDF 页面图像失败: {}", e))?;
     if page_images.is_empty() {
         return Err("未能从 PDF 渲染出可识别页面图像".to_string());
