@@ -8,7 +8,7 @@ use ort::environment::Environment;
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -448,6 +448,7 @@ impl NativeOcrEngine {
         let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
         let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
         let total_figures: usize = pages.iter().map(|p| p.figures.len()).sum();
+        ensure_ocr_content(total_lines, total_figures, "Word")?;
 
         on_progress(
             94,
@@ -483,6 +484,8 @@ impl NativeOcrEngine {
     {
         let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
         let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
+        let total_figures: usize = pages.iter().map(|p| p.figures.len()).sum();
+        ensure_ocr_content(total_lines, total_figures, "Markdown")?;
         on_progress(94, format!("已识别 {} 页共 {} 行，正在生成 Markdown 与插图资源…", pages.len(), total_lines));
         let (figure_count, assets_dir) = write_ocr_pages_to_markdown(&pages, out_md)?;
         on_progress(99, "原生 OCR 导出 Markdown 完成".to_string());
@@ -509,6 +512,7 @@ impl NativeOcrEngine {
     {
         let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
         let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
+        ensure_ocr_content(total_lines, 0, "纯文本")?;
         let mut full_text = String::new();
         for (idx, page) in pages.iter().enumerate() {
             if idx > 0 {
@@ -557,6 +561,7 @@ impl NativeOcrEngine {
         }
         let pages = self.recognize_pages_batch(page_images, &mut on_progress)?;
         let total_lines: usize = pages.iter().map(|p| p.lines.len()).sum();
+        ensure_ocr_content(total_lines, 0, "可搜索 PDF")?;
         on_progress(93, format!("正在封装 {} 页双层可搜索 PDF（保留高清扫描图层 + 隐形文本层）…", pages.len()));
         write_searchable_pdf(page_images, &pages, out_pdf)?;
         on_progress(99, "双层可搜索 PDF 生成完成".to_string());
@@ -894,31 +899,52 @@ pub fn split_columns_xy_cut(lines: &[OcrLine], page_width: u32) -> Vec<Vec<OcrLi
         return vec![lines.to_vec()];
     };
 
-    let mut top_full = Vec::new();
-    let mut left_col = Vec::new();
-    let mut right_col = Vec::new();
-    for l in lines {
-        let w = l.x1.saturating_sub(l.x0);
-        if w as f32 > page_width as f32 * 0.55 {
-            top_full.push(l.clone());
-        } else if (l.x0 + l.x1) / 2 < split_x {
-            left_col.push(l.clone());
-        } else {
-            right_col.push(l.clone());
-        }
+    let mut full_lines: Vec<&OcrLine> = lines
+        .iter()
+        .filter(|line| (line.x1.saturating_sub(line.x0)) as f32 > page_width as f32 * 0.55)
+        .collect();
+    full_lines.sort_by_key(|line| ((line.y0 + line.y1) / 2, line.x0));
+    let mut out = Vec::new();
+    let mut previous_full_line_bottom = None;
+    for full_line in &full_lines {
+        let full_line_top = full_line.y0;
+        let band: Vec<&OcrLine> = lines
+            .iter()
+            .filter(|line| (line.x1.saturating_sub(line.x0)) as f32 <= page_width as f32 * 0.55)
+            .filter(|line| {
+                let center_y = (line.y0 + line.y1) / 2;
+                previous_full_line_bottom.map_or(true, |bottom| center_y > bottom)
+                    && center_y < full_line_top
+            })
+            .collect();
+        append_xy_cut_column_groups(&mut out, band, split_x);
+        out.push(vec![(*full_line).clone()]);
+        previous_full_line_bottom = Some(full_line.y1);
     }
 
-    let mut out = Vec::new();
-    if !top_full.is_empty() {
-        out.push(top_full);
-    }
+    let band: Vec<&OcrLine> = lines
+        .iter()
+        .filter(|line| (line.x1.saturating_sub(line.x0)) as f32 <= page_width as f32 * 0.55)
+        .filter(|line| {
+            previous_full_line_bottom.map_or(true, |bottom| (line.y0 + line.y1) / 2 > bottom)
+        })
+        .collect();
+    append_xy_cut_column_groups(&mut out, band, split_x);
+    out
+}
+
+fn append_xy_cut_column_groups(out: &mut Vec<Vec<OcrLine>>, band: Vec<&OcrLine>, split_x: u32) {
+    let (mut left_col, mut right_col): (Vec<_>, Vec<_>) = band
+        .into_iter()
+        .partition(|line| line.x0.saturating_add(line.x1) / 2 < split_x);
+    left_col.sort_by_key(|line| ((line.y0 + line.y1) / 2, line.x0));
+    right_col.sort_by_key(|line| ((line.y0 + line.y1) / 2, line.x0));
     if !left_col.is_empty() {
-        out.push(left_col);
+        out.push(left_col.into_iter().cloned().collect());
     }
     if !right_col.is_empty() {
-        out.push(right_col);
+        out.push(right_col.into_iter().cloned().collect());
     }
-    out
 }
 
 /// 对 PP-OCRv4 识别输出张量执行 CTC 贪心解码，返回识别文本与平均置信度。
@@ -1305,6 +1331,51 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
     Ok((fig_count, if fig_count > 0 { Some(assets_dir) } else { None }))
 }
 
+fn ensure_ocr_content(line_count: usize, figure_count: usize, format: &str) -> Result<()> {
+    if line_count == 0 && figure_count == 0 {
+        return Err(OcrError::InvalidInput(format!(
+            "未识别到可写入{}的文本或插图，请检查图像内容与清晰度",
+            format
+        )));
+    }
+    Ok(())
+}
+
+fn build_unicode_cmap(char_to_cid: &BTreeMap<char, u16>) -> String {
+    let mut cmap = String::from(
+        "/CIDInit /ProcSet findresource begin\n\
+         12 dict begin\n\
+         begincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /FolioOCR-UCS def\n\
+         /CMapType 2 def\n\
+         1 begincodespacerange\n\
+         <0001> <FFFF>\n\
+         endcodespacerange\n",
+    );
+    let mappings: Vec<_> = char_to_cid.iter().collect();
+    for chunk in mappings.chunks(100) {
+        cmap.push_str(&format!("{} beginbfchar\n", chunk.len()));
+        for (ch, cid) in chunk {
+            let mut utf16 = [0u16; 2];
+            let unicode: String = (**ch)
+                .encode_utf16(&mut utf16)
+                .iter()
+                .map(|unit| format!("{:04X}", unit))
+                .collect();
+            cmap.push_str(&format!("<{:04X}> <{}>\n", cid, unicode));
+        }
+        cmap.push_str("endbfchar\n");
+    }
+    cmap.push_str(
+        "endcmap\n\
+         CMapName currentdict /CMap defineresource pop\n\
+         end\n\
+         end\n",
+    );
+    cmap
+}
+
 /// 将扫描图像与对应 OCR 文本层封装为标准双层可搜索 PDF（图像保真 + 隐形文本可选中复制）。
 pub fn write_searchable_pdf(page_images: &[PathBuf], pages: &[OcrPageResult], out_pdf: &Path) -> Result<()> {
     if let Some(parent) = out_pdf.parent() {
@@ -1328,16 +1399,56 @@ pub fn write_searchable_pdf(page_images: &[PathBuf], pages: &[OcrPageResult], ou
         id
     };
 
-    // Reserve obj 1 = Catalog, obj 2 = Pages, obj 3 = Helvetica font (for ASCII/searchable overlay)
+    // Reserve obj 1 = Catalog, obj 2 = Pages.
     let catalog_id = 1usize;
     let pages_id = 2usize;
     offsets.push(0); // placeholder 1
     offsets.push(0); // placeholder 2
 
+    let mut char_to_cid = BTreeMap::new();
+    for ch in pages
+        .iter()
+        .flat_map(|page| page.lines.iter())
+        .flat_map(|line| line.text.chars())
+    {
+        if !char_to_cid.contains_key(&ch) {
+            let cid = u16::try_from(char_to_cid.len() + 1).map_err(|_| {
+                OcrError::InvalidInput(
+                    "OCR 文本包含的不同字符过多，无法编码为 PDF 文本层".to_string(),
+                )
+            })?;
+            char_to_cid.insert(ch, cid);
+        }
+    }
+
+    let descriptor_id = push_obj(
+        &mut pdf,
+        &mut offsets,
+        b"<< /Type /FontDescriptor /FontName /FolioOCR /Flags 4 /FontBBox [0 -250 1000 1000] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>",
+    );
+    let descendant_id = push_obj(
+        &mut pdf,
+        &mut offsets,
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /FolioOCR /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /CIDToGIDMap /Identity >>",
+            descriptor_id
+        )
+        .as_bytes(),
+    );
+    let cmap = build_unicode_cmap(&char_to_cid);
+    let cmap_id = push_obj(
+        &mut pdf,
+        &mut offsets,
+        format!("<< /Length {} >>\nstream\n{}endstream", cmap.len(), cmap).as_bytes(),
+    );
     let font_id = push_obj(
         &mut pdf,
         &mut offsets,
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /FolioOCR /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>",
+            descendant_id, cmap_id
+        )
+        .as_bytes(),
     );
 
     let mut page_ids = Vec::with_capacity(page_images.len());
@@ -1346,7 +1457,7 @@ pub fn write_searchable_pdf(page_images: &[PathBuf], pages: &[OcrPageResult], ou
         let rgb = dyn_img.to_rgb8();
         let (pw, ph) = rgb.dimensions();
         let mut jpeg_bytes = Cursor::new(Vec::new());
-        dyn_img.write_to(&mut jpeg_bytes, ImageFormat::Jpeg)?;
+        DynamicImage::ImageRgb8(rgb).write_to(&mut jpeg_bytes, ImageFormat::Jpeg)?;
         let jpg = jpeg_bytes.into_inner();
 
         let mut img_obj = Vec::with_capacity(jpg.len() + 128);
@@ -1371,10 +1482,15 @@ pub fn write_searchable_pdf(page_images: &[PathBuf], pages: &[OcrPageResult], ou
         for line in &ocr_page.lines {
             let x_pt = (line.x0 as f32) * 72.0 / 150.0;
             let y_pt = pt_h - ((line.y1 as f32) * 72.0 / 150.0);
-            let fs_pt = (((line.y1.saturating_sub(line.y0)) as f32) * 72.0 / 150.0).clamp(6.0, 48.0);
-            let hex: String = line.text.encode_utf16().map(|u| format!("{:04X}", u)).collect();
+            let fs_pt =
+                (((line.y1.saturating_sub(line.y0)) as f32) * 72.0 / 150.0).clamp(6.0, 48.0);
+            let hex: String = line
+                .text
+                .chars()
+                .map(|ch| format!("{:04X}", char_to_cid[&ch]))
+                .collect();
             content.push_str(&format!(
-                "/F1 {:.1} Tf\n1 0 0 1 {:.2} {:.2} Tm\n<FEFF{}> Tj\n",
+                "/F1 {:.1} Tf\n1 0 0 1 {:.2} {:.2} Tm\n<{}> Tj\n",
                 fs_pt,
                 x_pt.max(0.0),
                 y_pt.max(0.0),
@@ -1445,6 +1561,15 @@ mod tests {
     use std::io::Read;
 
     #[test]
+    fn test_empty_text_exports_are_rejected_but_figure_exports_are_allowed() {
+        assert!(ensure_ocr_content(0, 0, "纯文本").is_err());
+        assert!(ensure_ocr_content(0, 0, "Word").is_err());
+        assert!(ensure_ocr_content(0, 0, "可搜索 PDF").is_err());
+        assert!(ensure_ocr_content(2, 0, "纯文本").is_ok());
+        assert!(ensure_ocr_content(0, 1, "Markdown").is_ok());
+    }
+
+    #[test]
     fn test_connected_boxes_and_ctc_decode() {
         let mut prob = vec![0.0f32; 64 * 32];
         for y in 6..16 {
@@ -1482,6 +1607,37 @@ mod tests {
         let cols = split_columns_xy_cut(&lines, 820);
         assert_eq!(cols.len(), 3, "expected title + left column + right column");
 
+        let mut interleaved_lines = vec![
+            OcrLine { x0: 60, y0: 20, x1: 760, y1: 60, text: "页面标题".into(), score: 0.99 },
+            OcrLine { x0: 60, y0: 100, x1: 350, y1: 126, text: "左上1".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 140, x1: 350, y1: 166, text: "左上2".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 180, x1: 350, y1: 206, text: "左上3".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 100, x1: 760, y1: 126, text: "右上1".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 140, x1: 760, y1: 166, text: "右上2".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 180, x1: 760, y1: 206, text: "右上3".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 230, x1: 760, y1: 270, text: "跨栏正文".into(), score: 0.99 },
+            OcrLine { x0: 60, y0: 300, x1: 350, y1: 326, text: "左下1".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 340, x1: 350, y1: 366, text: "左下2".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 380, x1: 350, y1: 406, text: "左下3".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 300, x1: 760, y1: 326, text: "右下1".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 340, x1: 760, y1: 366, text: "右下2".into(), score: 0.97 },
+            OcrLine { x0: 480, y0: 380, x1: 760, y1: 406, text: "右下3".into(), score: 0.97 },
+            OcrLine { x0: 60, y0: 430, x1: 760, y1: 470, text: "页尾通栏".into(), score: 0.99 },
+        ];
+        interleaved_lines.reverse();
+        let groups = split_columns_xy_cut(&interleaved_lines, 820);
+        let reading_order: Vec<_> = groups
+            .iter()
+            .flat_map(|group| group.iter().map(|line| line.text.as_str()))
+            .collect();
+        assert_eq!(
+            reading_order,
+            [
+                "页面标题", "左上1", "左上2", "左上3", "右上1", "右上2", "右上3", "跨栏正文",
+                "左下1", "左下2", "左下3", "右下1", "右下2", "右下3", "页尾通栏"
+            ]
+        );
+
         let table_page = OcrPageResult {
             width: 820,
             height: 1100,
@@ -1510,6 +1666,76 @@ mod tests {
         let md_txt = fs::read_to_string(&tmp_md).unwrap();
         assert!(md_txt.contains("| 引擎 | 状态 | 说明 |"));
         let _ = fs::remove_file(&tmp_md);
+    }
+
+    #[test]
+    fn test_searchable_pdf_maps_chinese_text_and_rgb_encodes_gray_scans() {
+        let temp_stem = format!("folio_searchable_pdf_test_{}", std::process::id());
+        let temp_dir = std::env::temp_dir();
+        let image_path = temp_dir.join(format!("{}.png", temp_stem));
+        let pdf_path = temp_dir.join(format!("{}.pdf", temp_stem));
+        let gray = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(32, 32, image::Luma([127])));
+        gray.save_with_format(&image_path, ImageFormat::Png).unwrap();
+
+        let page = OcrPageResult {
+            width: 32,
+            height: 32,
+            lines: vec![OcrLine {
+                x0: 1,
+                y0: 1,
+                x1: 20,
+                y1: 10,
+                text: "中文".into(),
+                score: 0.99,
+            }],
+            figures: Vec::new(),
+        };
+        write_searchable_pdf(&[image_path.clone()], &[page], &pdf_path).expect("write searchable PDF");
+        let pdf = fs::read(&pdf_path).unwrap();
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        assert!(pdf_text.contains("/Subtype /Type0"));
+        assert!(pdf_text.contains("/Encoding /Identity-H"));
+        assert!(pdf_text.contains("/ToUnicode"));
+        assert!(pdf_text.contains("<0001> <4E2D>"));
+        assert!(pdf_text.contains("<0002> <6587>"));
+        assert!(pdf_text.contains("<00010002> Tj"));
+        assert!(!pdf_text.contains("<FEFF"));
+
+        let image_dict_start = pdf_text.find("/Subtype /Image").unwrap();
+        let image_dict = &pdf_text[image_dict_start..];
+        let length_start = image_dict.find("/Length ").unwrap() + "/Length ".len();
+        let length_end = image_dict[length_start..].find(" >>").unwrap() + length_start;
+        let jpeg_length: usize = image_dict[length_start..length_end].parse().unwrap();
+        let stream_start = image_dict.find("stream\n").unwrap() + "stream\n".len() + image_dict_start;
+        let jpeg = &pdf[stream_start..stream_start + jpeg_length];
+        assert_eq!(jpeg_component_count(jpeg), Some(3), "gray scans must be encoded as RGB JPEG");
+
+        let _ = fs::remove_file(image_path);
+        let _ = fs::remove_file(pdf_path);
+    }
+
+    fn jpeg_component_count(jpeg: &[u8]) -> Option<u8> {
+        let mut offset = 2;
+        while offset + 4 < jpeg.len() {
+            if jpeg[offset] != 0xff {
+                offset += 1;
+                continue;
+            }
+            while offset < jpeg.len() && jpeg[offset] == 0xff {
+                offset += 1;
+            }
+            let marker = *jpeg.get(offset)?;
+            offset += 1;
+            if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+                continue;
+            }
+            let segment_length = u16::from_be_bytes([*jpeg.get(offset)?, *jpeg.get(offset + 1)?]) as usize;
+            if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+                return jpeg.get(offset + 7).copied();
+            }
+            offset += segment_length;
+        }
+        None
     }
 
     #[test]
