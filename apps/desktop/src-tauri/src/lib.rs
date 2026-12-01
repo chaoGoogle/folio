@@ -1153,7 +1153,15 @@ async fn cmd_ocr_images(app: tauri::AppHandle, req: OcrImagesCmdReq) -> IpcRespo
             }
         }
         let in_paths: Vec<PathBuf> = req.inputs.iter().map(PathBuf::from).collect();
-        let out_pb = PathBuf::from(&req.output);
+        let target_ext = match req.format.trim().to_ascii_lowercase().as_str() {
+            "md" | "markdown" => "md",
+            "txt" | "text" => "txt",
+            _ => "docx",
+        };
+        let mut out_pb = PathBuf::from(&req.output);
+        if out_pb.extension().and_then(|e| e.to_str()).map(|e| !e.eq_ignore_ascii_case(target_ext)).unwrap_or(true) {
+            out_pb.set_extension(target_ext);
+        }
         let app_prog = app.clone();
         let res = match plugins::run_native_ocr_images(&in_paths, &out_pb, &req.format, &settings.pp_device, move |percent, message| {
             let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
@@ -1195,7 +1203,10 @@ async fn cmd_pdf_to_searchable_pdf(app: tauri::AppHandle, req: PathPairReq) -> I
             }
         }
         let in_pb = PathBuf::from(&req.input);
-        let out_pb = PathBuf::from(&req.output);
+        let mut out_pb = PathBuf::from(&req.output);
+        if out_pb.extension().and_then(|e| e.to_str()).map(|e| !e.eq_ignore_ascii_case("md")).unwrap_or(true) {
+            out_pb.set_extension("md");
+        }
         let app_prog = app.clone();
         let res = match plugins::run_native_ocr_searchable_pdf(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
             let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));

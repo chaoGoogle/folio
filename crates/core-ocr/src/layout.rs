@@ -474,15 +474,19 @@ pub fn render_structured_table_docx(table: &StructuredTable) -> String {
     let col_w = (9000 / total_cols).max(700);
     let mut xml = String::with_capacity(2048);
     xml.push_str(
-        "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblBorders>\
+        "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>\
          <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
          <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
          <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
          <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
          <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
          <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-         </w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>",
+         </w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>",
     );
+    for _ in 0..total_cols {
+        xml.push_str(&format!("<w:gridCol w:w=\"{}\"/>", col_w));
+    }
+    xml.push_str("</w:tblGrid>");
 
     // 跟踪每列剩余跨行数（用于自动输出 `<w:vMerge/>` 续接单元格）
     let mut active_vmerge = vec![0usize; total_cols];
@@ -562,7 +566,7 @@ pub fn render_structured_table_docx(table: &StructuredTable) -> String {
     xml
 }
 
-/// 将 `StructuredTable` 渲染为标准 Markdown 表格。
+/// 将 `StructuredTable` 渲染为标准 Markdown 表格（同步跟踪 `rowspan` 占位列，防止后续行左移错位）。
 pub fn render_structured_table_markdown(table: &StructuredTable) -> String {
     let total_cols = table
         .rows
@@ -572,23 +576,45 @@ pub fn render_structured_table_markdown(table: &StructuredTable) -> String {
         .unwrap_or(1)
         .max(1);
     let mut md = String::new();
+    let mut active_vmerge = vec![0usize; total_cols];
+
     for (ri, row) in table.rows.iter().enumerate() {
         md.push('|');
-        let mut emitted = 0usize;
+        let mut col_cursor = 0usize;
         for cell in row {
+            while col_cursor < total_cols && active_vmerge[col_cursor] > 0 {
+                md.push_str(" |");
+                active_vmerge[col_cursor] -= 1;
+                col_cursor += 1;
+            }
+            if col_cursor >= total_cols {
+                break;
+            }
+            let span = cell.colspan.max(1).min(total_cols - col_cursor);
+            let rspan = cell.rowspan.max(1);
+            if rspan > 1 {
+                for offset in 0..span {
+                    if col_cursor + offset < total_cols {
+                        active_vmerge[col_cursor + offset] = rspan - 1;
+                    }
+                }
+            }
             let txt = cell.text.replace('|', "\\|");
             md.push_str(&format!(" {} |", txt));
-            emitted += 1;
-            for _ in 1..cell.colspan.max(1) {
-                if emitted < total_cols {
+            col_cursor += 1;
+            for _ in 1..span {
+                if col_cursor < total_cols {
                     md.push_str(" |");
-                    emitted += 1;
+                    col_cursor += 1;
                 }
             }
         }
-        while emitted < total_cols {
+        while col_cursor < total_cols {
+            if active_vmerge[col_cursor] > 0 {
+                active_vmerge[col_cursor] -= 1;
+            }
             md.push_str(" |");
-            emitted += 1;
+            col_cursor += 1;
         }
         md.push('\n');
         if ri == 0 {

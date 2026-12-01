@@ -1277,6 +1277,9 @@ async function runTool(action: string) {
     if (!output) {
       output = inputs[0].replace(/\.[^.\\/]+$/, "") + `_OCR识别.${format}`;
       setVal("conv-img-ocr-output", output);
+    } else if (/\.(docx|md|txt)$/i.test(output) && !output.toLowerCase().endsWith(`.${format}`)) {
+      output = output.replace(/\.(docx|md|txt)$/i, `.${format}`);
+      setVal("conv-img-ocr-output", output);
     }
     const res = await runWithProgress("result-convert", "正在通过原生 ONNX DirectML 引擎识别图片…", () =>
       callIpc("cmd_ocr_images", { inputs, output, format })
@@ -1623,6 +1626,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
     usePpToggle.addEventListener("change", syncPpRow);
     syncPpRow();
+  }
+  const imgOcrFmtEl = document.getElementById("conv-img-ocr-format") as HTMLSelectElement | null;
+  if (imgOcrFmtEl) {
+    imgOcrFmtEl.addEventListener("change", () => {
+      const fmt = imgOcrFmtEl.value || "docx";
+      const curOut = val("conv-img-ocr-output");
+      if (curOut && /\.(docx|md|txt)$/i.test(curOut)) {
+        setVal("conv-img-ocr-output", curOut.replace(/\.(docx|md|txt)$/i, `.${fmt}`));
+      }
+    });
   }
   const convPpDeviceSel = document.getElementById("conv-p2w-pp-device") as HTMLSelectElement | null;
   if (convPpDeviceSel) {

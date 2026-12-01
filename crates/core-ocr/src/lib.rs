@@ -1348,10 +1348,13 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                         let img_idx = media_files.len() + 1;
                         let rid = format!("rIdImg{}", img_idx);
                         let fname = format!("img_{}.png", img_idx);
-                        let max_w_emu = 5_100_000u64;
-                        let scale = (max_w_emu as f64) / (fig.width_px.max(1) as f64 * 9525.0).max(max_w_emu as f64);
-                        let w_emu = ((fig.width_px as f64 * 9525.0 * scale) as u64).clamp(600_000, max_w_emu);
-                        let h_emu = ((fig.height_px as f64 * 9525.0 * scale) as u64).clamp(400_000, 6_500_000);
+                        let max_w_emu = 5_100_000.0f64;
+                        let max_h_emu = 6_400_000.0f64;
+                        let raw_w = fig.width_px.max(1) as f64 * 9525.0;
+                        let raw_h = fig.height_px.max(1) as f64 * 9525.0;
+                        let scale = (max_w_emu / raw_w).min(max_h_emu / raw_h).min(1.0);
+                        let w_emu = (raw_w * scale).round().max(400_000.0) as u64;
+                        let h_emu = (raw_h * scale).round().max(300_000.0) as u64;
                         body_xml.push_str(&build_docx_image_paragraph(&rid, img_idx, w_emu, h_emu));
                         media_files.push((rid, fname, fig.png_bytes.clone()));
                     }
@@ -1547,10 +1550,13 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                 let img_idx = media_files.len() + 1;
                 let rid = format!("rIdImg{}", img_idx);
                 let fname = format!("img_{}.png", img_idx);
-                let max_w_emu = 5_100_000u64;
-                let scale = (max_w_emu as f64) / (fig.width_px.max(1) as f64 * 9525.0).max(max_w_emu as f64);
-                let w_emu = ((fig.width_px as f64 * 9525.0 * scale) as u64).clamp(600_000, max_w_emu);
-                let h_emu = ((fig.height_px as f64 * 9525.0 * scale) as u64).clamp(400_000, 6_500_000);
+                let max_w_emu = 5_100_000.0f64;
+                let max_h_emu = 6_400_000.0f64;
+                let raw_w = fig.width_px.max(1) as f64 * 9525.0;
+                let raw_h = fig.height_px.max(1) as f64 * 9525.0;
+                let scale = (max_w_emu / raw_w).min(max_h_emu / raw_h).min(1.0);
+                let w_emu = (raw_w * scale).round().max(400_000.0) as u64;
+                let h_emu = (raw_h * scale).round().max(300_000.0) as u64;
                 body_xml.push_str(&build_docx_image_paragraph(&rid, img_idx, w_emu, h_emu));
                 media_files.push((rid, fname, fig.png_bytes.clone()));
             }
@@ -1661,6 +1667,7 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
             .cloned()
             .collect();
         let mut md_tbl_emitted = vec![false; page.tables.len()];
+        let mut md_fig_emitted = vec![false; page.figures.len()];
 
         for col in split_columns_xy_cut(&non_table_lines, page.width) {
             let raw_rows = group_lines_into_rows(&col);
@@ -1671,6 +1678,25 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
                 .collect();
             let mut i = 0usize;
             while i < rows.len() {
+                let cur_y = rows[i][0].y0;
+                for (ti, st) in page.tables.iter().enumerate() {
+                    if !md_tbl_emitted[ti] && st.y0 <= cur_y {
+                        md_tbl_emitted[ti] = true;
+                        md.push_str(&layout::render_structured_table_markdown(st));
+                    }
+                }
+                for (fi, fig) in page.figures.iter().enumerate() {
+                    if !md_fig_emitted[fi] && fig.y0 <= cur_y {
+                        md_fig_emitted[fi] = true;
+                        fig_count += 1;
+                        let _ = fs::create_dir_all(&assets_dir);
+                        let fname = format!("img_{:03}.png", fig_count);
+                        let fpath = assets_dir.join(&fname);
+                        if fs::write(&fpath, &fig.png_bytes).is_ok() {
+                            md.push_str(&format!("![插图 {}]({}/{})\n\n", fig_count, assets_folder_name, fname));
+                        }
+                    }
+                }
                 if rows[i].len() >= 2 && i + 1 < rows.len() && rows[i + 1].len() >= 2 {
                     let start = i;
                     let mut end = i;
@@ -1722,13 +1748,16 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
                 md.push_str(&layout::render_structured_table_markdown(st));
             }
         }
-        for fig in &page.figures {
-            fig_count += 1;
-            let _ = fs::create_dir_all(&assets_dir);
-            let fname = format!("img_{:03}.png", fig_count);
-            let fpath = assets_dir.join(&fname);
-            if fs::write(&fpath, &fig.png_bytes).is_ok() {
-                md.push_str(&format!("![插图 {}]({}/{})\n\n", fig_count, assets_folder_name, fname));
+        for (fi, fig) in page.figures.iter().enumerate() {
+            if !md_fig_emitted[fi] {
+                md_fig_emitted[fi] = true;
+                fig_count += 1;
+                let _ = fs::create_dir_all(&assets_dir);
+                let fname = format!("img_{:03}.png", fig_count);
+                let fpath = assets_dir.join(&fname);
+                if fs::write(&fpath, &fig.png_bytes).is_ok() {
+                    md.push_str(&format!("![插图 {}]({}/{})\n\n", fig_count, assets_folder_name, fname));
+                }
             }
         }
     }

@@ -450,44 +450,52 @@ fn fix_overflowing_tables_xml(xml: &str, max_w_twips: i64) -> (String, usize) {
     (out, fixed)
 }
 
-/// 扫描并按原宽高比缩放超出页面版心宽度的 `<wp:extent>` / `<a:ext>` 嵌入图片尺寸。
+/// 扫描每个 `<w:drawing>...</w:drawing>`，按原宽高比同步缩放超宽图片的 `<wp:extent>` 与内部 `<a:ext>`，
+/// 彻底避免仅缩小外框导致 Word 中图片被裁切一半。
 fn fix_overflowing_images_xml(xml: &str, max_w_emu: i64) -> (String, usize) {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     let mut fixed = 0usize;
 
-    while let Some(pos) = rest.find("<wp:extent ") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos..];
-        let Some(end_tag) = after.find('>') else {
+    while let Some(d_start) = rest.find("<w:drawing>") .or_else(|| rest.find("<w:drawing ")) {
+        out.push_str(&rest[..d_start]);
+        let after = &rest[d_start..];
+        let Some(d_end_rel) = after.find("</w:drawing>") else {
             out.push_str(after);
             return (out, fixed);
         };
-        let tag = &after[..=end_tag];
-        let cx_opt = tag.find("cx=\"").and_then(|p| {
-            let s = &tag[p + 4..];
-            s.find('"').and_then(|e| s[..e].parse::<i64>().ok())
-        });
-        let cy_opt = tag.find("cy=\"").and_then(|p| {
-            let s = &tag[p + 4..];
-            s.find('"').and_then(|e| s[..e].parse::<i64>().ok())
-        });
-        if let (Some(cx), Some(cy)) = (cx_opt, cy_opt) {
-            if cx > (max_w_emu as f64 * 1.02) as i64 && cy > 0 {
-                let scale = (max_w_emu as f64) / (cx as f64);
-                let new_cx = max_w_emu;
-                let new_cy = ((cy as f64) * scale).round().max(100_000.0) as i64;
-                let replaced = tag
-                    .replace(&format!("cx=\"{}\"", cx), &format!("cx=\"{}\"", new_cx))
-                    .replace(&format!("cy=\"{}\"", cy), &format!("cy=\"{}\"", new_cy));
-                out.push_str(&replaced);
-                fixed += 1;
-                rest = &after[end_tag + 1..];
-                continue;
+        let d_end = d_end_rel + "</w:drawing>".len();
+        let drawing = &after[..d_end];
+
+        // 仅处理内含 <wp:extent cx="..." cy="..."/> 且宽度超出页面版心的图片
+        let mut updated = drawing.to_string();
+        if let Some(epos) = drawing.find("<wp:extent ") {
+            if let Some(etag_end) = drawing[epos..].find('>') {
+                let etag = &drawing[epos..=epos + etag_end];
+                let cx_opt = etag.find("cx=\"").and_then(|p| {
+                    let s = &etag[p + 4..];
+                    s.find('"').and_then(|e| s[..e].parse::<i64>().ok())
+                });
+                let cy_opt = etag.find("cy=\"").and_then(|p| {
+                    let s = &etag[p + 4..];
+                    s.find('"').and_then(|e| s[..e].parse::<i64>().ok())
+                });
+                if let (Some(cx), Some(cy)) = (cx_opt, cy_opt) {
+                    if cx > (max_w_emu as f64 * 1.02) as i64 && cy > 0 {
+                        let scale = (max_w_emu as f64) / (cx as f64);
+                        let new_cx = max_w_emu;
+                        let new_cy = ((cy as f64) * scale).round().max(100_000.0) as i64;
+                        // 同步替换该 drawing 块内所有匹配的 cx/cy（包含 <wp:extent> 与 <a:ext>）
+                        updated = updated
+                            .replace(&format!("cx=\"{}\"", cx), &format!("cx=\"{}\"", new_cx))
+                            .replace(&format!("cy=\"{}\"", cy), &format!("cy=\"{}\"", new_cy));
+                        fixed += 1;
+                    }
+                }
             }
         }
-        out.push_str(tag);
-        rest = &after[end_tag + 1..];
+        out.push_str(&updated);
+        rest = &after[d_end..];
     }
     out.push_str(rest);
     (out, fixed)
