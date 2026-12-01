@@ -1250,16 +1250,23 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
             let res = match plugins::run_native_ocr_pdf_to_markdown(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
                 let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
             }) {
-                Ok(s) => IpcResponse::success(core_convert::PdfToMarkdownResult {
-                    output_path: out_pb.clone(),
-                    pages_exported: s.page_count,
-                    characters_exported: s.line_count * 12,
-                    images_extracted: s.figure_count,
-                    assets_dir: s.assets_dir,
-                }),
+                Ok(s) => {
+                    let md_text = std::fs::read_to_string(&out_pb).unwrap_or_default();
+                    let char_cnt = md_text.chars().count();
+                    IpcResponse::success(core_convert::PdfToMarkdownResult {
+                        markdown: md_text,
+                        total_pages: s.page_count,
+                        extracted_pages: s.page_count,
+                        char_count: char_cnt,
+                    })
+                }
                 Err(e) => IpcResponse::fail(e),
             };
-            let summary = res.data.as_ref().map(|r| format!("OCR 导出 {} 页为 Markdown（提取 {} 幅插图）", r.pages_exported, r.images_extracted)).unwrap_or_default();
+            let summary = res
+                .data
+                .as_ref()
+                .map(|r| format!("原生 OCR 导出 {} 页为 Markdown（共 {} 字）", r.extracted_pages, r.char_count))
+                .unwrap_or_default();
             record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &res, summary);
             return res;
         }
@@ -1280,7 +1287,7 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
         };
         let res = match x2t_res {
             Some(r) => IpcResponse::success(r),
-            None => ipc_pdf_to_markdown(req),
+            None => ipc_pdf_to_markdown(PathPairReq { input: req.input, output: req.output }),
         };
         let summary = res
             .data
