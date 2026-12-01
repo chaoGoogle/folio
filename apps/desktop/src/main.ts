@@ -1127,7 +1127,7 @@ async function runTool(action: string) {
     }
 
     let curPct = 4;
-    let curLabel = "正在启动原生 ONNX 深度 OCR 引擎（DirectML 全显卡加速）…";
+    let curLabel = "正在执行 ONLYOFFICE x2t 高保真主转换（扫描件/乱码自动触发原生 OCR 优化）…";
     let curSysLine = "正在读取本机 CPU / 内存 / GPU 状态…";
     let finished = false;
     let sysInFlight = false;

@@ -769,12 +769,26 @@ pub fn detect_non_text_figures(img: &DynamicImage, text_boxes: &[[u32; 4]]) -> V
     let gh = ((orig_h as f32 * gw as f32 / orig_w as f32).round() as u32).clamp(40, 320);
     let small = img.resize_exact(gw, gh, FilterType::Triangle).to_rgb8();
 
+    // 自适应估算页面纸张背景亮度（85% 分位数），避免略带灰度的扫描纸张整页被误判为插图
+    let mut lumas: Vec<u8> = Vec::with_capacity((gw * gh) as usize);
+    for y in 0..gh {
+        for x in 0..gw {
+            let p = small.get_pixel(x, y);
+            let luma = ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8;
+            lumas.push(luma);
+        }
+    }
+    lumas.sort_unstable();
+    let bg_luma = lumas.get(lumas.len() * 85 / 100).copied().unwrap_or(250).max(180);
+    let dark_thresh = bg_luma.saturating_sub(28);
+
     let mut mask = vec![false; (gw * gh) as usize];
     for y in 0..gh {
         for x in 0..gw {
             let p = small.get_pixel(x, y);
-            // 非白底前景像素（彩色图、照片、流程图或深色块）
-            let is_fg = p[0] < 238 || p[1] < 238 || p[2] < 238;
+            let luma = ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8;
+            let sat = p[0].max(p[1]).max(p[2]).saturating_sub(p[0].min(p[1]).min(p[2]));
+            let is_fg = luma < dark_thresh || sat >= 28;
             mask[(y * gw + x) as usize] = is_fg;
         }
     }
@@ -835,8 +849,22 @@ pub fn detect_non_text_figures(img: &DynamicImage, text_boxes: &[[u32; 4]]) -> V
             let bh = max_y - min_y + 1;
             let area = bw * bh;
             let fill_ratio = fg_cnt as f32 / area.max(1) as f32;
-            // 仅保留面积显著、非细表格边框线的真实插图/图表区域
-            if bw >= 22 && bh >= 16 && fill_ratio >= 0.18 && area < ((gw * gh) as usize * 85 / 100) {
+            // 仅保留面积显著、且具有真实视觉对比度（非纯灰底/细边框）的真实插图/图表区域
+            let mut luma_sum = 0.0f64;
+            let mut luma_sq = 0.0f64;
+            let mut sample_n = 0usize;
+            for sy_i in min_y..=max_y {
+                for sx_i in min_x..=max_x {
+                    let p = small.get_pixel(sx_i as u32, sy_i as u32);
+                    let lv = p[0] as f64 * 0.299 + p[1] as f64 * 0.587 + p[2] as f64 * 0.114;
+                    luma_sum += lv;
+                    luma_sq += lv * lv;
+                    sample_n += 1;
+                }
+            }
+            let mean_l = luma_sum / sample_n.max(1) as f64;
+            let std_l = (luma_sq / sample_n.max(1) as f64 - mean_l * mean_l).max(0.0).sqrt();
+            if bw >= 24 && bh >= 18 && fill_ratio >= 0.20 && std_l >= 14.0 && area < ((gw * gh) as usize * 80 / 100) {
                 let ox0 = ((min_x as f32 / sx).floor() as u32).min(orig_w.saturating_sub(1));
                 let oy0 = ((min_y as f32 / sy).floor() as u32).min(orig_h.saturating_sub(1));
                 let ox1 = (((max_x + 1) as f32 / sx).ceil() as u32).min(orig_w);
@@ -875,7 +903,8 @@ pub fn split_columns_xy_cut(lines: &[OcrLine], page_width: u32) -> Vec<Vec<OcrLi
         .iter()
         .filter(|l| (l.x1.saturating_sub(l.x0)) as f32 <= page_width as f32 * 0.48)
         .collect();
-    if narrow.len() < 6 {
+    // 要求窄行数量足够且占页面总行数至少 55%，避免单栏正文里夹带两列表格时被误判为双栏排版
+    if narrow.len() < 6 || narrow.len() * 100 < lines.len() * 55 {
         return vec![lines.to_vec()];
     }
 
@@ -1052,7 +1081,122 @@ fn build_docx_image_paragraph(rel_id: &str, doc_pr_id: usize, width_emu: u64, he
     )
 }
 
-/// 将多页 OCR 版面结果（含多栏排序、跨列合并单元格表格与裁切插图）写出为标准 `.docx` 文档。
+/// 按中英文排版习惯智能拼接相邻 OCR 文本片段（中文字符间不插入多余空格，英文单词间补空格）。
+fn join_text_fragments(left: &str, right: &str) -> String {
+    let l = left.trim_end();
+    let r = right.trim_start();
+    if l.is_empty() {
+        return r.to_string();
+    }
+    if r.is_empty() {
+        return l.to_string();
+    }
+    let last_c = l.chars().last().unwrap_or(' ');
+    let first_c = r.chars().next().unwrap_or(' ');
+    let need_space = last_c.is_ascii_alphanumeric() && first_c.is_ascii_alphanumeric();
+    if need_space {
+        format!("{} {}", l, r)
+    } else {
+        format!("{}{}", l, r)
+    }
+}
+
+/// 将同一视觉行内水平间距较小的相邻碎框合并为连续文本块，仅保留存在明显列间距的独立单元格。
+fn merge_adjacent_row_fragments(row: &[&OcrLine]) -> Vec<OcrLine> {
+    if row.is_empty() {
+        return Vec::new();
+    }
+    let avg_h = row
+        .iter()
+        .map(|l| l.y1.saturating_sub(l.y0).max(12) as f32)
+        .sum::<f32>()
+        / row.len() as f32;
+    let merge_gap = (avg_h * 1.55).max(18.0) as u32;
+
+    let mut merged: Vec<OcrLine> = Vec::with_capacity(row.len());
+    for line in row {
+        if let Some(prev) = merged.last_mut() {
+            let gap = line.x0.saturating_sub(prev.x1);
+            if gap <= merge_gap {
+                prev.x0 = prev.x0.min(line.x0);
+                prev.y0 = prev.y0.min(line.y0);
+                prev.x1 = prev.x1.max(line.x1);
+                prev.y1 = prev.y1.max(line.y1);
+                prev.text = join_text_fragments(&prev.text, &line.text);
+                prev.score = (prev.score + line.score) * 0.5;
+                continue;
+            }
+        }
+        merged.push((*line).clone());
+    }
+    merged
+}
+
+/// 判断文本行是否以常见列表/条款序号开头（用于决定是否强制另起新段）。
+fn starts_with_list_marker(text: &str) -> bool {
+    let t = text.trim_start();
+    if t.starts_with('•')
+        || t.starts_with('·')
+        || t.starts_with("- ")
+        || t.starts_with("* ")
+        || t.starts_with('（')
+        || t.starts_with('(')
+        || t.starts_with('第')
+    {
+        return true;
+    }
+    let mut chars = t.chars();
+    if let Some(first) = chars.next() {
+        if first.is_ascii_digit() {
+            for ch in chars.take(3) {
+                if matches!(ch, '.' | '、' | ')' | '）') {
+                    return true;
+                }
+                if !ch.is_ascii_digit() {
+                    break;
+                }
+            }
+        }
+        if "一二三四五六七八九十".contains(first) {
+            if let Some(sec) = t.chars().nth(1) {
+                if matches!(sec, '、' | '.' | '．') {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 判断连续多列行块是否满足真实表格的垂直紧密度与列对齐特征，避免普通分散文本被误判为表格。
+fn is_aligned_table_block(rows: &[Vec<OcrLine>], page_width: u32, median_h: f32) -> bool {
+    if rows.len() < 2 {
+        return false;
+    }
+    let max_row_gap = (median_h * 2.6).max(36.0) as u32;
+    for pair in rows.windows(2) {
+        let prev_y1 = pair[0].iter().map(|c| c.y1).max().unwrap_or(0);
+        let cur_y0 = pair[1].iter().map(|c| c.y0).min().unwrap_or(0);
+        if cur_y0.saturating_sub(prev_y1) > max_row_gap {
+            return false;
+        }
+    }
+    if rows.len() >= 3 {
+        return true;
+    }
+    let align_tol = ((page_width as f32 * 0.16).max(40.0)) as u32;
+    let mut aligned_cols = 0usize;
+    let first = &rows[0];
+    let second = &rows[1];
+    for c1 in first {
+        if second.iter().any(|c2| c1.x0.abs_diff(c2.x0) <= align_tol) {
+            aligned_cols += 1;
+        }
+    }
+    aligned_cols >= 2
+}
+
+/// 将多页 OCR 版面结果（含多栏排序、同行碎框合并、智能中文段落回流、对齐/缩进与真实表格重建）写出为标准 `.docx` 文档。
 pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Result<usize> {
     if let Some(parent) = out_docx.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1077,7 +1221,24 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
         let mut fig_emitted = vec![false; page.figures.len()];
 
         for col_lines in columns {
-            let rows = group_lines_into_rows(&col_lines);
+            let raw_rows = group_lines_into_rows(&col_lines);
+            let rows: Vec<Vec<OcrLine>> = raw_rows
+                .iter()
+                .map(|r| merge_adjacent_row_fragments(r))
+                .filter(|r| !r.is_empty())
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+
+            // 估算当前栏的基准左右页边距，用于判断居中、右对齐、首行缩进与行尾是否折行
+            let mut left_xs: Vec<u32> = rows.iter().map(|r| r[0].x0).collect();
+            let mut right_xs: Vec<u32> = rows.iter().map(|r| r.last().map(|l| l.x1).unwrap_or(0)).collect();
+            left_xs.sort_unstable();
+            right_xs.sort_unstable();
+            let col_left_x = left_xs.get(left_xs.len() / 5).copied().unwrap_or(0);
+            let col_right_x = right_xs.get((right_xs.len() * 4) / 5).copied().unwrap_or(page.width);
+
             let mut i = 0usize;
             while i < rows.len() {
                 let cur_y = rows[i][0].y0;
@@ -1088,7 +1249,7 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                         let img_idx = media_files.len() + 1;
                         let rid = format!("rIdImg{}", img_idx);
                         let fname = format!("img_{}.png", img_idx);
-                        let max_w_emu = 5_100_000u64; // ~5.58 inches
+                        let max_w_emu = 5_100_000u64;
                         let scale = (max_w_emu as f64) / (fig.width_px.max(1) as f64 * 9525.0).max(max_w_emu as f64);
                         let w_emu = ((fig.width_px as f64 * 9525.0 * scale) as u64).clamp(600_000, max_w_emu);
                         let h_emu = ((fig.height_px as f64 * 9525.0 * scale) as u64).clamp(400_000, 6_500_000);
@@ -1097,70 +1258,173 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                     }
                 }
 
-                // 连续多行包含 >= 2 列时，构建支持跨列合并（gridSpan）的标准 Word 表格
+                // 仅在连续多行包含真正列间距且满足列对齐/紧密度时构建 Word 表格
                 if rows[i].len() >= 2 && i + 1 < rows.len() && rows[i + 1].len() >= 2 {
                     let start = i;
-                    while i < rows.len() && rows[i].len() >= 2 {
-                        i += 1;
+                    let mut end = i;
+                    while end < rows.len() && rows[end].len() >= 2 {
+                        end += 1;
                     }
-                    let tbl_rows = &rows[start..i];
-                    let max_cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(2);
-                    table_count += 1;
-                    body_xml.push_str(
-                        "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblBorders>\
-                         <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                         <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                         <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                         <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                         <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                         <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                         </w:tblBorders></w:tblPr>",
-                    );
-                    let col_w = (9000 / max_cols.max(1)).max(800);
-                    for r in tbl_rows {
-                        body_xml.push_str("<w:tr>");
-                        let r_len = r.len();
-                        for (c_idx, cell) in r.iter().enumerate() {
-                            let span = if c_idx + 1 == r_len && r_len < max_cols {
-                                max_cols - c_idx
-                            } else {
-                                1
-                            };
-                            let span_xml = if span > 1 {
-                                format!("<w:gridSpan w:val=\"{}\"/>", span)
-                            } else {
-                                String::new()
-                            };
-                            body_xml.push_str(&format!(
-                                "<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/>{}</w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p></w:tc>",
-                                col_w * span,
-                                span_xml,
-                                xml_escape(&cell.text)
-                            ));
+                    let tbl_rows = &rows[start..end];
+                    if is_aligned_table_block(tbl_rows, page.width, median_h) {
+                        i = end;
+                        let max_cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(2);
+                        table_count += 1;
+                        body_xml.push_str(
+                            "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblBorders>\
+                             <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                             <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                             <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                             <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                             <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                             <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+                             </w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>",
+                        );
+                        let col_w = (9000 / max_cols.max(1)).max(800);
+                        for (r_idx, r) in tbl_rows.iter().enumerate() {
+                            body_xml.push_str("<w:tr>");
+                            let r_len = r.len();
+                            let is_header = r_idx == 0;
+                            for (c_idx, cell) in r.iter().enumerate() {
+                                let span = if c_idx + 1 == r_len && r_len < max_cols {
+                                    max_cols - c_idx
+                                } else {
+                                    1
+                                };
+                                let span_xml = if span > 1 {
+                                    format!("<w:gridSpan w:val=\"{}\"/>", span)
+                                } else {
+                                    String::new()
+                                };
+                                let shd_xml = if is_header {
+                                    "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F1F5F9\"/>"
+                                } else {
+                                    ""
+                                };
+                                let rpr_xml = if is_header {
+                                    "<w:rPr><w:b/></w:rPr>"
+                                } else {
+                                    ""
+                                };
+                                body_xml.push_str(&format!(
+                                    "<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/>{}{}</w:tcPr><w:p><w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r></w:p></w:tc>",
+                                    col_w * span,
+                                    span_xml,
+                                    shd_xml,
+                                    rpr_xml,
+                                    xml_escape(&cell.text)
+                                ));
+                            }
+                            body_xml.push_str("</w:tr>");
                         }
-                        body_xml.push_str("</w:tr>");
+                        body_xml.push_str("</w:tbl><w:p><w:pPr><w:spacing w:after=\"60\"/></w:pPr></w:p>");
+                        continue;
                     }
-                    body_xml.push_str("</w:tbl>");
+                }
+
+                // 单行或非表格行：合并为完整视觉行文本并识别标题、居中/右对齐、首行缩进与连续正文回流
+                let row = &rows[i];
+                let mut row_text = String::new();
+                for seg in row {
+                    row_text = join_text_fragments(&row_text, &seg.text);
+                }
+                let row_x0 = row[0].x0;
+                let row_x1 = row.last().map(|l| l.x1).unwrap_or(row_x0);
+                let row_w = row_x1.saturating_sub(row_x0);
+                let row_cx = (row_x0 + row_x1) / 2;
+                let avg_h = row.iter().map(|l| l.y1.saturating_sub(l.y0) as f32).sum::<f32>() / row.len().max(1) as f32;
+
+                let is_centered = row_w as f32 <= page.width as f32 * 0.72
+                    && row_cx.abs_diff(page.width / 2) <= (page.width as f32 * 0.08) as u32
+                    && row_x0 > col_left_x + (median_h * 1.6) as u32;
+                let is_right = !is_centered
+                    && row_w as f32 <= page.width as f32 * 0.50
+                    && row_x0 > page.width / 2
+                    && row_x1.abs_diff(col_right_x) <= (median_h * 2.5) as u32;
+                let is_heading = row.len() == 1 && avg_h >= median_h * 1.25 && row_text.chars().count() <= 45;
+
+                if is_heading {
+                    let sz = if avg_h >= median_h * 1.55 { 32 } else { 26 };
+                    let jc = if is_centered { "<w:jc w:val=\"center\"/>" } else { "" };
+                    body_xml.push_str(&format!(
+                        "<w:p><w:pPr>{}<w:spacing w:before=\"180\" w:after=\"90\"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val=\"{}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                        jc,
+                        sz,
+                        xml_escape(&row_text)
+                    ));
+                    i += 1;
                     continue;
                 }
 
-                let row = &rows[i];
-                let merged_text = row.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
-                let avg_h = row.iter().map(|l| l.y1.saturating_sub(l.y0) as f32).sum::<f32>() / row.len().max(1) as f32;
-                let is_heading = row.len() == 1 && avg_h >= median_h * 1.28 && merged_text.chars().count() <= 45;
-
-                if is_heading {
+                if is_centered || is_right {
+                    let jc = if is_centered { "center" } else { "right" };
                     body_xml.push_str(&format!(
-                        "<w:p><w:pPr><w:spacing w:before=\"160\" w:after=\"80\"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val=\"30\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
-                        xml_escape(&merged_text)
+                        "<w:p><w:pPr><w:jc w:val=\"{}\"/><w:spacing w:after=\"100\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                        jc,
+                        xml_escape(&row_text)
                     ));
-                } else {
-                    body_xml.push_str(&format!(
-                        "<w:p><w:pPr><w:spacing w:after=\"100\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
-                        xml_escape(&merged_text)
-                    ));
+                    i += 1;
+                    continue;
                 }
+
+                // 普通正文：向后吞并属于同一自然段的连续折行，避免每行硬断成碎段
+                let first_indented = row_x0 >= col_left_x + (median_h * 1.25) as u32 && !starts_with_list_marker(&row_text);
+                let mut para_text = row_text;
+                let mut prev_y1 = row.iter().map(|l| l.y1).max().unwrap_or(0);
+                let mut prev_x1 = row_x1;
                 i += 1;
+
+                while i < rows.len() {
+                    let next_row = &rows[i];
+                    // 遇到潜在表格、插图、大行距、标题、居中/右对齐、首行缩进或列表项时结束当前自然段
+                    if next_row.len() >= 2 && i + 1 < rows.len() && rows[i + 1].len() >= 2 {
+                        break;
+                    }
+                    let next_y0 = next_row.iter().map(|l| l.y0).min().unwrap_or(prev_y1);
+                    if page.figures.iter().enumerate().any(|(fi, f)| !fig_emitted[fi] && f.y0 <= next_y0) {
+                        break;
+                    }
+                    let v_gap = next_y0.saturating_sub(prev_y1);
+                    if v_gap > (median_h * 1.15).max(16.0) as u32 {
+                        break;
+                    }
+                    let mut next_text = String::new();
+                    for seg in next_row {
+                        next_text = join_text_fragments(&next_text, &seg.text);
+                    }
+                    let next_x0 = next_row[0].x0;
+                    let next_x1 = next_row.last().map(|l| l.x1).unwrap_or(next_x0);
+                    let next_w = next_x1.saturating_sub(next_x0);
+                    let next_cx = (next_x0 + next_x1) / 2;
+                    let next_h = next_row.iter().map(|l| l.y1.saturating_sub(l.y0) as f32).sum::<f32>() / next_row.len().max(1) as f32;
+                    let next_heading = next_row.len() == 1 && next_h >= median_h * 1.25 && next_text.chars().count() <= 45;
+                    let next_centered = next_w as f32 <= page.width as f32 * 0.72
+                        && next_cx.abs_diff(page.width / 2) <= (page.width as f32 * 0.08) as u32
+                        && next_x0 > col_left_x + (median_h * 1.6) as u32;
+                    let next_indented = next_x0 >= col_left_x + (median_h * 1.25) as u32;
+                    let prev_ended_short = prev_x1 + ((median_h * 3.5) as u32) < col_right_x
+                        && para_text.chars().last().map_or(false, |c| matches!(c, '。' | '！' | '？' | '：' | '；' | '.' | '!' | '?'));
+
+                    if next_heading || next_centered || next_indented || prev_ended_short || starts_with_list_marker(&next_text) {
+                        break;
+                    }
+
+                    para_text = join_text_fragments(&para_text, &next_text);
+                    prev_y1 = next_row.iter().map(|l| l.y1).max().unwrap_or(prev_y1);
+                    prev_x1 = next_x1;
+                    i += 1;
+                }
+
+                let ind_xml = if first_indented {
+                    "<w:ind w:firstLine=\"420\"/>"
+                } else {
+                    ""
+                };
+                body_xml.push_str(&format!(
+                    "<w:p><w:pPr><w:jc w:val=\"both\"/>{}<w:spacing w:after=\"110\" w:line=\"276\" w:lineRule=\"auto\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                    ind_xml,
+                    xml_escape(&para_text)
+                ));
             }
         }
 
@@ -1780,5 +2044,39 @@ mod tests {
         let _ = fs::remove_file(&out_docx);
         let _ = fs::remove_file(&out_md);
         let _ = fs::remove_file(&out_pdf);
+    }
+
+    #[test]
+    fn test_layout_reflow_no_false_tables_and_gray_paper_filter() {
+        // 1. 同一视觉行内水平间距较小的中文碎框应合并为正文，不误判为表格，且连续折行应回流为同一自然段且无多余空格
+        let prose_page = OcrPageResult {
+            width: 820,
+            height: 1100,
+            lines: vec![
+                OcrLine { x0: 120, y0: 100, x1: 420, y1: 124, text: "这是第一段中文正文的前半句".into(), score: 0.99 },
+                OcrLine { x0: 428, y0: 100, x1: 740, y1: 124, text: "紧接着同一行的后半句内容".into(), score: 0.99 },
+                OcrLine { x0: 80, y0: 134, x1: 410, y1: 158, text: "折行后继续叙述同一段内容".into(), score: 0.99 },
+                OcrLine { x0: 418, y0: 134, x1: 735, y1: 158, text: "并且在这里正常结束。".into(), score: 0.99 },
+            ],
+            figures: Vec::new(),
+        };
+        let tmp_docx = std::env::temp_dir().join("folio_layout_reflow_test.docx");
+        let tables = write_ocr_pages_to_docx(&[prose_page], &tmp_docx).expect("write reflow docx");
+        assert_eq!(tables, 0, "closely spaced prose fragments must not become a Word table");
+        let mut z = zip::ZipArchive::new(File::open(&tmp_docx).unwrap()).unwrap();
+        let mut xml = String::new();
+        z.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert!(
+            xml.contains("这是第一段中文正文的前半句紧接着同一行的后半句内容折行后继续叙述同一段内容并且在这里正常结束。"),
+            "wrapped Chinese prose should reflow without spurious spaces, got: {}",
+            xml
+        );
+        assert!(xml.contains("w:firstLine=\"420\""), "indented first line should preserve first-line indent");
+        let _ = fs::remove_file(&tmp_docx);
+
+        // 2. 略带灰度的扫描纸张背景（RGB 230,230,226）不应被误裁切为假插图
+        let gray_paper = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(400, 500, image::Rgb([230, 230, 226])));
+        let figs = detect_non_text_figures(&gray_paper, &[]);
+        assert!(figs.is_empty(), "uniform gray scan paper must produce 0 fake figures");
     }
 }

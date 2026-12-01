@@ -1336,8 +1336,71 @@ async fn cmd_pdf_to_docx(
         let in_pb = PathBuf::from(&req.input);
         let out_pb = PathBuf::from(&req.output);
 
-        // 路径 A：用户开启深度 OCR -> 直接走纯 Rust + ONNX Runtime (DirectML/CPU) 原生离线引擎
+        // 路径 A：先走 ONLYOFFICE x2t 高保真主转换 + 质量体检；仅当检测到扫描件/图片型/乱码/缺字时才调用原生 ONNX OCR 深度优化
         if req.use_ppstructure {
+            let _ = app.emit(
+                "folio://convert-progress",
+                serde_json::json!({ "percent": 12, "message": "第 1 步：正在通过 ONLYOFFICE x2t 执行高保真主转换（保留原排版与真实表格）…" }),
+            );
+            let x2t_bin = plugins::ensure_x2t(settings.use_cn_mirror).ok();
+            let req_engine = req.engine.as_deref().unwrap_or("auto");
+
+            let x2t_attempt = core_convert::pdf_to_docx_with_engine(
+                &in_pb,
+                &out_pb,
+                req_engine,
+                x2t_bin.as_deref(),
+            );
+
+            let ocr_trigger_reason: Option<String> = match &x2t_attempt {
+                Ok(hf) => {
+                    let q = core_convert::inspect_docx_quality(&in_pb, &hf.output_path);
+                    let needs_ocr = q.likely_scanned
+                        || q.recommend_ocr
+                        || q.garbled_chars >= 15
+                        || (q.output_chars < 40 && q.page_count_pdf > 0);
+                    if !needs_ocr {
+                        let _ = app.emit(
+                            "folio://convert-progress",
+                            serde_json::json!({ "percent": 100, "message": format!("主转换质量优秀（评分 {} 分，提取 {} 字），已完整保留原排版", q.score, q.output_chars) }),
+                        );
+                        let para_count = q.paragraph_count;
+                        let res = IpcResponse::success(core_convert::PdfToDocxResult {
+                            output_path: hf.output_path.clone(),
+                            page_count: hf.page_count,
+                            paragraph_count: para_count,
+                            images_extracted: hf.images_extracted,
+                            file_size_bytes: hf.file_size_bytes,
+                            engine_used: format!("{}（已体检通过 · 原排版完整保留，无需 OCR 覆写）", hf.engine_used.display_label()),
+                            quality: Some(q),
+                        });
+                        let summary = format!("先转后优：主转换高保真通过（{} 页，保留原排版）", hf.page_count);
+                        record_tool_run("pdf-to-docx", "PDF 转 Word（智能 OCR 优化）", inputs, output, started, &res, summary);
+                        return res;
+                    }
+                    let reason = if q.likely_scanned || q.output_chars < 40 {
+                        format!("检测到扫描件/图片型 PDF（主转换仅提取 {} 字）", q.output_chars)
+                    } else if q.garbled_chars >= 15 {
+                        format!("检测到 {} 处编码乱码", q.garbled_chars)
+                    } else {
+                        format!("文本保留率偏低 ({:.0}%)", q.char_retention_pct)
+                    };
+                    storage::log_line("INFO", "pdf-to-docx", &format!("主转换后触发原生 OCR 深度优化: {}", reason));
+                    Some(reason)
+                }
+                Err(e) => {
+                    let reason = format!("主转换引擎未能处理（{}）", e);
+                    storage::log_line("WARN", "pdf-to-docx", &format!("{}，自动回退原生 OCR", reason));
+                    Some(reason)
+                }
+            };
+
+            let trigger_note = ocr_trigger_reason.unwrap_or_else(|| "需要 OCR 深度识别".to_string());
+            let _ = app.emit(
+                "folio://convert-progress",
+                serde_json::json!({ "percent": 22, "message": format!("第 2 步：{}，正在调用原生 ONNX OCR 深度重建版面…", trigger_note) }),
+            );
+
             if plugins::verify_native_ocr().is_err() {
                 let app_emit = app.clone();
                 if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
@@ -1353,10 +1416,6 @@ async fn cmd_pdf_to_docx(
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(settings.pp_device.as_str());
-            let _ = app.emit(
-                "folio://convert-progress",
-                serde_json::json!({ "percent": 6, "message": "原生 ONNX OCR 引擎已就绪（零 Python），准备渲染页面…" }),
-            );
             let res = match {
                 let app_prog = app.clone();
                 plugins::run_native_ocr_pdf_to_docx(&in_pb, &out_pb, device_mode, settings.use_cn_mirror, move |percent, message| {
@@ -1380,7 +1439,7 @@ async fn cmd_pdf_to_docx(
                         paragraph_count: quality.paragraph_count,
                         images_extracted: quality.image_count,
                         file_size_bytes: size,
-                        engine_used: format!("原生 ONNX PP-OCRv4 深度恢复（{} · 零 Python）", actual_tag),
+                        engine_used: format!("原生 ONNX PP-OCRv4 深度重建（{} · {}）", actual_tag, trigger_note),
                         quality: Some(quality),
                     })
                 }
