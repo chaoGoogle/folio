@@ -1229,57 +1229,30 @@ async fn cmd_pdf_to_searchable_pdf(app: tauri::AppHandle, req: PathPairReq) -> I
     .await
 }
 
-/// IPC 接口：将 PDF 转换为结构化 Markdown（支持 x2t 极速转换与原生 ONNX OCR 扫描件识别）。
+/// 统计文本中异常替换字符或私有区乱码数量，用于判断主转换输出是否需要 OCR 修复。
+fn count_garbled_chars_in_text(text: &str) -> usize {
+    text.chars()
+        .filter(|&c| c == '\u{FFFD}' || ('\u{E000}'..='\u{F8FF}').contains(&c))
+        .count()
+}
+
+/// IPC 接口：将 PDF 转换为结构化 Markdown（先走 x2t/原生高保真转换并体检，仅在扫描件/缺字/乱码时自动触发原生 ONNX OCR 优化）。
 #[tauri::command]
 async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) -> IpcResponse<core_convert::PdfToMarkdownResult> {
     blocking(move || {
         let started = Instant::now();
         let inputs = vec![req.input.clone()];
         let output = req.output.clone();
-        if req.use_ocr {
-            let settings = storage::load_settings();
-            if plugins::verify_native_ocr().is_err() {
-                let app_emit = app.clone();
-                if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
-                    let _ = app_emit.emit("folio://plugin-progress", ev);
-                }) {
-                    let fail: IpcResponse<core_convert::PdfToMarkdownResult> = IpcResponse::fail(e);
-                    record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &fail, String::new());
-                    return fail;
-                }
-            }
-            let in_pb = PathBuf::from(&req.input);
-            let out_pb = PathBuf::from(&req.output);
-            let app_prog = app.clone();
-            let res = match plugins::run_native_ocr_pdf_to_markdown(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
-                let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
-            }) {
-                Ok(s) => {
-                    let md_text = std::fs::read_to_string(&out_pb).unwrap_or_default();
-                    let char_cnt = md_text.chars().count();
-                    IpcResponse::success(core_convert::PdfToMarkdownResult {
-                        markdown: md_text,
-                        total_pages: s.page_count,
-                        extracted_pages: s.page_count,
-                        char_count: char_cnt,
-                    })
-                }
-                Err(e) => IpcResponse::fail(e),
-            };
-            let summary = res
-                .data
-                .as_ref()
-                .map(|r| format!("原生 OCR 导出 {} 页为 Markdown（共 {} 字）", r.extracted_pages, r.char_count))
-                .unwrap_or_default();
-            record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &res, summary);
-            return res;
-        }
+        let in_pb = PathBuf::from(&req.input);
+        let out_pb = PathBuf::from(&req.output);
+
+        // 第 1 步：始终先走 ONLYOFFICE x2t / 纯 Rust 原生提取，完整保留原文档标题、列表、表格与插图结构
+        let _ = app.emit(
+            "folio://convert-progress",
+            serde_json::json!({ "percent": 15, "message": "第 1 步：正在执行高保真 Markdown 主转换（保留原文档结构）…" }),
+        );
         let x2t_res = if let Ok(x2t_bin) = plugins::verify_x2t() {
-            match core_convert::x2t_pdf_to_markdown(
-                &x2t_bin,
-                &PathBuf::from(&req.input),
-                &PathBuf::from(&req.output),
-            ) {
+            match core_convert::x2t_pdf_to_markdown(&x2t_bin, &in_pb, &out_pb) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     storage::log_line("WARN", "convert", &format!("x2t PDF 转 Markdown 失败，回退纯 Rust: {}", e));
@@ -1289,16 +1262,75 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
         } else {
             None
         };
-        let res = match x2t_res {
+        let primary_res = match x2t_res {
             Some(r) => IpcResponse::success(r),
-            None => ipc_pdf_to_markdown(PathPairReq { input: req.input, output: req.output }),
+            None => ipc_pdf_to_markdown(PathPairReq { input: req.input.clone(), output: req.output.clone() }),
+        };
+
+        // 第 2 步：体检主转换结果；若质量正常则直接输出，不破坏原排版；仅当扫描件/文字极少/乱码且开启 OCR 时触发原生 OCR 兜底
+        let needs_ocr = match &primary_res.data {
+            Some(r) => {
+                let garbled = count_garbled_chars_in_text(&r.markdown);
+                let low_text = r.char_count < (r.total_pages.max(1) * 25).min(80);
+                low_text || garbled >= 15
+            }
+            None => true,
+        };
+
+        if !req.use_ocr || !needs_ocr {
+            let summary = primary_res
+                .data
+                .as_ref()
+                .map(|r| {
+                    if req.use_ocr {
+                        format!("先转后优：主转换结构完整（{} 页，{} 字），无需 OCR 覆写", r.extracted_pages, r.char_count)
+                    } else {
+                        format!("提取 {} 页 Markdown（{} 字）", r.extracted_pages, r.char_count)
+                    }
+                })
+                .unwrap_or_default();
+            record_tool_run("pdf-to-md", "PDF 转 Markdown", inputs, output, started, &primary_res, summary);
+            return primary_res;
+        }
+
+        storage::log_line("INFO", "pdf-to-md", "主转换检测到扫描件/文字极少或乱码，自动启用原生 ONNX OCR 导出 Markdown");
+        let _ = app.emit(
+            "folio://convert-progress",
+            serde_json::json!({ "percent": 25, "message": "第 2 步：检测到扫描件或文字缺失，自动启用原生 ONNX OCR 重建 Markdown…" }),
+        );
+        let settings = storage::load_settings();
+        if plugins::verify_native_ocr().is_err() {
+            let app_emit = app.clone();
+            if let Err(e) = plugins::install_native_ocr_with_progress(settings.use_cn_mirror, move |ev| {
+                let _ = app_emit.emit("folio://plugin-progress", ev);
+            }) {
+                let fail: IpcResponse<core_convert::PdfToMarkdownResult> = IpcResponse::fail(e);
+                record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &fail, String::new());
+                return fail;
+            }
+        }
+        let app_prog = app.clone();
+        let res = match plugins::run_native_ocr_pdf_to_markdown(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
+            let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
+        }) {
+            Ok(s) => {
+                let md_text = std::fs::read_to_string(&out_pb).unwrap_or_default();
+                let char_cnt = md_text.chars().count();
+                IpcResponse::success(core_convert::PdfToMarkdownResult {
+                    markdown: md_text,
+                    total_pages: s.page_count,
+                    extracted_pages: s.page_count,
+                    char_count: char_cnt,
+                })
+            }
+            Err(e) => IpcResponse::fail(e),
         };
         let summary = res
             .data
             .as_ref()
-            .map(|r| format!("提取 {} 页 Markdown（{} 字）", r.extracted_pages, r.char_count))
+            .map(|r| format!("原生 OCR 导出 {} 页为 Markdown（共 {} 字）", r.extracted_pages, r.char_count))
             .unwrap_or_default();
-        record_tool_run("pdf-to-md", "PDF 转 Markdown", inputs, output, started, &res, summary);
+        record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &res, summary);
         res
     })
     .await

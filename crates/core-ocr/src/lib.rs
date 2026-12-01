@@ -519,8 +519,12 @@ impl NativeOcrEngine {
                 full_text.push_str(&format!("\n\n--- 第 {} 页 ---\n\n", idx + 1));
             }
             for col in split_columns_xy_cut(&page.lines, page.width) {
-                for row in group_lines_into_rows(&col) {
-                    let line_str = row.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                for raw_row in group_lines_into_rows(&col) {
+                    let merged_row = merge_adjacent_row_fragments(&raw_row);
+                    let mut line_str = String::new();
+                    for seg in &merged_row {
+                        line_str = join_text_fragments(&line_str, &seg.text);
+                    }
                     full_text.push_str(&line_str);
                     full_text.push('\n');
                 }
@@ -1539,39 +1543,51 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
         let median_h = heights.get(heights.len() / 2).copied().unwrap_or(24) as f32;
 
         for col in split_columns_xy_cut(&page.lines, page.width) {
-            let rows = group_lines_into_rows(&col);
+            let raw_rows = group_lines_into_rows(&col);
+            let rows: Vec<Vec<OcrLine>> = raw_rows
+                .iter()
+                .map(|r| merge_adjacent_row_fragments(r))
+                .filter(|r| !r.is_empty())
+                .collect();
             let mut i = 0usize;
             while i < rows.len() {
                 if rows[i].len() >= 2 && i + 1 < rows.len() && rows[i + 1].len() >= 2 {
                     let start = i;
-                    while i < rows.len() && rows[i].len() >= 2 {
-                        i += 1;
+                    let mut end = i;
+                    while end < rows.len() && rows[end].len() >= 2 {
+                        end += 1;
                     }
-                    let tbl = &rows[start..i];
-                    let cols = tbl.iter().map(|r| r.len()).max().unwrap_or(2);
-                    for (ri, r) in tbl.iter().enumerate() {
-                        md.push('|');
-                        for ci in 0..cols {
-                            let cell = r.get(ci).map(|l| l.text.replace('|', "\\|")).unwrap_or_default();
-                            md.push_str(&format!(" {} |", cell));
-                        }
-                        md.push('\n');
-                        if ri == 0 {
+                    let tbl = &rows[start..end];
+                    if is_aligned_table_block(tbl, page.width, median_h) {
+                        i = end;
+                        let cols = tbl.iter().map(|r| r.len()).max().unwrap_or(2);
+                        for (ri, r) in tbl.iter().enumerate() {
                             md.push('|');
-                            for _ in 0..cols {
-                                md.push_str(" --- |");
+                            for ci in 0..cols {
+                                let cell = r.get(ci).map(|l| l.text.replace('|', "\\|")).unwrap_or_default();
+                                md.push_str(&format!(" {} |", cell));
                             }
                             md.push('\n');
+                            if ri == 0 {
+                                md.push('|');
+                                for _ in 0..cols {
+                                    md.push_str(" --- |");
+                                }
+                                md.push('\n');
+                            }
                         }
+                        md.push('\n');
+                        continue;
                     }
-                    md.push('\n');
-                    continue;
                 }
 
                 let row = &rows[i];
-                let text = row.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                let mut text = String::new();
+                for seg in row {
+                    text = join_text_fragments(&text, &seg.text);
+                }
                 let avg_h = row.iter().map(|l| l.y1.saturating_sub(l.y0) as f32).sum::<f32>() / row.len().max(1) as f32;
-                if row.len() == 1 && avg_h >= median_h * 1.28 && text.chars().count() <= 45 {
+                if row.len() == 1 && avg_h >= median_h * 1.25 && text.chars().count() <= 45 {
                     md.push_str(&format!("## {}\n\n", text));
                 } else {
                     md.push_str(&format!("{}\n\n", text));
