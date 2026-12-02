@@ -63,26 +63,32 @@ fn attr_str(e: &quick_xml::events::BytesStart<'_>, suffix: &[u8]) -> Option<Stri
     None
 }
 
-/// 提取 `source pdf stats`（所属模块：`quality`）。
-fn extract_source_pdf_stats(pdf_path: &Path) -> (usize, usize) {
+/// 提取 `source pdf stats`（返回：总页数、源总字数、疑似扫描/无文字页数）。
+fn extract_source_pdf_stats(pdf_path: &Path) -> (usize, usize, usize) {
     let Ok(doc) = lopdf::Document::load(pdf_path) else {
-        return (1, 0);
+        return (1, 0, 0);
     };
     let pages = doc.get_pages();
     let page_count = pages.len().max(1);
     let mut total_chars = 0usize;
+    let mut low_text_pages = 0usize;
     for page_num in pages.keys() {
-        if let Ok(txt) = doc.extract_text(&[*page_num]) {
-            total_chars += txt.chars().filter(|c| !c.is_whitespace()).count();
+        let page_chars = doc
+            .extract_text(&[*page_num])
+            .map(|txt| txt.chars().filter(|c| !c.is_whitespace()).count())
+            .unwrap_or(0);
+        total_chars += page_chars;
+        if page_chars < 20 {
+            low_text_pages += 1;
         }
     }
-    (page_count, total_chars)
+    (page_count, total_chars, low_text_pages)
 }
 
 /// Inspect a converted `.docx` against its source `.pdf` in pure Rust (<50ms).
 /// 检查并分析 `docx quality`（所属模块：`quality`）。
 pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualityReport {
-    let (page_count_pdf, source_chars) = extract_source_pdf_stats(source_pdf);
+    let (page_count_pdf, source_chars, low_text_pages) = extract_source_pdf_stats(source_pdf);
 
     let mut paragraph_count = 0usize;
     let mut textbox_count = 0usize;
@@ -221,7 +227,11 @@ pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualit
                                             if !ch.is_whitespace() {
                                                 output_chars += 1;
                                             }
-                                            if ch == '\u{FFFD}' || ch == '\u{25A1}' || ch == '\u{25AF}' {
+                                            if ch == '\u{FFFD}'
+                                                || ch == '\u{25A1}'
+                                                || ch == '\u{25AF}'
+                                                || ('\u{E000}'..='\u{F8FF}').contains(&ch)
+                                            {
                                                 garbled_chars += 1;
                                             }
                                         }
@@ -254,7 +264,10 @@ pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualit
     }
 
     let avg_src_chars_per_page = source_chars as f32 / page_count_pdf.max(1) as f32;
-    let likely_scanned = avg_src_chars_per_page < 20.0 && output_chars < page_count_pdf * 25;
+    let scanned_page_ratio = low_text_pages as f32 / page_count_pdf.max(1) as f32;
+    // 支持纯扫描件及「电子封面 + 扫描正文」混合 PDF 检出（半数以上页面近乎无文字且文档含扫描大图）
+    let likely_scanned = (avg_src_chars_per_page < 20.0 && output_chars < page_count_pdf * 25)
+        || (page_count_pdf >= 2 && scanned_page_ratio >= 0.5 && image_count >= low_text_pages.max(1));
 
     let char_retention_pct = if source_chars > 0 {
         ((output_chars as f32 / source_chars as f32) * 100.0).min(100.0)
@@ -309,6 +322,9 @@ pub fn inspect_docx_quality(source_pdf: &Path, output_docx: &Path) -> DocxQualit
     }
 
     if garbled_chars >= 20 && garbled_chars * 100 >= output_chars.max(1) * 5 {
+        recommend_ocr = true;
+    }
+    if source_chars >= 100 && char_retention_pct < 65.0 {
         recommend_ocr = true;
     }
 
@@ -372,18 +388,22 @@ fn scale_xml_attr_in_fragment(fragment: &str, tag_prefix: &str, attr_name: &str,
             return out;
         };
         let tag_slice = &after_tag[..=end_tag];
-        if let Some(attr_pos) = tag_slice.find(attr_name) {
-            let val_start = attr_pos + attr_name.len();
-            if let Some(val_end_rel) = tag_slice[val_start..].find('"') {
-                let raw_val = &tag_slice[val_start..val_start + val_end_rel];
-                if let Ok(num) = raw_val.trim().parse::<i64>() {
-                    if num > 0 {
-                        let scaled = ((num as f64) * scale).round().max(120.0) as i64;
-                        out.push_str(&tag_slice[..val_start]);
-                        out.push_str(&scaled.to_string());
-                        out.push_str(&tag_slice[val_start + val_end_rel..]);
-                        rest = &after_tag[end_tag + 1..];
-                        continue;
+        // 严禁按 dxa 比例缩放百分比宽度（w:type="pct"）或自动宽度（w:type="auto"），否则会破坏表格列宽
+        let is_non_dxa = tag_slice.contains("w:type=\"pct\"") || tag_slice.contains("w:type=\"auto\"");
+        if !is_non_dxa {
+            if let Some(attr_pos) = tag_slice.find(attr_name) {
+                let val_start = attr_pos + attr_name.len();
+                if let Some(val_end_rel) = tag_slice[val_start..].find('"') {
+                    let raw_val = &tag_slice[val_start..val_start + val_end_rel];
+                    if let Ok(num) = raw_val.trim().parse::<i64>() {
+                        if num > 0 {
+                            let scaled = ((num as f64) * scale).round().max(120.0) as i64;
+                            out.push_str(&tag_slice[..val_start]);
+                            out.push_str(&scaled.to_string());
+                            out.push_str(&tag_slice[val_start + val_end_rel..]);
+                            rest = &after_tag[end_tag + 1..];
+                            continue;
+                        }
                     }
                 }
             }
@@ -401,14 +421,41 @@ fn fix_overflowing_tables_xml(xml: &str, max_w_twips: i64) -> (String, usize) {
     let mut rest = xml;
     let mut fixed = 0usize;
 
-    while let Some(tbl_start) = rest.find("<w:tbl>") .or_else(|| rest.find("<w:tbl ")) {
+    while let Some(tbl_start) = rest.find("<w:tbl>").or_else(|| rest.find("<w:tbl ")) {
         out.push_str(&rest[..tbl_start]);
         let after = &rest[tbl_start..];
-        let Some(tbl_end_rel) = after.find("</w:tbl>") else {
+        // 按嵌套深度匹配外层 </w:tbl>，避免嵌套表格提前截断
+        let mut depth = 0usize;
+        let mut scan = 0usize;
+        let mut tbl_end_opt = None;
+        while scan < after.len() {
+            let next_open = after[scan..]
+                .find("<w:tbl>")
+                .into_iter()
+                .chain(after[scan..].find("<w:tbl "))
+                .min();
+            let next_close = after[scan..].find("</w:tbl>");
+            match (next_open, next_close) {
+                (Some(o), Some(c)) if o < c => {
+                    depth += 1;
+                    scan += o + 6;
+                }
+                (_, Some(c)) => {
+                    depth = depth.saturating_sub(1);
+                    let end_pos = scan + c + "</w:tbl>".len();
+                    if depth == 0 {
+                        tbl_end_opt = Some(end_pos);
+                        break;
+                    }
+                    scan = end_pos;
+                }
+                _ => break,
+            }
+        }
+        let Some(tbl_end) = tbl_end_opt else {
             out.push_str(after);
             return (out, fixed);
         };
-        let tbl_end = tbl_end_rel + "</w:tbl>".len();
         let tbl_slice = &after[..tbl_end];
 
         // 统计 tblGrid 中所有 gridCol 宽度之和
@@ -485,10 +532,34 @@ fn fix_overflowing_images_xml(xml: &str, max_w_emu: i64) -> (String, usize) {
                         let scale = (max_w_emu as f64) / (cx as f64);
                         let new_cx = max_w_emu;
                         let new_cy = ((cy as f64) * scale).round().max(100_000.0) as i64;
-                        // 同步替换该 drawing 块内所有匹配的 cx/cy（包含 <wp:extent> 与 <a:ext>）
-                        updated = updated
-                            .replace(&format!("cx=\"{}\"", cx), &format!("cx=\"{}\"", new_cx))
-                            .replace(&format!("cy=\"{}\"", cy), &format!("cy=\"{}\"", new_cy));
+                        // 结构化同步更新 <wp:extent> 与内部所有 <a:ext> 的 cx/cy（即使 <a:ext> 与 <wp:extent> 存在 EMU 舍入差异也不会漏改）
+                        let replace_cx_cy = |frag: &str, tag_prefix: &str, ncx: i64, ncy: i64| -> String {
+                            let mut buf = String::with_capacity(frag.len());
+                            let mut cur = frag;
+                            while let Some(tp) = cur.find(tag_prefix) {
+                                buf.push_str(&cur[..tp]);
+                                let after_t = &cur[tp..];
+                                let Some(te) = after_t.find('>') else {
+                                    buf.push_str(after_t);
+                                    return buf;
+                                };
+                                let mut tag = after_t[..=te].to_string();
+                                for (k, nv) in [("cx=\"", ncx), ("cy=\"", ncy)] {
+                                    if let Some(ap) = tag.find(k) {
+                                        let vs = ap + k.len();
+                                        if let Some(ve) = tag[vs..].find('"') {
+                                            tag.replace_range(vs..vs + ve, &nv.to_string());
+                                        }
+                                    }
+                                }
+                                buf.push_str(&tag);
+                                cur = &after_t[te + 1..];
+                            }
+                            buf.push_str(cur);
+                            buf
+                        };
+                        updated = replace_cx_cy(&updated, "<wp:extent ", new_cx, new_cy);
+                        updated = replace_cx_cy(&updated, "<a:ext ", new_cx, new_cy);
                         fixed += 1;
                     }
                 }
@@ -675,5 +746,22 @@ mod tests {
         assert_eq!(opt.fixed_tables, 1);
         let r_after = inspect_docx_quality(&pdf, &bad);
         assert_eq!(r_after.overflow_tables, 0, "overflow table must be resolved after optimization");
+    }
+
+    #[test]
+    fn test_fix_overflowing_images_syncs_mismatched_a_ext_and_skips_pct_tables() {
+        // <a:ext> differs by 50 EMU from <wp:extent>: both must still be resized to max_w_emu
+        let xml = r#"<w:drawing><wp:inline><wp:extent cx="8000000" cy="4000000"/><a:xfrm><a:ext cx="8000050" cy="4000020"/></a:xfrm></wp:inline></w:drawing>"#;
+        let (fixed_xml, count) = fix_overflowing_images_xml(xml, 5_000_000);
+        assert_eq!(count, 1);
+        assert!(fixed_xml.contains(r#"<wp:extent cx="5000000" cy="2500000"/>"#));
+        assert!(fixed_xml.contains(r#"<a:ext cx="5000000" cy="2500000"/>"#));
+
+        // Percentage table width (w:type="pct") must NOT be scaled down like dxa
+        let tbl_xml = r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="6000"/><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2500" w:type="pct"/></w:tcPr></w:tc></w:tr></w:tbl>"#;
+        let (fixed_tbl, tcount) = fix_overflowing_tables_xml(tbl_xml, 9000);
+        assert_eq!(tcount, 1);
+        assert!(fixed_tbl.contains(r#"<w:tblW w:w="5000" w:type="pct"/>"#), "pct tblW must stay untouched");
+        assert!(fixed_tbl.contains(r#"<w:tcW w:w="2500" w:type="pct"/>"#), "pct tcW must stay untouched");
     }
 }

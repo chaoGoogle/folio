@@ -286,7 +286,8 @@ pub fn word_to_pdf(
         let started = Instant::now();
         let attempt = match info.engine {
             ConvertEngine::WordCom => run_windows_com("Word.Application", input, &expected_pdf),
-            ConvertEngine::WpsCom => run_windows_com("KWPS.Application", input, &expected_pdf),
+            ConvertEngine::WpsCom => run_windows_com("KWPS.Application", input, &expected_pdf)
+                .or_else(|_| run_windows_com("WPS.Application", input, &expected_pdf)),
             ConvertEngine::LibreOffice => {
                 let bin = info
                     .executable_path

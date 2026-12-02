@@ -199,6 +199,11 @@ fn run(cli: Cli) -> Result<String, String> {
                 prefix,
                 start_index: start,
                 index_digits: pad,
+                index_position: if pad > 0 {
+                    core_batch::IndexPosition::Suffix
+                } else {
+                    core_batch::IndexPosition::None
+                },
                 ..Default::default()
             };
             let preview = core_batch::preview_batch_rename(&files, &rule)

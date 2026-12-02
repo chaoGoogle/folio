@@ -121,6 +121,11 @@ fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8
 
         match filter.as_deref() {
             Some(b"DCTDecode") => {
+                // 跳过 DeviceCMYK 等非 RGB/Gray 色彩空间（避免 Adobe 反色 CMYK 转 RGB 后残留 /Decode 导致偏色/反白）
+                let cs = stream.dict.get(b"ColorSpace").and_then(|o| o.as_name()).ok();
+                if matches!(cs, Some(b"DeviceCMYK")) {
+                    continue;
+                }
                 candidates.push(ImgCandidate {
                     id,
                     orig_len,
@@ -128,6 +133,10 @@ fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8
                 });
             }
             Some(b"FlateDecode") | None => {
+                // 跳过带 /DecodeParms（如 PNG Predictor 10-15）的流，防止解压缓冲含行过滤字节被直接截断损坏图像
+                if stream.dict.get(b"DecodeParms").is_ok() {
+                    continue;
+                }
                 let bpc = stream
                     .dict
                     .get(b"BitsPerComponent")
@@ -220,6 +229,7 @@ fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8
             mut_stream.dict.set("BitsPerComponent", 8);
             mut_stream.dict.set("Filter", "DCTDecode");
             mut_stream.dict.remove(b"DecodeParms");
+            mut_stream.dict.remove(b"Decode");
             mut_stream.dict.set("Length", jpeg_buf.len() as i64);
             mut_stream.content = jpeg_buf;
             recompressed += 1;

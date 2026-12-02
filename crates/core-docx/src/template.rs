@@ -59,7 +59,19 @@ pub fn batch_fill_template(
     fs::create_dir_all(output_dir)?;
 
     let mut rdr = csv::Reader::from_path(csv_path)?;
-    let headers: Vec<String> = rdr.headers()?.iter().map(|s| s.trim().to_string()).collect();
+    let headers: Vec<String> = rdr
+        .headers()?
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| {
+            let cleaned = if idx == 0 {
+                s.strip_prefix('\u{FEFF}').unwrap_or(s)
+            } else {
+                s
+            };
+            cleaned.trim().to_string()
+        })
+        .collect();
     if headers.is_empty() {
         return Err(DocxError::InvalidInput(
             "CSV file has no header columns".to_string(),
@@ -97,7 +109,8 @@ pub fn batch_fill_template(
                 .filter(|s| !s.is_empty())
                 .map(|s| sanitize_filename(s))
                 .unwrap_or_else(|| format!("{}_{:04}", options.filename_prefix, row_num));
-            let count = used_stems.entry(base_stem.clone()).or_insert(0);
+            let stem_key = base_stem.to_ascii_lowercase();
+            let count = used_stems.entry(stem_key).or_insert(0);
             *count += 1;
             let unique_stem = if *count == 1 {
                 base_stem

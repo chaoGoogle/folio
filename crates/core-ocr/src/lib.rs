@@ -400,8 +400,10 @@ impl NativeOcrEngine {
         for [bx0, by0, bx1, by1] in raw_boxes {
             let bw = (bx1.saturating_sub(bx0)).max(1) as f32;
             let bh = (by1.saturating_sub(by0)).max(1) as f32;
-            let pad_x = (bh * 0.55).max(4.0);
-            let pad_y = (bh * 0.40).max(3.0);
+            // 按 DBNet Vatti 面积/周长反收缩公式 d = area * 1.5 / perimeter 估算扩张量，避免单字框横向过扩吞并邻格
+            let unclip_d = ((bw * bh * 1.5) / (2.0 * (bw + bh))).clamp(2.5, bh * 0.55);
+            let pad_x = (unclip_d * 1.15).max(3.0);
+            let pad_y = (unclip_d * 0.95).max(2.5);
             let x0 = ((bx0 as f32 - pad_x).max(0.0) * scale_x).floor() as u32;
             let y0 = ((by0 as f32 - pad_y).max(0.0) * scale_y).floor() as u32;
             let x1 = (((bx1 as f32 + pad_x).min(resize_w as f32)) * scale_x).ceil() as u32;
@@ -444,7 +446,7 @@ impl NativeOcrEngine {
             let mut max_w = 320usize;
             let mut resized_crops = Vec::with_capacity(chunk.len());
             for &(_, b, ratio) in chunk {
-                let target_w = ((REC_H as f32 * ratio).ceil() as usize).clamp(16, 1600);
+                let target_w = ((REC_H as f32 * ratio).ceil() as usize).clamp(16, 3200);
                 if target_w > max_w {
                     max_w = target_w;
                 }
@@ -762,6 +764,7 @@ pub fn load_dictionary(path: &Path) -> Result<Vec<String>> {
         )));
     }
     let raw = fs::read_to_string(path)?;
+    let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
     let mut dict: Vec<String> = raw
         .lines()
         .map(|l| l.trim_end_matches(&['\r', '\n'][..]).to_string())
@@ -829,7 +832,7 @@ pub fn extract_connected_boxes(
 
             let bw = max_x - min_x + 1;
             let bh = max_y - min_y + 1;
-            if count >= 12 && bw >= 4 && bh >= 3 && (sum_prob / count as f32) >= box_thresh {
+            if count >= 6 && bw >= 3 && bh >= 3 && (sum_prob / count as f32) >= box_thresh {
                 boxes.push([min_x as u32, min_y as u32, (max_x + 1) as u32, (max_y + 1) as u32]);
             }
         }
@@ -1012,28 +1015,28 @@ pub fn split_columns_xy_cut(lines: &[OcrLine], page_width: u32) -> Vec<Vec<OcrLi
         .collect();
     full_lines.sort_by_key(|line| ((line.y0 + line.y1) / 2, line.x0));
     let mut out = Vec::new();
-    let mut previous_full_line_bottom = None;
+    let mut previous_cutoff: Option<u32> = None;
     for full_line in &full_lines {
-        let full_line_top = full_line.y0;
+        let full_line_center = (full_line.y0 + full_line.y1) / 2;
         let band: Vec<&OcrLine> = lines
             .iter()
             .filter(|line| (line.x1.saturating_sub(line.x0)) as f32 <= page_width as f32 * 0.55)
             .filter(|line| {
                 let center_y = (line.y0 + line.y1) / 2;
-                previous_full_line_bottom.map_or(true, |bottom| center_y > bottom)
-                    && center_y < full_line_top
+                previous_cutoff.map_or(true, |prev| center_y >= prev)
+                    && center_y < full_line_center
             })
             .collect();
         append_xy_cut_column_groups(&mut out, band, split_x);
         out.push(vec![(*full_line).clone()]);
-        previous_full_line_bottom = Some(full_line.y1);
+        previous_cutoff = Some(full_line_center);
     }
 
     let band: Vec<&OcrLine> = lines
         .iter()
         .filter(|line| (line.x1.saturating_sub(line.x0)) as f32 <= page_width as f32 * 0.55)
         .filter(|line| {
-            previous_full_line_bottom.map_or(true, |bottom| (line.y0 + line.y1) / 2 > bottom)
+            previous_cutoff.map_or(true, |prev| (line.y0 + line.y1) / 2 >= prev)
         })
         .collect();
     append_xy_cut_column_groups(&mut out, band, split_x);
@@ -1295,20 +1298,31 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
         heights.sort_unstable();
         let median_h = heights.get(heights.len() / 2).copied().unwrap_or(24) as f32;
 
-        // 过滤掉已由 SLANet_plus 结构化表格吸收的文本框，避免表格文字在正文中重复输出
+        // 过滤掉已由 SLANet_plus 结构化表格吸收的文本框（与 layout::run_slanet_table 的 ±8px 判定保持严格一致）
         let non_table_lines: Vec<OcrLine> = page
             .lines
             .iter()
             .filter(|l| {
                 let cx = (l.x0 + l.x1) / 2;
                 let cy = (l.y0 + l.y1) / 2;
-                !page.tables.iter().any(|t| cx >= t.x0 && cx <= t.x1 && cy >= t.y0 && cy <= t.y1)
+                !page.tables.iter().any(|t| {
+                    cx >= t.x0.saturating_sub(8)
+                        && cx <= t.x1 + 8
+                        && cy >= t.y0.saturating_sub(8)
+                        && cy <= t.y1 + 8
+                })
             })
             .cloned()
             .collect();
         let columns = split_columns_xy_cut(&non_table_lines, page.width);
         let mut fig_emitted = vec![false; page.figures.len()];
         let mut tbl_emitted = vec![false; page.tables.len()];
+        // 根据页面渲染宽度估算实际 DPI（220 DPI A4 约 1819px；小图回退 96 DPI），避免 220 DPI 插图在 Word 中被放大 2.29 倍
+        let emu_per_px = if page.width.max(page.height) >= 1400 {
+            914_400.0f64 / 220.0
+        } else {
+            9525.0f64
+        };
 
         for col_lines in columns {
             let raw_rows = group_lines_into_rows(&col_lines);
@@ -1332,26 +1346,28 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
             let mut i = 0usize;
             while i < rows.len() {
                 let cur_y = rows[i][0].y0;
-                // 若当前位置上方有未输出的神经识别结构化表格（SLANet_plus），先按视觉顺序嵌入 Word
+                // 若当前位置上方有未输出且与当前栏水平重叠（或跨栏）的神经识别结构化表格（SLANet_plus），先按视觉顺序嵌入 Word
                 for (ti, st) in page.tables.iter().enumerate() {
-                    if !tbl_emitted[ti] && st.y0 <= cur_y {
+                    let x_overlap = st.x1 >= col_left_x && st.x0 <= col_right_x;
+                    if !tbl_emitted[ti] && st.y0 <= cur_y && x_overlap {
                         tbl_emitted[ti] = true;
                         table_count += 1;
                         body_xml.push_str(&layout::render_structured_table_docx(st));
                     }
                 }
 
-                // 若当前位置上方有未输出的插图，先按视觉顺序嵌入 Word
+                // 若当前位置上方有未输出且与当前栏水平重叠的插图，先按视觉顺序嵌入 Word
                 for (fi, fig) in page.figures.iter().enumerate() {
-                    if !fig_emitted[fi] && fig.y0 <= cur_y {
+                    let x_overlap = fig.x1 >= col_left_x && fig.x0 <= col_right_x;
+                    if !fig_emitted[fi] && fig.y0 <= cur_y && x_overlap {
                         fig_emitted[fi] = true;
                         let img_idx = media_files.len() + 1;
                         let rid = format!("rIdImg{}", img_idx);
                         let fname = format!("img_{}.png", img_idx);
                         let max_w_emu = 5_100_000.0f64;
                         let max_h_emu = 6_400_000.0f64;
-                        let raw_w = fig.width_px.max(1) as f64 * 9525.0;
-                        let raw_h = fig.height_px.max(1) as f64 * 9525.0;
+                        let raw_w = fig.width_px.max(1) as f64 * emu_per_px;
+                        let raw_h = fig.height_px.max(1) as f64 * emu_per_px;
                         let scale = (max_w_emu / raw_w).min(max_h_emu / raw_h).min(1.0);
                         let w_emu = (raw_w * scale).round().max(400_000.0) as u64;
                         let h_emu = (raw_h * scale).round().max(300_000.0) as u64;
@@ -1372,17 +1388,21 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                         i = end;
                         let max_cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(2);
                         table_count += 1;
+                        let col_w = (9000 / max_cols.max(1)).max(800);
                         body_xml.push_str(
-                            "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblBorders>\
+                            "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>\
                              <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
                              <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
                              <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
                              <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
                              <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
                              <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
-                             </w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>",
+                             </w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>",
                         );
-                        let col_w = (9000 / max_cols.max(1)).max(800);
+                        for _ in 0..max_cols {
+                            body_xml.push_str(&format!("<w:gridCol w:w=\"{}\"/>", col_w));
+                        }
+                        body_xml.push_str("</w:tblGrid>");
                         for (r_idx, r) in tbl_rows.iter().enumerate() {
                             body_xml.push_str("<w:tr>");
                             let r_len = r.len();
@@ -1552,8 +1572,8 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                 let fname = format!("img_{}.png", img_idx);
                 let max_w_emu = 5_100_000.0f64;
                 let max_h_emu = 6_400_000.0f64;
-                let raw_w = fig.width_px.max(1) as f64 * 9525.0;
-                let raw_h = fig.height_px.max(1) as f64 * 9525.0;
+                let raw_w = fig.width_px.max(1) as f64 * emu_per_px;
+                let raw_h = fig.height_px.max(1) as f64 * emu_per_px;
                 let scale = (max_w_emu / raw_w).min(max_h_emu / raw_h).min(1.0);
                 let w_emu = (raw_w * scale).round().max(400_000.0) as u64;
                 let h_emu = (raw_h * scale).round().max(300_000.0) as u64;
@@ -1662,7 +1682,12 @@ pub fn write_ocr_pages_to_markdown(pages: &[OcrPageResult], out_md: &Path) -> Re
             .filter(|l| {
                 let cx = (l.x0 + l.x1) / 2;
                 let cy = (l.y0 + l.y1) / 2;
-                !page.tables.iter().any(|t| cx >= t.x0 && cx <= t.x1 && cy >= t.y0 && cy <= t.y1)
+                !page.tables.iter().any(|t| {
+                    cx >= t.x0.saturating_sub(8)
+                        && cx <= t.x1 + 8
+                        && cy >= t.y0.saturating_sub(8)
+                        && cy <= t.y1 + 8
+                })
             })
             .cloned()
             .collect();
@@ -1813,6 +1838,16 @@ fn build_unicode_cmap(char_to_cid: &BTreeMap<char, u16>) -> String {
 
 /// 将扫描图像与对应 OCR 文本层封装为标准双层可搜索 PDF（图像保真 + 隐形文本可选中复制）。
 pub fn write_searchable_pdf(page_images: &[PathBuf], pages: &[OcrPageResult], out_pdf: &Path) -> Result<()> {
+    write_searchable_pdf_with_dpi(page_images, pages, out_pdf, 0.0)
+}
+
+/// 将扫描图像与对应 OCR 文本层封装为标准双层可搜索 PDF（支持指定渲染 DPI；`dpi <= 0.0` 时自动按像素尺寸推断 220/150 DPI）。
+pub fn write_searchable_pdf_with_dpi(
+    page_images: &[PathBuf],
+    pages: &[OcrPageResult],
+    out_pdf: &Path,
+    dpi: f32,
+) -> Result<()> {
     if let Some(parent) = out_pdf.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -1907,26 +1942,42 @@ pub fn write_searchable_pdf(page_images: &[PathBuf], pages: &[OcrPageResult], ou
         img_obj.extend_from_slice(b"\nendstream");
         let img_id = push_obj(&mut pdf, &mut offsets, &img_obj);
 
-        // Page size in PDF points (150 DPI -> 72 pt/in)
-        let pt_w = (pw as f32) * 72.0 / 150.0;
-        let pt_h = (ph as f32) * 72.0 / 150.0;
+        // 根据显式 DPI 或像素尺寸自动推断真实渲染 DPI（220 DPI A4 约 1819×2572），避免页面放大 1.47 倍
+        let page_dpi = if dpi > 10.0 {
+            dpi
+        } else if pw.max(ph) >= 1600 {
+            220.0
+        } else {
+            150.0
+        };
+        let pt_w = (pw as f32) * 72.0 / page_dpi;
+        let pt_h = (ph as f32) * 72.0 / page_dpi;
         let mut content = format!("q\n{:.2} 0 0 {:.2} 0 0 cm\n/Im0 Do\nQ\n", pt_w, pt_h);
 
-        // Invisible searchable text overlay (Tr = 3)
+        // Invisible searchable text overlay (Tr = 3) with horizontal scaling (Tz) to align Ctrl+F & selection boxes
         content.push_str("BT\n3 Tr\n");
         for line in &ocr_page.lines {
-            let x_pt = (line.x0 as f32) * 72.0 / 150.0;
-            let y_pt = pt_h - ((line.y1 as f32) * 72.0 / 150.0);
+            let x_pt = (line.x0 as f32) * 72.0 / page_dpi;
+            let y_pt = pt_h - ((line.y1 as f32) * 72.0 / page_dpi);
+            let box_w_pt = ((line.x1.saturating_sub(line.x0)) as f32) * 72.0 / page_dpi;
             let fs_pt =
-                (((line.y1.saturating_sub(line.y0)) as f32) * 72.0 / 150.0).clamp(6.0, 48.0);
+                (((line.y1.saturating_sub(line.y0)) as f32) * 72.0 / page_dpi).clamp(6.0, 48.0);
+            let char_cnt = line.text.chars().count().max(1) as f32;
+            // CIDFont 使用 /DW 1000（每字符占 1.0 * fs_pt），通过 Tz 水平缩放使隐形文本严格贴合真实文本框宽度
+            let tz = if box_w_pt > 1.0 {
+                (100.0 * box_w_pt / (char_cnt * fs_pt)).clamp(25.0, 250.0)
+            } else {
+                100.0
+            };
             let hex: String = line
                 .text
                 .chars()
                 .map(|ch| format!("{:04X}", char_to_cid[&ch]))
                 .collect();
             content.push_str(&format!(
-                "/F1 {:.1} Tf\n1 0 0 1 {:.2} {:.2} Tm\n<{}> Tj\n",
+                "/F1 {:.1} Tf\n{:.1} Tz\n1 0 0 1 {:.2} {:.2} Tm\n<{}> Tj\n",
                 fs_pt,
+                tz,
                 x_pt.max(0.0),
                 y_pt.max(0.0),
                 hex
@@ -2277,5 +2328,70 @@ mod tests {
         assert!(tbl_xml.contains("w:gridSpan w:val=\"2\""));
         assert!(tbl_xml.contains("w:vMerge w:val=\"restart\""));
         assert!(tbl_xml.contains("<w:vMerge/>"));
+    }
+
+    #[test]
+    fn test_slanet_rowspan_total_cols_no_trailing_cell_drop() {
+        // Row 0 has rowspan=2 in col 0 + 1 col = 2 cells; Row 1 has 2 cells (cols 1 & 2) -> total_cols must be 3!
+        let rows = vec![
+            vec![
+                layout::TableCell { text: "组别".into(), colspan: 1, rowspan: 2, x0: 0, y0: 0, x1: 100, y1: 80 },
+                layout::TableCell { text: "一月".into(), colspan: 1, rowspan: 1, x0: 100, y0: 0, x1: 200, y1: 40 },
+            ],
+            vec![
+                layout::TableCell { text: "二月".into(), colspan: 1, rowspan: 1, x0: 100, y0: 40, x1: 200, y1: 80 },
+                layout::TableCell { text: "三月".into(), colspan: 1, rowspan: 1, x0: 200, y0: 40, x1: 300, y1: 80 },
+            ],
+        ];
+        assert_eq!(layout::compute_total_cols(&rows), 3);
+        let st = StructuredTable { x0: 0, y0: 0, x1: 300, y1: 80, rows };
+        let docx_xml = layout::render_structured_table_docx(&st);
+        assert!(docx_xml.contains("三月"), "trailing cell must not be dropped in DOCX");
+        let md = layout::render_structured_table_markdown(&st);
+        assert!(md.contains("三月"), "trailing cell must not be dropped in Markdown");
+    }
+
+    #[test]
+    fn test_xy_cut_never_drops_lines_overlapping_full_line_y_band() {
+        // 6+ narrow lines across left/right columns + a full-width line whose [y0, y1] overlaps a narrow line's center_y
+        let lines = vec![
+            OcrLine { x0: 40, y0: 50, x1: 300, y1: 70, text: "L1".into(), score: 0.99 },
+            OcrLine { x0: 500, y0: 50, x1: 760, y1: 70, text: "R1".into(), score: 0.99 },
+            OcrLine { x0: 40, y0: 100, x1: 760, y1: 140, text: "FULL".into(), score: 0.99 },
+            // center_y = 120 falls inside FULL [100, 140]!
+            OcrLine { x0: 40, y0: 110, x1: 300, y1: 130, text: "OVERLAP".into(), score: 0.99 },
+            OcrLine { x0: 40, y0: 160, x1: 300, y1: 180, text: "L2".into(), score: 0.99 },
+            OcrLine { x0: 500, y0: 160, x1: 760, y1: 180, text: "R2".into(), score: 0.99 },
+            OcrLine { x0: 40, y0: 200, x1: 300, y1: 220, text: "L3".into(), score: 0.99 },
+            OcrLine { x0: 500, y0: 200, x1: 760, y1: 220, text: "R3".into(), score: 0.99 },
+        ];
+        let groups = split_columns_xy_cut(&lines, 820);
+        let flattened: Vec<String> = groups.into_iter().flatten().map(|l| l.text).collect();
+        assert_eq!(flattened.len(), lines.len(), "XY-Cut must not silently drop any line: {:?}", flattened);
+        assert!(flattened.contains(&"OVERLAP".to_string()));
+    }
+
+    #[test]
+    fn test_searchable_pdf_220dpi_mediabox_and_tz() {
+        let dir = std::env::temp_dir().join("folio_test_searchable_220dpi");
+        let _ = fs::create_dir_all(&dir);
+        let img_path = dir.join("page1.png");
+        let pdf_path = dir.join("out.pdf");
+        let img = image::RgbImage::from_pixel(1819, 2572, image::Rgb([255, 255, 255]));
+        img.save(&img_path).unwrap();
+        let page = OcrPageResult {
+            width: 1819,
+            height: 2572,
+            lines: vec![OcrLine { x0: 100, y0: 100, x1: 400, y1: 140, text: "Invoice 2026".into(), score: 0.98 }],
+            figures: vec![],
+            regions: vec![],
+            tables: vec![],
+        };
+        write_searchable_pdf_with_dpi(&[img_path.clone()], &[page], &pdf_path, 220.0).unwrap();
+        let raw = fs::read(&pdf_path).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("/MediaBox [0 0 595."), "220 DPI A4 must map to ~595pt width, not 150 DPI 873pt");
+        assert!(text.contains(" Tz\n"), "searchable PDF must emit Tz horizontal scaling");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

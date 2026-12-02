@@ -311,6 +311,11 @@ pub fn ipc_preview_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::
         prefix: req.prefix,
         start_index: req.start_index,
         index_digits: req.index_digits,
+        index_position: if req.index_digits > 0 {
+            core_batch::IndexPosition::Suffix
+        } else {
+            core_batch::IndexPosition::None
+        },
         ..Default::default()
     };
     match core_batch::preview_batch_rename(&paths, &rule) {
@@ -326,6 +331,11 @@ pub fn ipc_execute_batch_rename(req: BatchRenameReq) -> IpcResponse<core_batch::
         prefix: req.prefix,
         start_index: req.start_index,
         index_digits: req.index_digits,
+        index_position: if req.index_digits > 0 {
+            core_batch::IndexPosition::Suffix
+        } else {
+            core_batch::IndexPosition::None
+        },
         ..Default::default()
     };
     match core_batch::execute_batch_rename(&paths, &rule) {
@@ -419,6 +429,13 @@ mod tests {
             start_index: 1,
             index_digits: 3,
         });
-        assert!(ren_res.ok && ren_res.data.unwrap().items.len() == 2);
+        assert!(ren_res.ok);
+        let preview = ren_res.data.unwrap();
+        assert_eq!(preview.items.len(), 2);
+        assert!(
+            preview.items[0].new_name.contains("001") && preview.items[1].new_name.contains("002"),
+            "batch rename numbering must be applied: {:?}",
+            preview.items
+        );
     }
 }

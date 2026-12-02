@@ -316,10 +316,12 @@ fn dispatch_windows_print_job(
     job: &PlannedPrintJob,
     printer_name: &str,
 ) -> Result<(), BatchError> {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
 
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let escaped_path = job.file_path.to_string_lossy().replace('\'', "''");
-    let escaped_printer = printer_name.replace('\'', "''");
+    let escaped_printer = printer_name.replace('"', "").replace('\'', "''");
     let ps_script = if printer_name == "DEFAULT_PRINTER" {
         format!(
             "for ($i=0; $i -lt {}; $i++) {{ Start-Process -FilePath '{}' -Verb Print -Wait }}",
@@ -333,6 +335,7 @@ fn dispatch_windows_print_job(
     };
 
     let output = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
         .output()?;
 

@@ -116,8 +116,17 @@ pub fn slim_docx(input: &Path, output: &Path, options: &SlimOptions) -> Result<S
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let is_jpeg = matches!(ext.as_str(), "jpg" | "jpeg");
+            let is_png = ext == "png";
+            // 仅对 JPEG 与 PNG 执行重编码，避免把 PNG 字节错误写入 .gif/.bmp/.webp 导致 Word 无法解码或丢失动图帧
+            if !is_jpeg && !is_png {
+                return Ok(SlimItem {
+                    zip_path: zip_path.clone(),
+                    processed: false,
+                    compressed: None,
+                });
+            }
             let can_convert_to_jpeg =
-                !is_jpeg && options.convert_opaque_png_to_jpeg && !has_transparency(&resized);
+                is_png && options.convert_opaque_png_to_jpeg && !has_transparency(&resized);
 
             let (candidate_bytes, to_jpg) = if is_jpeg {
                 (encode_jpeg(&resized, options.jpeg_quality)?, false)
@@ -271,9 +280,14 @@ fn rewrite_rel_targets(
                 for attr in e.attributes().flatten() {
                     if attr.key.as_ref() == b"Target" {
                         let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned();
-                        let normalized = val.trim_start_matches("../");
+                        let (prefix, normalized) = if let Some(rest) = val.strip_prefix("/word/") {
+                            ("/word/", rest)
+                        } else if let Some(rest) = val.strip_prefix("../") {
+                            ("../", rest)
+                        } else {
+                            ("", val.as_str())
+                        };
                         if let Some(new_target) = renames.get(normalized) {
-                            let prefix = if val.starts_with("../") { "../" } else { "" };
                             rebuilt.push_attribute(("Target", format!("{prefix}{new_target}").as_str()));
                         } else {
                             rebuilt.push_attribute(("Target", val.as_str()));
@@ -283,6 +297,30 @@ fn rewrite_rel_targets(
                     }
                 }
                 writer.write_event(Event::Empty(rebuilt))?;
+            }
+            Event::Start(e) if local_name(e.name().as_ref()) == b"Relationship" => {
+                let mut rebuilt = e.to_owned();
+                rebuilt.clear_attributes();
+                for attr in e.attributes().flatten() {
+                    if attr.key.as_ref() == b"Target" {
+                        let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned();
+                        let (prefix, normalized) = if let Some(rest) = val.strip_prefix("/word/") {
+                            ("/word/", rest)
+                        } else if let Some(rest) = val.strip_prefix("../") {
+                            ("../", rest)
+                        } else {
+                            ("", val.as_str())
+                        };
+                        if let Some(new_target) = renames.get(normalized) {
+                            rebuilt.push_attribute(("Target", format!("{prefix}{new_target}").as_str()));
+                        } else {
+                            rebuilt.push_attribute(("Target", val.as_str()));
+                        }
+                    } else {
+                        rebuilt.push_attribute(attr);
+                    }
+                }
+                writer.write_event(Event::Start(rebuilt))?;
             }
             other => writer.write_event(other)?,
         }

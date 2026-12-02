@@ -89,17 +89,23 @@ fn is_dir_writable(dir: &PathBuf) -> bool {
     }
 }
 
-/// 获取默认的 `logs dir`（所属模块：`storage`）。
+static DEFAULT_LOGS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// 获取默认的 `logs dir`（进程生命周期内仅探测一次写入权限，避免每写一条日志都竞争 `.folio_write_probe`）。
 pub fn default_logs_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let candidate = parent.join("logs");
-            if is_dir_writable(&candidate) {
-                return candidate;
+    DEFAULT_LOGS_DIR
+        .get_or_init(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    let candidate = parent.join("logs");
+                    if is_dir_writable(&candidate) {
+                        return candidate;
+                    }
+                }
             }
-        }
-    }
-    app_data_dir().join("logs")
+            app_data_dir().join("logs")
+        })
+        .clone()
 }
 
 /// 执行 `logs dir` 内部处理逻辑（所属模块：`storage`）。
@@ -151,6 +157,8 @@ pub fn load_settings() -> AppSettings {
 
 /// 保存 `settings`（所属模块：`storage`）。
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    // 必须先确保 SETTINGS_CACHE 已初始化再获取 SETTINGS_LOCK，避免同线程重入死锁
+    let cache = settings_cache();
     let _g = SETTINGS_LOCK.lock();
     let dir = data_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {}", e))?;
@@ -159,7 +167,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let tmp = dir.join("settings.json.tmp");
     fs::write(&tmp, json).map_err(|e| format!("写入临时配置失败: {}", e))?;
     fs::rename(&tmp, settings_path()).map_err(|e| format!("保存配置文件失败: {}", e))?;
-    if let Ok(mut guard) = settings_cache().write() {
+    if let Ok(mut guard) = cache.write() {
         *guard = settings.clone();
     }
     Ok(())
@@ -256,7 +264,12 @@ fn find_latest_log_in_dir(dir: &PathBuf, today: &str) -> Option<PathBuf> {
         let mut files: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("log"))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|n| n.starts_with("folio-") && n.ends_with(".log"))
+                    .unwrap_or(false)
+            })
             .collect();
         files.sort();
         files.pop()
@@ -279,14 +292,19 @@ pub fn read_recent_logs(max_lines: usize) -> String {
     };
     let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let tail_bytes: u64 = 64 * 1024;
-    if file_len > tail_bytes {
+    let truncated = file_len > tail_bytes;
+    if truncated {
         let _ = file.seek(SeekFrom::Start(file_len - tail_bytes));
     }
     let mut buf = Vec::new();
     match file.read_to_end(&mut buf) {
         Ok(_) => {
             let content = String::from_utf8_lossy(&buf);
-            let lines: Vec<&str> = content.lines().collect();
+            let mut lines: Vec<&str> = content.lines().collect();
+            // 若从文件尾部截断读取，丢弃首行残缺片段，防止切在 UTF-8 中文字符中间出现乱码
+            if truncated && lines.len() > 1 {
+                lines.remove(0);
+            }
             let start = lines.len().saturating_sub(max_lines);
             lines[start..].join("\n")
         }

@@ -134,10 +134,14 @@ impl Drop for ActiveDownloadGuard {
     }
 }
 
-/// 记录 `download progress`（所属模块：`plugins`）。
+/// 记录 `download progress`（所属模块：`plugins`）；`done` 阶段主动移除活跃标记，防止下载完成后永久锁死删除与重装。
 fn record_download_progress(ev: &PluginProgressEvent) {
     if let Ok(mut map) = active_downloads_map().lock() {
-        map.insert(ev.id.clone(), ev.clone());
+        if ev.phase == "done" {
+            map.remove(&ev.id);
+        } else {
+            map.insert(ev.id.clone(), ev.clone());
+        }
     }
 }
 
@@ -656,20 +660,23 @@ where
         effective_gitee, archive_name
     );
 
-    // Fast 4s reachability check on Gitee first: if smooth, prefer domestic Gitee; otherwise fallback to GitHub
-    let gitee_ok = probe_agent()
-        .head(&gitee_url)
-        .header("User-Agent", &format!("Folio/{}", env!("CARGO_PKG_VERSION")))
-        .call()
-        .is_ok();
+    // Fast 4s reachability check on Gitee first (using Range GET + browser UA to avoid Gitee WAF 403/405 on HEAD)
+    let gitee_ok = if use_cn_mirror {
+        probe_agent()
+            .get(&gitee_url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("Range", "bytes=0-0")
+            .call()
+            .is_ok()
+    } else {
+        false
+    };
     if gitee_ok {
         storage::log_line("INFO", "plugins", &format!("Gitee 连通性检测通畅，优先从国内 Gitee 下载: {}", gitee_url));
         urls.push(gitee_url);
-    } else {
+    } else if use_cn_mirror {
         storage::log_line("INFO", "plugins", &format!("Gitee 暂不可达或文件超限未同步，自动切换 GitHub 线路: {}", official_url));
-        if use_cn_mirror {
-            urls.push(format!("https://gh-proxy.com/{}", official_url));
-        }
+        urls.push(format!("https://gh-proxy.com/{}", official_url));
     }
     urls.push(official_url);
 
@@ -1077,11 +1084,13 @@ where
         });
         return Ok(cfg);
     }
+    // 升级或重装前必须先释放进程内热缓存的 ONNX Runtime / DirectML 引擎句柄，避免 Windows 文件锁导致目录替换失败
+    release_native_ocr_engine();
     download_and_extract_zip(
         "native-ocr",
         native_ocr_archive_filename(),
         MIN_OCR_ZIP_BYTES,
-        28 * 1024 * 1024,
+        78 * 1024 * 1024,
         &["native-ocr/", "ocr/"],
         &native_ocr_dir(),
         use_cn_mirror,

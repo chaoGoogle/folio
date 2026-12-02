@@ -386,8 +386,12 @@ fn build_clean_docx(paragraphs: &[String], images: &[SalvagedImage]) -> DocxArch
             r#"<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{media_name}"/>"#
         ));
 
-        let cx = (img.width as u64).min(600) * 9525;
-        let cy = (img.height as u64).min(600) * 9525;
+        let max_dim = 600.0f64;
+        let w = (img.width.max(1)) as f64;
+        let h = (img.height.max(1)) as f64;
+        let scale = (max_dim / w).min(max_dim / h).min(1.0);
+        let cx = ((w * scale).round() as u64).max(1) * 9525;
+        let cy = ((h * scale).round() as u64).max(1) * 9525;
         body_xml.push_str(&format!(
             r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{num}" name="Salvaged {num}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{num}" name="salvaged_{num}.{ext}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
             ext = img.ext

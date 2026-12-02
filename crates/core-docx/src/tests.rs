@@ -614,3 +614,23 @@ fn test_concurrent_batch_stability() {
         assert!(r.is_ok());
     }
 }
+
+#[test]
+fn test_replace_preserves_xml_entities_general_ref() {
+    // Regression test for quick-xml 0.41 Event::GeneralRef splitting <w:t>A &amp; B</w:t>
+    let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Alpha &amp; Beta &lt;2026&gt;</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+    let (rewritten, count) = crate::xml_utils::rewrite_paragraphs_in_xml(xml, true, true, |text| {
+        text.find("Alpha")
+            .map(|pos| vec![(pos, pos + "Alpha".len(), "Omega".to_string())])
+            .unwrap_or_default()
+    })
+    .unwrap();
+    assert_eq!(count, 1);
+    let paras = extract_paragraphs_from_xml(&rewritten).unwrap();
+    assert_eq!(paras, vec!["Omega & Beta <2026>".to_string()]);
+}

@@ -36,7 +36,10 @@ pub fn extract_pdf_pages(input: &Path) -> Result<Vec<ExtractedPdfPage>, ConvertE
             stream_text
         } else {
             let lopdf_text = doc.extract_text(&[page_num]).unwrap_or_default();
-            if lopdf_text.trim().is_empty() || lopdf_text.contains('\u{FFFD}') {
+            let non_ws = lopdf_text.chars().filter(|c| !c.is_whitespace()).count();
+            let fffd_cnt = lopdf_text.chars().filter(|&c| c == '\u{FFFD}').count();
+            // 仅当 lopdf 提取为空或乱码占比超过 20% 时才回退到无 ToUnicode CMap 的原始流提取
+            if non_ws == 0 || (fffd_cnt * 5 > non_ws && !stream_text.trim().is_empty()) {
                 stream_text
             } else {
                 lopdf_text

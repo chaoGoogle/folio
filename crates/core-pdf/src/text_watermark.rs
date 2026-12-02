@@ -122,26 +122,31 @@ pub fn add_text_watermark<P: AsRef<Path>, Q: AsRef<Path>>(
         * options.font_size;
     let approx_half_w = approx_w / 2.0;
 
+    let wm_font_name = format!("F_WM_{}", font_id.0);
+    let wm_gs_name = format!("GS_WM_{}", gstate_id.0);
+
     for &page_id in &pages {
         let (pw, ph) = get_page_size(&doc, page_id);
         let cx = pw / 2.0 - approx_half_w * cos_a;
         let cy = ph / 2.0 - approx_half_w * sin_a;
 
-        register_page_resource(&mut doc, page_id, b"Font", b"F_WM", font_id)?;
-        register_page_resource(&mut doc, page_id, b"ExtGState", b"GS_WM", gstate_id)?;
+        register_page_resource(&mut doc, page_id, b"Font", wm_font_name.as_bytes(), font_id)?;
+        register_page_resource(&mut doc, page_id, b"ExtGState", wm_gs_name.as_bytes(), gstate_id)?;
 
         let ops = format!(
             "/Artifact << /Subtype /Watermark >> BDC\n\
              q\n\
-             /GS_WM gs\n\
+             /{gs} gs\n\
              {r:.3} {g:.3} {b:.3} rg\n\
              BT\n\
-             /F_WM {fs:.2} Tf\n\
+             /{fnt} {fs:.2} Tf\n\
              {cos:.5} {sin:.5} {nsin:.5} {cos:.5} {cx:.2} {cy:.2} Tm\n\
              {text} Tj\n\
              ET\n\
              Q\n\
              EMC\n",
+            gs = wm_gs_name,
+            fnt = wm_font_name,
             r = r,
             g = g,
             b = b,
@@ -328,6 +333,7 @@ fn strip_watermark_marked_content(doc: &mut Document, page_id: ObjectId) -> Resu
             let compressed = zlib_compress(&encoded)?;
             if let Ok(stream) = doc.get_object_mut(sid).and_then(|o| o.as_stream_mut()) {
                 stream.dict.set("Filter", "FlateDecode");
+                stream.dict.remove(b"DecodeParms");
                 stream.set_content(compressed);
             }
         }
@@ -444,7 +450,13 @@ pub fn add_page_numbers<P: AsRef<Path>, Q: AsRef<Path>>(
     }
 
     let total = pages.len();
-    let font_id = add_helvetica_font(&mut doc);
+    let is_ascii = options.format.is_ascii();
+    let font_id = if is_ascii {
+        add_helvetica_font(&mut doc)
+    } else {
+        add_cjk_song_font(&mut doc)
+    };
+    let pn_font_name = format!("F_PN_{}", font_id.0);
 
     for (idx, &page_id) in pages.iter().enumerate() {
         let (pw, ph) = get_page_size(&doc, page_id);
@@ -453,8 +465,16 @@ pub fn add_page_numbers<P: AsRef<Path>, Q: AsRef<Path>>(
             .format
             .replace("{page}", &page_num.to_string())
             .replace("{total}", &total.to_string());
-        let escaped = escape_pdf_string(&label);
-        let approx_w = escaped.len() as f32 * options.font_size * 0.52;
+        let text_operand = if is_ascii {
+            format!("({})", escape_pdf_string(&label))
+        } else {
+            encode_pdf_utf16be_hex(&label)
+        };
+        let approx_w: f32 = label
+            .chars()
+            .map(|c| if c.is_ascii() { 0.52 } else { 1.0 })
+            .sum::<f32>()
+            * options.font_size;
 
         let (x, y) = match options.position {
             PageNumberPosition::BottomLeft => (options.margin_pt, options.margin_pt),
@@ -474,21 +494,22 @@ pub fn add_page_numbers<P: AsRef<Path>, Q: AsRef<Path>>(
             ),
         };
 
-        register_page_resource(&mut doc, page_id, b"Font", b"F_PN", font_id)?;
+        register_page_resource(&mut doc, page_id, b"Font", pn_font_name.as_bytes(), font_id)?;
 
         let ops = format!(
             "q\n\
              0.2 0.2 0.2 rg\n\
              BT\n\
-             /F_PN {fs:.2} Tf\n\
+             /{fnt} {fs:.2} Tf\n\
              1 0 0 1 {x:.2} {y:.2} Tm\n\
-             ({text}) Tj\n\
+             {text} Tj\n\
              ET\n\
              Q\n",
+            fnt = pn_font_name,
             fs = options.font_size,
             x = x.max(0.0),
             y = y.max(0.0),
-            text = escaped,
+            text = text_operand,
         );
 
         append_content_stream(&mut doc, page_id, ops.into_bytes())?;

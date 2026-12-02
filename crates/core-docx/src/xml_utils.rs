@@ -177,6 +177,41 @@ pub fn local_name(name: &[u8]) -> &[u8] {
 }
 
 /// Extracts all paragraph texts from a WordprocessingML XML part (`word/document.xml`, header, etc.).
+/// 解码 `quick-xml` 0.41 拆分出的 `Event::GeneralRef`（如 `&amp;`、`&lt;`、`&#160;`、`&#x2014;`），防止替换或提取时丢字/重复。
+pub(crate) fn decode_general_ref(raw_bytes: &[u8]) -> String {
+    let raw = std::str::from_utf8(raw_bytes).unwrap_or("");
+    match raw {
+        "amp" => "&".to_string(),
+        "lt" => "<".to_string(),
+        "gt" => ">".to_string(),
+        "quot" => "\"".to_string(),
+        "apos" => "'".to_string(),
+        _ => {
+            if let Some(hex) = raw.strip_prefix("#x").or_else(|| raw.strip_prefix("#X")) {
+                if let Some(ch) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
+                    return ch.to_string();
+                }
+            } else if let Some(dec) = raw.strip_prefix('#') {
+                if let Some(ch) = dec.parse::<u32>().ok().and_then(char::from_u32) {
+                    return ch.to_string();
+                }
+            }
+            format!("&{raw};")
+        }
+    }
+}
+
+/// 剥离 XML 1.0 非法控制字符（保留 `\t`, `\n`, `\r`），防止写出损坏的 OOXML。
+fn strip_illegal_xml_chars(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            cp == 0x09 || cp == 0x0A || cp == 0x0D || cp >= 0x20
+        })
+        .collect()
+}
+
 /// 提取 `paragraphs from xml`（所属模块：`xml_utils`）。
 pub fn extract_paragraphs_from_xml(xml: &[u8]) -> Result<Vec<String>> {
     let mut reader = Reader::from_reader(xml);
@@ -211,6 +246,13 @@ pub fn extract_paragraphs_from_xml(xml: &[u8]) -> Result<Vec<String>> {
                 if in_t {
                     if let Some(ref mut p) = current_p {
                         p.push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0)?);
+                    }
+                }
+            }
+            Event::GeneralRef(ref e) => {
+                if in_t {
+                    if let Some(ref mut p) = current_p {
+                        p.push_str(&decode_general_ref(e.as_ref()));
                     }
                 }
             }
@@ -328,7 +370,7 @@ pub fn extract_structured_lines_from_xml(xml: &[u8]) -> Result<Vec<String>> {
 /// Slot tracking a `<w:t>` element inside a buffered `<w:p>` event stream.
 struct WtSlot {
     start_idx: usize,
-    text_idx: Option<usize>,
+    content_indices: Vec<usize>,
     original_text: String,
     full_start: usize,
     full_end: usize,
@@ -440,7 +482,7 @@ where
     let mut full_text = String::new();
     let mut nested_p_depth: usize = 0;
     let mut active_wt_start: Option<usize> = None;
-    let mut active_text_idx: Option<usize> = None;
+    let mut active_content_indices: Vec<usize> = Vec::new();
     let mut active_text = String::new();
 
     for (idx, ev) in events.iter().enumerate() {
@@ -452,16 +494,18 @@ where
                     nested_p_depth += 1;
                 } else if nested_p_depth == 0 && lname == b"t" {
                     active_wt_start = Some(idx);
-                    active_text_idx = None;
+                    active_content_indices.clear();
                     active_text.clear();
                 }
             }
             Event::Text(e) if nested_p_depth == 0 && active_wt_start.is_some() => {
                 let unescaped = e.xml_content(quick_xml::XmlVersion::Implicit1_0)?;
                 active_text.push_str(&unescaped);
-                if active_text_idx.is_none() {
-                    active_text_idx = Some(idx);
-                }
+                active_content_indices.push(idx);
+            }
+            Event::GeneralRef(e) if nested_p_depth == 0 && active_wt_start.is_some() => {
+                active_text.push_str(&decode_general_ref(e.as_ref()));
+                active_content_indices.push(idx);
             }
             Event::End(e) => {
                 let qname = e.name();
@@ -475,7 +519,7 @@ where
                         let full_end = full_text.len();
                         slots.push(WtSlot {
                             start_idx,
-                            text_idx: active_text_idx.take(),
+                            content_indices: std::mem::take(&mut active_content_indices),
                             original_text: std::mem::take(&mut active_text),
                             full_start,
                             full_end,
@@ -548,7 +592,7 @@ where
         if !modified_slots.contains(&i) {
             continue;
         }
-        let new_text = &slot_texts[i];
+        let new_text = strip_illegal_xml_chars(&slot_texts[i]);
 
         // Ensure xml:space="preserve" when leading/trailing whitespace exists.
         if new_text.starts_with(char::is_whitespace) || new_text.ends_with(char::is_whitespace) {
@@ -565,12 +609,15 @@ where
             }
         }
 
-        if let Some(text_idx) = slot.text_idx {
-            events[text_idx] = Event::Text(BytesText::new(new_text).into_owned());
+        if let Some((&first_idx, rest_indices)) = slot.content_indices.split_first() {
+            events[first_idx] = Event::Text(BytesText::new(&new_text).into_owned());
+            for &extra_idx in rest_indices {
+                events[extra_idx] = Event::Text(BytesText::new("").into_owned());
+            }
         } else if !new_text.is_empty() {
             insertions.push((
                 slot.start_idx + 1,
-                Event::Text(BytesText::new(new_text).into_owned()),
+                Event::Text(BytesText::new(&new_text).into_owned()),
             ));
         }
     }

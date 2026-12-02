@@ -614,13 +614,64 @@ pub fn x2t_pdf_to_images(
     // Thumbnail format enum: 3 = JPG, 4 = PNG
     let thumb_fmt = if is_jpg { 3 } else { 4 };
     let clamped_dpi = dpi.clamp(72, 300);
-    let target_w = ((8.27 * clamped_dpi as f64).round() as u32).max(595);
-    let target_h = ((11.69 * clamped_dpi as f64).round() as u32).max(842);
+    // 读取源 PDF 实际页面 MediaBox 尺寸（单位 pt），避免横屏/宽屏 PPT 被强行按 A4 竖屏压缩导致有效 DPI 骤降
+    let (page_w_in, page_h_in) = (|| -> Option<(f64, f64)> {
+        let doc = lopdf::Document::load(input).ok()?;
+        let mut max_w_pt = 0.0f64;
+        let mut max_h_pt = 0.0f64;
+        for &page_id in doc.get_pages().values() {
+            let mut cur_id = Some(page_id);
+            let mut mb_opt = None;
+            let mut rotate: i64 = 0;
+            let mut hops = 0;
+            while let Some(oid) = cur_id {
+                if hops > 12 { break; }
+                hops += 1;
+                if let Ok(dict) = doc.get_dictionary(oid) {
+                    if rotate == 0 {
+                        if let Ok(r) = dict.get(b"Rotate").and_then(|o| o.as_i64()) {
+                            rotate = r;
+                        }
+                    }
+                    if mb_opt.is_none() {
+                        if let Ok(arr) = dict.get(b"MediaBox").and_then(|o| o.as_array()) {
+                            if arr.len() >= 4 {
+                                let num = |o: &lopdf::Object| -> Option<f64> {
+                                    o.as_float().map(|v| v as f64).or_else(|_| o.as_i64().map(|v| v as f64)).ok()
+                                };
+                                if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (num(&arr[0]), num(&arr[1]), num(&arr[2]), num(&arr[3])) {
+                                    mb_opt = Some(((x1 - x0).abs(), (y1 - y0).abs()));
+                                }
+                            }
+                        }
+                    }
+                    if mb_opt.is_some() { break; }
+                    cur_id = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+                } else {
+                    break;
+                }
+            }
+            if let Some((mut w_pt, mut h_pt)) = mb_opt {
+                if rotate.rem_euclid(180) == 90 {
+                    std::mem::swap(&mut w_pt, &mut h_pt);
+                }
+                if w_pt > max_w_pt { max_w_pt = w_pt; }
+                if h_pt > max_h_pt { max_h_pt = h_pt; }
+            }
+        }
+        if max_w_pt >= 72.0 && max_h_pt >= 72.0 {
+            Some(((max_w_pt / 72.0).clamp(3.0, 24.0), (max_h_pt / 72.0).clamp(3.0, 24.0)))
+        } else {
+            None
+        }
+    })().unwrap_or((8.27, 11.69));
+    let target_w = ((page_w_in * clamped_dpi as f64).round() as u32).clamp(595, 4200);
+    let target_h = ((page_h_in * clamped_dpi as f64).round() as u32).clamp(595, 4200);
 
     let tmp_dir = tempfile::tempdir()?;
-    let in_abs = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
-    let raw_out = tmp_dir.path().join(format!("pages.{ext}"));
-    let xml_path = tmp_dir.path().join("params.xml");
+    let in_abs = strip_verbatim_prefix(fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf()));
+    let raw_out = strip_verbatim_prefix(tmp_dir.path().join(format!("pages.{ext}")));
+    let xml_path = strip_verbatim_prefix(tmp_dir.path().join("params.xml"));
 
     let xml_body = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
@@ -829,12 +880,15 @@ pub fn docx_to_markdown_with_assets(
     let mut buf = Vec::new();
     let mut blocks: Vec<String> = Vec::new();
 
-    let mut in_tbl = false;
+    let mut tbl_depth: usize = 0;
     let mut tbl_rows: Vec<Vec<String>> = Vec::new();
     let mut cur_row: Vec<String> = Vec::new();
     let mut in_tc = false;
     let mut cur_cell_parts: Vec<String> = Vec::new();
+    let mut cur_cell_grid_span: usize = 1;
 
+    // 使用段落栈支持文本框 (<w:txbxContent>) 内部嵌套 <w:p>，避免外层段落后续文字/图片被静默丢弃
+    let mut p_stack: Vec<(usize, bool, String)> = Vec::new();
     let mut in_p = false;
     let mut p_heading: usize = 0;
     let mut p_is_list = false;
@@ -853,12 +907,18 @@ pub fn docx_to_markdown_with_assets(
         let content = std::mem::take(r_text);
         if content.trim().is_empty() {
             p_text.push_str(&content);
-        } else if r_bold && r_italic {
-            p_text.push_str(&format!("***{}***", content.trim()));
-        } else if r_bold {
-            p_text.push_str(&format!("**{}**", content.trim()));
-        } else if r_italic {
-            p_text.push_str(&format!("*{}*", content.trim()));
+        } else if r_bold || r_italic {
+            let lead_ws = &content[..content.len() - content.trim_start().len()];
+            let trail_ws = &content[content.trim_end().len()..];
+            let core = content.trim();
+            let marker = if r_bold && r_italic {
+                "***"
+            } else if r_bold {
+                "**"
+            } else {
+                "*"
+            };
+            p_text.push_str(&format!("{lead_ws}{marker}{core}{marker}{trail_ws}"));
         } else {
             p_text.push_str(&content);
         }
@@ -917,14 +977,21 @@ pub fn docx_to_markdown_with_assets(
                 let name = e.name();
                 let n = name.as_ref();
                 if n == b"w:tbl" || n.ends_with(b":tbl") {
-                    in_tbl = true;
-                    tbl_rows.clear();
-                } else if in_tbl && (n == b"w:tr" || n.ends_with(b":tr")) {
+                    tbl_depth += 1;
+                    if tbl_depth == 1 {
+                        tbl_rows.clear();
+                    }
+                } else if tbl_depth == 1 && (n == b"w:tr" || n.ends_with(b":tr")) {
                     cur_row.clear();
-                } else if in_tbl && (n == b"w:tc" || n.ends_with(b":tc")) {
+                } else if tbl_depth == 1 && (n == b"w:tc" || n.ends_with(b":tc")) {
                     in_tc = true;
                     cur_cell_parts.clear();
+                    cur_cell_grid_span = 1;
                 } else if n == b"w:p" || n.ends_with(b":p") {
+                    if in_p {
+                        flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
+                        p_stack.push((p_heading, p_is_list, std::mem::take(&mut p_text)));
+                    }
                     in_p = true;
                     p_heading = 0;
                     p_is_list = false;
@@ -984,12 +1051,22 @@ pub fn docx_to_markdown_with_assets(
                     if !is_off {
                         r_italic = true;
                     }
+                } else if in_tc && n.ends_with(b"gridSpan") {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref().ends_with(b"val") {
+                            if let Ok(v) = std::str::from_utf8(attr.value.as_ref()) {
+                                if let Ok(span) = v.trim().parse::<usize>() {
+                                    cur_cell_grid_span = span.clamp(1, 20);
+                                }
+                            }
+                        }
+                    }
                 } else if in_r && (n == b"w:br" || n.ends_with(b":br")) {
                     let is_page = e
                         .attributes()
                         .flatten()
                         .any(|a| a.key.as_ref().ends_with(b"type") && a.value.as_ref() == b"page");
-                    if is_page && !in_tbl {
+                    if is_page && tbl_depth == 0 {
                         flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
                         p_text.push_str("\n\n---\n\n");
                     } else {
@@ -1015,6 +1092,7 @@ pub fn docx_to_markdown_with_assets(
                     flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
                     in_r = false;
                 } else if in_p && (n == b"w:p" || n.ends_with(b":p")) {
+                    flush_run(&mut r_text, r_bold, r_italic, &mut p_text);
                     let trimmed = p_text.trim().to_string();
                     if !trimmed.is_empty() {
                         if in_tc {
@@ -1028,31 +1106,45 @@ pub fn docx_to_markdown_with_assets(
                             blocks.push(trimmed);
                         }
                     }
-                    in_p = false;
-                } else if in_tc && (n == b"w:tc" || n.ends_with(b":tc")) {
+                    if let Some((prev_h, prev_list, prev_text)) = p_stack.pop() {
+                        p_heading = prev_h;
+                        p_is_list = prev_list;
+                        p_text = prev_text;
+                        in_p = true;
+                    } else {
+                        p_text.clear();
+                        in_p = false;
+                    }
+                } else if in_tc && tbl_depth == 1 && (n == b"w:tc" || n.ends_with(b":tc")) {
                     cur_row.push(cur_cell_parts.join(" "));
+                    for _ in 1..cur_cell_grid_span {
+                        cur_row.push(String::new());
+                    }
+                    cur_cell_grid_span = 1;
                     in_tc = false;
-                } else if in_tbl && (n == b"w:tr" || n.ends_with(b":tr")) {
+                } else if tbl_depth == 1 && (n == b"w:tr" || n.ends_with(b":tr")) {
                     if !cur_row.is_empty() {
                         tbl_rows.push(std::mem::take(&mut cur_row));
                     }
-                } else if in_tbl && (n == b"w:tbl" || n.ends_with(b":tbl")) {
-                    if !tbl_rows.is_empty() {
-                        let cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(1);
-                        let mut md_tbl = Vec::new();
-                        for (idx, row) in tbl_rows.iter().enumerate() {
-                            let mut padded = row.clone();
-                            padded.resize(cols, String::new());
-                            md_tbl.push(format!("| {} |", padded.join(" | ")));
-                            if idx == 0 {
-                                let sep = vec!["---"; cols].join(" | ");
-                                md_tbl.push(format!("| {sep} |"));
+                } else if tbl_depth > 0 && (n == b"w:tbl" || n.ends_with(b":tbl")) {
+                    tbl_depth -= 1;
+                    if tbl_depth == 0 {
+                        if !tbl_rows.is_empty() {
+                            let cols = tbl_rows.iter().map(|r| r.len()).max().unwrap_or(1);
+                            let mut md_tbl = Vec::new();
+                            for (idx, row) in tbl_rows.iter().enumerate() {
+                                let mut padded = row.clone();
+                                padded.resize(cols, String::new());
+                                md_tbl.push(format!("| {} |", padded.join(" | ")));
+                                if idx == 0 {
+                                    let sep = vec!["---"; cols].join(" | ");
+                                    md_tbl.push(format!("| {sep} |"));
+                                }
                             }
+                            blocks.push(md_tbl.join("\n"));
                         }
-                        blocks.push(md_tbl.join("\n"));
+                        tbl_rows.clear();
                     }
-                    tbl_rows.clear();
-                    in_tbl = false;
                 }
             }
             Ok(Event::Eof) | Err(_) => break,

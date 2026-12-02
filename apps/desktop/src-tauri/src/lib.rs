@@ -370,12 +370,18 @@ fn launch_installer_inplace(installer_path: &PathBuf) -> (bool, bool) {
     }
 }
 
-/// 判断是否 `allowed update url`（所属模块：`lib`）。
+/// 判断是否 `allowed update url`（仅允许官方 GitHub / 已配置的 Gitee 仓库及加速代理）。
 fn is_allowed_update_url(url: &str) -> bool {
-    url.starts_with("https://github.com/")
+    let settings = storage::load_settings();
+    let gitee = settings.gitee_repo.trim().trim_matches('/');
+    let effective_gitee = if gitee.is_empty() { "nizhongchao/folio" } else { gitee };
+    let gh_prefix = format!("https://github.com/{}/", GITHUB_REPO);
+    let gh_proxy_prefix = format!("https://gh-proxy.com/https://github.com/{}/", GITHUB_REPO);
+    let gitee_prefix = format!("https://gitee.com/{}/", effective_gitee);
+    url.starts_with(&gh_prefix)
+        || url.starts_with(&gh_proxy_prefix)
+        || url.starts_with(&gitee_prefix)
         || url.starts_with("https://objects.githubusercontent.com/")
-        || url.starts_with("https://gitee.com/")
-        || url.starts_with("https://gh-proxy.com/https://github.com/")
 }
 
 /// IPC 接口：返回应用版本、默认插件目录及默认日志目录信息。
@@ -445,7 +451,12 @@ async fn cmd_get_recent_logs(max_lines: Option<usize>) -> IpcResponse<String> {
 async fn cmd_open_path(path: String) -> IpcResponse<bool> {
     blocking(move || {
         let trimmed = path.trim();
-        if trimmed.is_empty() || trimmed.contains("://") {
+        if trimmed.is_empty()
+            || trimmed.contains("://")
+            || trimmed.starts_with("\\\\")
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('/')
+        {
             return IpcResponse::fail("仅允许打开本地已存在的文档或文件夹路径");
         }
         let pb = PathBuf::from(trimmed);
@@ -460,7 +471,8 @@ async fn cmd_open_path(path: String) -> IpcResponse<bool> {
                 .to_ascii_lowercase();
             const BLOCKED_EXTS: &[&str] = &[
                 "exe", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "msi", "msp",
-                "scr", "com", "pif", "lnk", "reg", "hta", "dll", "sh",
+                "scr", "com", "pif", "lnk", "reg", "hta", "dll", "sh", "url", "cpl",
+                "msc", "wsf", "wsh", "jar", "chm", "scf", "iso",
             ];
             if BLOCKED_EXTS.contains(&ext.as_str()) {
                 return IpcResponse::fail(format!("安全策略已拦截打开可执行/脚本文件 (.{})", ext));
@@ -703,18 +715,24 @@ async fn cmd_pull_update(
             .timeout_global(Some(Duration::from_secs(4)))
             .build()
             .into();
-        let gitee_ok = probe_agent
-            .head(&gitee_asset_url)
-            .header("User-Agent", &format!("Folio/{}", APP_VERSION))
-            .call()
-            .is_ok();
+        // Gitee WAF 会对 HEAD 返回 403/405，改用带浏览器 UA 的 Range GET 探测，并尊重 use_cn_mirror 设置
+        let gitee_ok = if settings.use_cn_mirror {
+            probe_agent
+                .get(&gitee_asset_url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .header("Range", "bytes=0-0")
+                .call()
+                .is_ok()
+        } else {
+            false
+        };
 
         if gitee_ok {
             storage::log_line("INFO", "updater", &format!("Gitee 连通性检测通畅，优先从国内 Gitee 下载更新: {}", gitee_asset_url));
             urls.push(gitee_asset_url);
-        } else {
+        } else if settings.use_cn_mirror {
             storage::log_line("INFO", "updater", "Gitee 更新包暂不可达，自动切换 GitHub 线路");
-            if settings.use_cn_mirror && req.download_url.starts_with("https://github.com/") {
+            if req.download_url.starts_with("https://github.com/") {
                 urls.push(format!("https://gh-proxy.com/{}", req.download_url));
             }
         }
@@ -1163,6 +1181,7 @@ async fn cmd_ocr_images(app: tauri::AppHandle, req: OcrImagesCmdReq) -> IpcRespo
             out_pb.set_extension(target_ext);
         }
         let app_prog = app.clone();
+        let actual_out = out_pb.to_string_lossy().to_string();
         let res = match plugins::run_native_ocr_images(&in_paths, &out_pb, &req.format, &settings.pp_device, move |percent, message| {
             let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
         }) {
@@ -1179,7 +1198,7 @@ async fn cmd_ocr_images(app: tauri::AppHandle, req: OcrImagesCmdReq) -> IpcRespo
             Err(e) => IpcResponse::fail(e),
         };
         let summary = res.data.as_ref().map(|r| format!("识别 {} 张图片共 {} 行", r.page_count, r.line_count)).unwrap_or_default();
-        record_tool_run("image-ocr", "图片 OCR 识别", req.inputs, req.output, started, &res, summary);
+        record_tool_run("image-ocr", "图片 OCR 识别", req.inputs, actual_out, started, &res, summary);
         res
     })
     .await
@@ -1204,9 +1223,10 @@ async fn cmd_pdf_to_searchable_pdf(app: tauri::AppHandle, req: PathPairReq) -> I
         }
         let in_pb = PathBuf::from(&req.input);
         let mut out_pb = PathBuf::from(&req.output);
-        if out_pb.extension().and_then(|e| e.to_str()).map(|e| !e.eq_ignore_ascii_case("md")).unwrap_or(true) {
-            out_pb.set_extension("md");
+        if out_pb.extension().and_then(|e| e.to_str()).map(|e| !e.eq_ignore_ascii_case("pdf")).unwrap_or(true) {
+            out_pb.set_extension("pdf");
         }
+        let actual_out = out_pb.to_string_lossy().to_string();
         let app_prog = app.clone();
         let res = match plugins::run_native_ocr_searchable_pdf(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
             let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
@@ -1224,7 +1244,7 @@ async fn cmd_pdf_to_searchable_pdf(app: tauri::AppHandle, req: PathPairReq) -> I
             Err(e) => IpcResponse::fail(e),
         };
         let summary = res.data.as_ref().map(|r| format!("为 {} 页扫描件叠加可搜索文字层（{} 行）", r.page_count, r.line_count)).unwrap_or_default();
-        record_tool_run("pdf-searchable", "扫描件转双层 PDF", inputs, req.output, started, &res, summary);
+        record_tool_run("pdf-searchable", "扫描件转双层 PDF", inputs, actual_out, started, &res, summary);
         res
     })
     .await
@@ -1391,8 +1411,11 @@ async fn cmd_pdf_to_docx(
                     let opt = core_convert::optimize_docx_layout(&hf.output_path).unwrap_or_default();
                     let q = core_convert::inspect_docx_quality(&in_pb, &hf.output_path);
                     let severe_garbled = q.garbled_chars >= 20 && q.garbled_chars * 100 >= q.output_chars.max(1) * 5;
+                    let low_retention = q.source_chars >= 100 && q.char_retention_pct < 65.0;
                     let needs_ocr = q.likely_scanned
+                        || q.recommend_ocr
                         || severe_garbled
+                        || low_retention
                         || (q.output_chars < 40 && q.page_count_pdf > 0);
                     if !needs_ocr {
                         let opt_note = if opt.fixed_tables > 0 || opt.fixed_images > 0 {

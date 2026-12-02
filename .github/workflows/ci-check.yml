@@ -30,7 +30,7 @@ jobs:
 
       - name: Build Frontend with Bun
         working-directory: apps/desktop
-        run: bun install && bun ./scripts/build.ts
+        run: bun install && bunx tsc --noEmit && bun ./scripts/build.ts
 
       - name: Cargo Check Desktop Release
         run: cargo check --release --manifest-path apps/desktop/src-tauri/Cargo.toml

@@ -75,6 +75,8 @@ let currentSettings: AppSettings = {
   plugin_dir: "",
   log_dir: "",
   onboarding_completed: false,
+  pp_tier: "auto",
+  pp_device: "auto",
 };
 let updateRetryCount = 0;
 let updateRetryTimer: number | null = null;
@@ -137,6 +139,7 @@ function autoFillOutputForInput(inputId: string, selectedPath: string) {
     "pdf-split-input": () => setVal("pdf-split-outdir", deriveParentDir(selectedPath)),
     "pdf-compress-input": () => setVal("pdf-compress-output", deriveOutputPath(selectedPath, "_压缩版", "pdf")),
     "pdf-wm-input": () => setVal("pdf-wm-output", deriveOutputPath(selectedPath, "_水印", "pdf")),
+    "pdf-search-input": () => setVal("pdf-search-output", deriveOutputPath(selectedPath, "_可搜索", "pdf")),
     "docx-rep-input": () => setVal("docx-rep-output", deriveOutputPath(selectedPath, "_替换后", "docx")),
     "docx-clean-input": () => setVal("docx-clean-output", deriveOutputPath(selectedPath, "_已脱敏", "docx")),
     "docx-slim-input": () => setVal("docx-slim-output", deriveOutputPath(selectedPath, "_瘦身版", "docx")),
@@ -145,6 +148,11 @@ function autoFillOutputForInput(inputId: string, selectedPath: string) {
     "conv-p2i-input": () => setVal("conv-p2i-outdir", deriveParentDir(selectedPath)),
     "conv-p2m-input": () => setVal("conv-p2m-output", deriveOutputPath(selectedPath, "", "md")),
     "conv-ofd-input": () => setVal("conv-ofd-output", deriveOutputPath(selectedPath, "", "pdf")),
+    "conv-img-ocr-inputs": () => {
+      const fmt = val("conv-img-ocr-format") || "docx";
+      const ext = fmt === "md" ? "md" : fmt === "txt" ? "txt" : "docx";
+      setVal("conv-img-ocr-output", deriveOutputPath(selectedPath, "_OCR识别", ext));
+    },
   };
   map[inputId]?.();
 }
@@ -260,28 +268,54 @@ function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: stri
       else if (typeof req.output_dir === "string") outputPath = req.output_dir;
       return { chips, outputPath };
     }
-    if (typeof obj.original_bytes === "number" && typeof obj.compressed_bytes === "number") {
-      const saved = obj.original_bytes > 0
-        ? (((obj.original_bytes - obj.compressed_bytes) / obj.original_bytes) * 100).toFixed(1)
+    const origBytes = typeof obj.original_bytes === "number"
+      ? obj.original_bytes
+      : typeof obj.original_size_bytes === "number"
+        ? obj.original_size_bytes
+        : null;
+    const compBytes = typeof obj.compressed_bytes === "number"
+      ? obj.compressed_bytes
+      : typeof obj.new_size_bytes === "number"
+        ? obj.new_size_bytes
+        : null;
+    if (origBytes !== null && compBytes !== null) {
+      const saved = origBytes > 0
+        ? (((origBytes - compBytes) / origBytes) * 100).toFixed(1)
         : "0.0";
-      chips.push(`原体积：${formatBytes(obj.original_bytes)}`);
-      chips.push(`压缩后：${formatBytes(obj.compressed_bytes)}`);
+      chips.push(`原体积：${formatBytes(origBytes)}`);
+      chips.push(`压缩后：${formatBytes(compBytes)}`);
       chips.push(`节省：${saved}%`);
     }
-    if (typeof obj.replacements === "number") chips.push(`替换处数：${obj.replacements} 处`);
+    const repCount = typeof obj.total_replacements === "number"
+      ? obj.total_replacements
+      : typeof obj.replacements === "number"
+        ? obj.replacements
+        : null;
+    if (repCount !== null) chips.push(`替换处数：${repCount} 处`);
     if (typeof obj.pages_processed === "number") chips.push(`处理页数：${obj.pages_processed} 页`);
     if (typeof obj.page_count === "number") chips.push(`总页数：${obj.page_count} 页`);
+    if (typeof obj.line_count === "number" && obj.line_count > 0) chips.push(`识别文本行：${obj.line_count} 行`);
     if (typeof obj.images_extracted === "number" && obj.images_extracted > 0) chips.push(`保留图片：${obj.images_extracted} 张`);
     if (typeof obj.engine_used === "string" && obj.engine_used.trim()) chips.push(`引擎：${obj.engine_used}`);
     if (typeof obj.extracted_pages === "number") chips.push(`提取页数：${obj.extracted_pages} 页`);
     if (typeof obj.char_count === "number") chips.push(`提取字数：${obj.char_count} 字`);
     if (typeof obj.paragraph_count === "number" && obj.paragraph_count > 0) chips.push(`段落：${obj.paragraph_count} 段`);
     if (typeof obj.paragraphs === "number") chips.push(`提取段落：${obj.paragraphs} 段`);
+    if (typeof obj.salvaged_paragraphs === "number") chips.push(`抢救段落：${obj.salvaged_paragraphs} 段`);
+    if (typeof obj.salvaged_images === "number" && obj.salvaged_images > 0) chips.push(`抢救图片：${obj.salvaged_images} 张`);
     if (typeof obj.images_compressed === "number") chips.push(`优化图片：${obj.images_compressed} 张`);
-    if (typeof obj.removed_comments === "number") chips.push(`清除批注：${obj.removed_comments} 条`);
+    const removedComments = typeof obj.removed_comments === "number"
+      ? obj.removed_comments
+      : typeof obj.removed_comment_files === "number"
+        ? obj.removed_comment_files
+        : null;
+    if (removedComments !== null) chips.push(`清除批注：${removedComments} 项`);
+    if (typeof obj.scrubbed_core_fields === "number") chips.push(`脱敏属性：${obj.scrubbed_core_fields} 项`);
     if (typeof obj.renamed_count === "number") chips.push(`已重命名：${obj.renamed_count} 个`);
     if (Array.isArray(obj.items)) chips.push(`匹配文件：${obj.items.length} 个`);
-    if (Array.isArray(obj.conflicts)) {
+    if (typeof obj.conflict_count === "number") {
+      chips.push(obj.conflict_count > 0 ? `发现冲突：${obj.conflict_count} 处` : "无重名冲突");
+    } else if (Array.isArray(obj.conflicts)) {
       chips.push(obj.conflicts.length > 0 ? `发现冲突：${obj.conflicts.length} 处` : "无重名冲突");
     }
     if (typeof obj.output_path === "string") outputPath = obj.output_path;
@@ -354,15 +388,15 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
     qCard.innerHTML = `
       <div class="quality-head">
         <span>Folio 转换质量体检</span>
-        <span class="quality-score ${scoreCls}">${q.score} 分 · ${q.grade}</span>
+        <span class="quality-score ${scoreCls}">${escapeHtml(String(q.score))} 分 · ${escapeHtml(q.grade)}</span>
       </div>
-      <div style="color:var(--text-muted);font-size:12px;">${metricsLine}</div>
+      <div style="color:var(--text-muted);font-size:12px;">${escapeHtml(metricsLine)}</div>
       ${issuesHtml}
     `;
     if ((q as Record<string, unknown>).recommend_ocr === true) {
       const tip = document.createElement("div");
       tip.style.cssText = "margin-top:6px;font-size:12px;color:var(--text-muted);";
-      tip.textContent = "提示：检测到疑似扫描件或复杂版面，可开启上方「飞桨 PP-StructureV3 深度排版」开关后重新转换。";
+      tip.textContent = "提示：检测到疑似扫描件或复杂版面，可开启上方「深度优化（原生 ONNX OCR）」开关后重新转换。";
       qCard.appendChild(tip);
     }
     box.appendChild(qCard);
@@ -441,6 +475,12 @@ function activateToolTab(group: string, tool: string) {
   section.querySelectorAll<HTMLElement>(".tool-panel").forEach((panel) => {
     panel.classList.toggle("hidden", panel.id !== `panel-${tool}`);
   });
+  // 切换同分组工具标签时清空并隐藏上一个工具的残留结果框
+  const resBox = document.getElementById(`result-${group}`);
+  if (resBox) {
+    resBox.className = "result-box";
+    resBox.innerHTML = "";
+  }
 }
 
 /** 执行 `applyDroppedPaths` 内部处理逻辑（所属模块：`main`）。 */
@@ -454,6 +494,8 @@ function applyDroppedPaths(paths: string[]) {
       switchSection("convert", "ofd-to-pdf");
     } else if (first.endsWith(".pdf")) {
       switchSection("pdf", paths.length > 1 ? "pdf-merge" : "pdf-compress");
+    } else if (/\.(png|jpe?g|bmp|webp)$/i.test(first)) {
+      switchSection("convert", "image-ocr");
     } else {
       switchSection("convert", "batch-rename");
     }
@@ -464,6 +506,7 @@ function applyDroppedPaths(paths: string[]) {
     "pdf-split": { id: "pdf-split-input" },
     "pdf-compress": { id: "pdf-compress-input" },
     "pdf-watermark": { id: "pdf-wm-input" },
+    "pdf-searchable": { id: "pdf-search-input" },
     "docx-replace": { id: "docx-rep-input" },
     "docx-clean": { id: "docx-clean-input" },
     "docx-slim": { id: "docx-slim-input" },
@@ -472,6 +515,7 @@ function applyDroppedPaths(paths: string[]) {
     "pdf-to-images": { id: "conv-p2i-input" },
     "pdf-to-md": { id: "conv-p2m-input" },
     "ofd-to-pdf": { id: "conv-ofd-input" },
+    "image-ocr": { id: "conv-img-ocr-inputs", multi: true },
     "batch-rename": { id: "rename-dir" },
   };
 
@@ -903,11 +947,15 @@ async function ensurePluginProgressListener() {
   });
 }
 
+let pluginRenderSeq = 0;
+
 /** 渲染设置页按需插件管理列表（支持多插件并发下载与状态恢复）。 */
 async function renderPluginManager() {
   void ensurePluginProgressListener();
+  const seq = ++pluginRenderSeq;
   const container = $("plugin-manager-list");
   const plugins = await getPluginStatus();
+  if (seq !== pluginRenderSeq) return;
   container.innerHTML = "";
 
   for (const p of plugins) {
@@ -923,17 +971,22 @@ async function renderPluginManager() {
     const info = document.createElement("div");
     info.className = "setting-info";
     info.innerHTML = `
-      <div class="setting-label">${escapeHtml(p.name)} <span class="update-badge" style="margin-left:6px;${p.valid ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${statusText}</span></div>
-      <div class="setting-desc">${p.detail ? `${escapeHtml(p.detail)} · ` : ""}${p.path}</div>
+      <div class="setting-label">${escapeHtml(p.name)} <span class="update-badge" style="margin-left:6px;${p.valid ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${escapeHtml(statusText)}</span></div>
+      <div class="setting-desc">${p.detail ? `${escapeHtml(p.detail)} · ` : ""}${escapeHtml(p.path)}</div>
     `;
 
     const actions = document.createElement("div");
     actions.style.display = "flex";
     actions.style.gap = "8px";
 
-    const liveEv = activePluginDownloads.get(p.id) ?? (
+    const rawPhase = p.progress_phase;
+    const safePhase: PluginProgressEvent["phase"] =
+      rawPhase === "connecting" || rawPhase === "downloading" || rawPhase === "extracting" || rawPhase === "done"
+        ? rawPhase
+        : "downloading";
+    const liveEv: PluginProgressEvent | undefined = activePluginDownloads.get(p.id) ?? (
       p.downloading
-        ? { id: p.id, phase: p.progress_phase || "downloading", percent: p.progress_percent || 5, downloaded_bytes: 0, total_bytes: 0 }
+        ? { id: p.id, phase: safePhase, percent: p.progress_percent || 5, downloaded_bytes: 0, total_bytes: 0 }
         : undefined
     );
     if (liveEv) {
@@ -947,7 +1000,7 @@ async function renderPluginManager() {
     const initFill = liveEv ? `${Math.max(2, Math.round(liveEv.percent))}%` : "0%";
     const initLabel = liveEv ? formatPluginBtnProgress(liveEv).text : (p.valid ? "重新下载" : "下载插件");
     dlBtn.disabled = Boolean(liveEv);
-    dlBtn.innerHTML = `<span class="btn-prog-fill" style="width:${initFill};"></span><span class="btn-prog-label">${initLabel}</span>`;
+    dlBtn.innerHTML = `<span class="btn-prog-fill" style="width:${initFill};"></span><span class="btn-prog-label">${escapeHtml(initLabel)}</span>`;
 
     dlBtn.addEventListener("click", async () => {
       if (activePluginDownloads.has(p.id)) {
@@ -961,7 +1014,7 @@ async function renderPluginManager() {
         const res = await installPlugin(p.id);
         activePluginDownloads.delete(p.id);
         if (res.ok) {
-          showToast("ok", `${escapeHtml(p.name)} 下载并校验完成`);
+          showToast("ok", `${p.name} 下载并校验完成`);
           if (p.id === "x2t") renderEngineCards(cachedExternalEngines, true);
         } else {
           showToast("err", res.error ?? "下载失败");
@@ -984,7 +1037,7 @@ async function renderPluginManager() {
         try {
           const res = await deletePlugin(p.id);
           if (res.ok) {
-            showToast("ok", `已删除 ${escapeHtml(p.name)}，释放本地空间`);
+            showToast("ok", `已删除 ${p.name}，释放本地空间`);
             if (p.id === "x2t") {
               renderEngineCards(cachedExternalEngines, false);
             }
@@ -1140,7 +1193,7 @@ async function runTool(action: string) {
     const input = val("conv-p2w-input");
     const output = val("conv-p2w-output");
     if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
-    const selectedEngine = getVal("conv-p2w-engine") || "auto";
+    const selectedEngine = val("conv-p2w-engine") || "auto";
     const use_ppstructure = (document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null)?.checked ?? false;
     if (!use_ppstructure) {
       const engLabel = selectedEngine === "word_com" ? "本机 Microsoft Word" : selectedEngine === "libreoffice" ? "LibreOffice" : "ONLYOFFICE x2t";

@@ -69,14 +69,21 @@ pub fn run_yolov8_layout(session: &mut Session, img: &DynamicImage) -> Result<Ve
     }
     let in_w = 640usize;
     let in_h = 640usize;
-    let resized = img.resize_exact(in_w as u32, in_h as u32, FilterType::Triangle).to_rgb8();
+    // 采用 YOLOv8 标准等比 letterbox 缩放 + 114 灰边填充，避免纵横比拉伸导致版面框漂移
+    let scale = (in_w as f32 / orig_w as f32).min(in_h as f32 / orig_h as f32);
+    let new_w = ((orig_w as f32 * scale).round() as u32).clamp(1, in_w as u32);
+    let new_h = ((orig_h as f32 * scale).round() as u32).clamp(1, in_h as u32);
+    let pad_x = (in_w - new_w as usize) / 2;
+    let pad_y = (in_h - new_h as usize) / 2;
+    let resized = img.resize_exact(new_w, new_h, FilterType::Triangle).to_rgb8();
 
-    let mut data = vec![0.0f32; 3 * in_h * in_w];
+    let pad_val = 114.0f32 / 255.0;
+    let mut data = vec![pad_val; 3 * in_h * in_w];
     let hw = in_h * in_w;
-    for y in 0..in_h {
-        for x in 0..in_w {
+    for y in 0..new_h as usize {
+        for x in 0..new_w as usize {
             let p = resized.get_pixel(x as u32, y as u32);
-            let idx = y * in_w + x;
+            let idx = (y + pad_y) * in_w + (x + pad_x);
             data[idx] = p[0] as f32 / 255.0;
             data[hw + idx] = p[1] as f32 / 255.0;
             data[2 * hw + idx] = p[2] as f32 / 255.0;
@@ -106,8 +113,7 @@ pub fn run_yolov8_layout(session: &mut Session, img: &DynamicImage) -> Result<Ve
         return Ok(Vec::new());
     }
     let num_classes = channels - 4;
-    let sx = orig_w as f32 / in_w as f32;
-    let sy = orig_h as f32 / in_h as f32;
+    let inv_scale = 1.0 / scale.max(1e-6);
     let conf_thresh = 0.38f32;
 
     let mut candidates: Vec<(usize, f32, [f32; 4])> = Vec::new();
@@ -131,10 +137,10 @@ pub fn run_yolov8_layout(session: &mut Session, img: &DynamicImage) -> Result<Ve
         if best_score < conf_thresh {
             continue;
         }
-        let cx = get(0) * sx;
-        let cy = get(1) * sy;
-        let bw = get(2) * sx;
-        let bh = get(3) * sy;
+        let cx = (get(0) - pad_x as f32) * inv_scale;
+        let cy = (get(1) - pad_y as f32) * inv_scale;
+        let bw = get(2) * inv_scale;
+        let bh = get(3) * inv_scale;
         let x0 = (cx - bw * 0.5).clamp(0.0, orig_w as f32);
         let y0 = (cy - bh * 0.5).clamp(0.0, orig_h as f32);
         let x1 = (cx + bw * 0.5).clamp(0.0, orig_w as f32);
@@ -147,9 +153,13 @@ pub fn run_yolov8_layout(session: &mut Session, img: &DynamicImage) -> Result<Ve
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
     let mut kept: Vec<(usize, f32, [f32; 4])> = Vec::new();
     for cand in candidates {
-        let suppressed = kept
-            .iter()
-            .any(|k| k.0 == cand.0 && box_iou(k.2, cand.2) > 0.45);
+        // 同类 NMS（0.45）+ 跨类结构区 NMS（Figure/Table/Equation 高度重叠 > 0.65 时抑制低分框，避免双重渲染）
+        let is_struct = |cls: usize| matches!(cls, 2 | 3 | 5);
+        let suppressed = kept.iter().any(|k| {
+            let iou = box_iou(k.2, cand.2);
+            (k.0 == cand.0 && iou > 0.45)
+                || (is_struct(k.0) && is_struct(cand.0) && iou > 0.65)
+        });
         if !suppressed {
             kept.push(cand);
         }
@@ -303,15 +313,20 @@ pub fn run_slanet_table(
 
     let mean = [0.485f32, 0.456, 0.406];
     let std_v = [0.229f32, 0.224, 0.225];
-    let mut data = vec![0.0f32; 3 * max_len * max_len];
     let hw = max_len * max_len;
+    // PaddleOCR PaddingTableImage 先用 0（黑边）补齐至 488x488，再按 BGR 通道顺序做 ImageNet 归一化
+    let mut data = vec![0.0f32; 3 * hw];
+    for c in 0..3 {
+        let pad_norm = (0.0 - mean[c]) / std_v[c];
+        data[c * hw..(c + 1) * hw].fill(pad_norm);
+    }
     for y in 0..rh as usize {
         for x in 0..rw as usize {
             let p = resized.get_pixel(x as u32, y as u32);
             let idx = y * max_len + x;
-            data[idx] = (p[0] as f32 / 255.0 - mean[0]) / std_v[0];
+            data[idx] = (p[2] as f32 / 255.0 - mean[0]) / std_v[0];
             data[hw + idx] = (p[1] as f32 / 255.0 - mean[1]) / std_v[1];
-            data[2 * hw + idx] = (p[2] as f32 / 255.0 - mean[2]) / std_v[2];
+            data[2 * hw + idx] = (p[0] as f32 / 255.0 - mean[2]) / std_v[2];
         }
     }
 
@@ -426,12 +441,27 @@ pub fn run_slanet_table(
         let lb = [line.x0 as f32, line.y0 as f32, line.x1 as f32, line.y1 as f32];
         let lcx = (lb[0] + lb[2]) * 0.5;
         let lcy = (lb[1] + lb[3]) * 0.5;
+        let line_area = ((lb[2] - lb[0]).max(1.0) * (lb[3] - lb[1]).max(1.0)).max(1.0);
+        // 优先使用 IoA（交集占文本行自身面积之比）与中心落点匹配，避免窄文本在大合并单元格中被邻格误抢
         let mut best_target: Option<(usize, usize)> = None;
-        let mut best_iou = 0.0f32;
+        let mut best_score = 0.0f32;
+        let mut best_cell_area = f32::INFINITY;
         for &(ri, ci, cb) in &flat_coords {
-            let iou = box_iou(lb, cb);
-            if iou > best_iou {
-                best_iou = iou;
+            let ix0 = lb[0].max(cb[0]);
+            let iy0 = lb[1].max(cb[1]);
+            let ix1 = lb[2].min(cb[2]);
+            let iy1 = lb[3].min(cb[3]);
+            let inter = (ix1 - ix0).max(0.0) * (iy1 - iy0).max(0.0);
+            let ioa = inter / line_area;
+            let center_inside = lcx >= cb[0] && lcx <= cb[2] && lcy >= cb[1] && lcy <= cb[3];
+            let score = ioa + if center_inside { 0.5 } else { 0.0 };
+            let cell_area = ((cb[2] - cb[0]).max(1.0) * (cb[3] - cb[1]).max(1.0)).max(1.0);
+            if score > 0.05
+                && (score > best_score + 1e-4
+                    || ((score - best_score).abs() <= 1e-4 && cell_area < best_cell_area))
+            {
+                best_score = score;
+                best_cell_area = cell_area;
                 best_target = Some((ri, ci));
             }
         }
@@ -462,15 +492,44 @@ pub fn run_slanet_table(
     }))
 }
 
+/// 模拟 `rowspan` 跨行占位后精确计算表格真实列数，避免后续行尾部单元格被截断丢弃。
+pub fn compute_total_cols(rows: &[Vec<TableCell>]) -> usize {
+    let mut active_vmerge: Vec<usize> = Vec::new();
+    let mut max_cols = 1usize;
+    for row in rows {
+        let mut col_cursor = 0usize;
+        for cell in row {
+            while col_cursor < active_vmerge.len() && active_vmerge[col_cursor] > 0 {
+                active_vmerge[col_cursor] -= 1;
+                col_cursor += 1;
+            }
+            let span = cell.colspan.max(1);
+            let rspan = cell.rowspan.max(1);
+            let needed = col_cursor + span;
+            if active_vmerge.len() < needed {
+                active_vmerge.resize(needed, 0);
+            }
+            if rspan > 1 {
+                for offset in 0..span {
+                    active_vmerge[col_cursor + offset] = rspan - 1;
+                }
+            }
+            col_cursor += span;
+        }
+        while col_cursor < active_vmerge.len() {
+            if active_vmerge[col_cursor] > 0 {
+                active_vmerge[col_cursor] -= 1;
+            }
+            col_cursor += 1;
+        }
+        max_cols = max_cols.max(active_vmerge.len()).max(col_cursor);
+    }
+    max_cols.max(1)
+}
+
 /// 将 `StructuredTable` 渲染为同时支持跨列（`gridSpan`）与跨行（`vMerge`）的标准 Word OOXML `<w:tbl>`。
 pub fn render_structured_table_docx(table: &StructuredTable) -> String {
-    let total_cols = table
-        .rows
-        .iter()
-        .map(|r| r.iter().map(|c| c.colspan.max(1)).sum::<usize>())
-        .max()
-        .unwrap_or(1)
-        .max(1);
+    let total_cols = compute_total_cols(&table.rows);
     let col_w = (9000 / total_cols).max(700);
     let mut xml = String::with_capacity(2048);
     xml.push_str(
@@ -568,13 +627,7 @@ pub fn render_structured_table_docx(table: &StructuredTable) -> String {
 
 /// 将 `StructuredTable` 渲染为标准 Markdown 表格（同步跟踪 `rowspan` 占位列，防止后续行左移错位）。
 pub fn render_structured_table_markdown(table: &StructuredTable) -> String {
-    let total_cols = table
-        .rows
-        .iter()
-        .map(|r| r.iter().map(|c| c.colspan.max(1)).sum::<usize>())
-        .max()
-        .unwrap_or(1)
-        .max(1);
+    let total_cols = compute_total_cols(&table.rows);
     let mut md = String::new();
     let mut active_vmerge = vec![0usize; total_cols];
 

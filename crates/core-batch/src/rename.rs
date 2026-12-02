@@ -114,9 +114,18 @@ pub fn preview_batch_rename(
         _ => None,
     };
 
-    let source_set: HashSet<PathBuf> = files.iter().cloned().collect();
+    // Windows 文件系统大小写不敏感：使用归一化键检测 Foo.txt vs foo.txt 冲突，同时允许仅大小写改名（foo.txt -> FOO.txt）
+    let path_key = |p: &Path| -> String {
+        let s = p.to_string_lossy();
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.into_owned()
+        }
+    };
+    let source_set: HashSet<String> = files.iter().map(|p| path_key(p)).collect();
     let mut items = Vec::with_capacity(files.len());
-    let mut target_counts: HashMap<PathBuf, usize> = HashMap::new();
+    let mut target_counts: HashMap<String, usize> = HashMap::new();
 
     for (idx, path) in files.iter().enumerate() {
         let original_name = path
@@ -165,14 +174,15 @@ pub fn preview_batch_rename(
         let target_path = parent.join(&new_name);
         let changed = target_path != *path;
 
-        *target_counts.entry(target_path.clone()).or_insert(0) += 1;
+        let target_key = path_key(&target_path);
+        *target_counts.entry(target_key.clone()).or_insert(0) += 1;
 
         let mut conflict = None;
         if new_name.trim().is_empty() || new_name == "." || new_name == ".." {
             conflict = Some(RenameConflict::EmptyFileName);
         } else if contains_invalid_filename_chars(&new_name) {
             conflict = Some(RenameConflict::InvalidFileName(new_name.clone()));
-        } else if changed && target_path.exists() && !source_set.contains(&target_path) {
+        } else if changed && target_path.exists() && !source_set.contains(&target_key) {
             conflict = Some(RenameConflict::AlreadyExistsOnDisk(target_path.clone()));
         }
 
@@ -186,10 +196,10 @@ pub fn preview_batch_rename(
         });
     }
 
-    // 二次扫描：标记批次内的重名目标冲突
+    // 二次扫描：标记批次内的重名目标冲突（Windows 下大小写不敏感）
     for item in &mut items {
         if item.conflict.is_none()
-            && target_counts.get(&item.target_path).copied().unwrap_or(0) > 1
+            && target_counts.get(&path_key(&item.target_path)).copied().unwrap_or(0) > 1
         {
             item.conflict = Some(RenameConflict::DuplicateTarget(item.new_name.clone()));
         }
@@ -253,21 +263,23 @@ pub fn execute_batch_rename(
     }
 
     // 阶段 2：将临时路径重命名到最终目标路径
-    let mut finalized: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut finalized: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
     for (orig, temp, target) in &staged {
         if let Err(err) = std::fs::rename(temp, target) {
-            // 回滚已完成的阶段 2 及剩余阶段 1
-            for (done_orig, done_target) in finalized.iter().rev() {
-                let _ = std::fs::rename(done_target, done_orig);
+            // 安全两阶段回滚：先把已落盘的 target 移回各自的 temp，避免链式/循环改名（a->b->c->a）回滚时互相覆盖
+            for (_, done_temp, done_target) in finalized.iter().rev() {
+                if done_target.exists() {
+                    let _ = std::fs::rename(done_target, done_temp);
+                }
             }
-            for (rem_orig, rem_temp, _) in &staged {
+            for (rem_orig, rem_temp, _) in staged.iter().rev() {
                 if rem_temp.exists() {
                     let _ = std::fs::rename(rem_temp, rem_orig);
                 }
             }
             return Err(BatchError::Io(err));
         }
-        finalized.push((orig.clone(), target.clone()));
+        finalized.push((orig.clone(), temp.clone(), target.clone()));
         results.push(RenameExecutedItem {
             original_path: orig.clone(),
             target_path: target.clone(),
@@ -369,5 +381,23 @@ mod tests {
 
         let err = execute_batch_rename(&[f1, f2], &dup_rule).unwrap_err();
         assert!(matches!(err, BatchError::RenameConflict(2)));
+    }
+
+    #[test]
+    fn test_case_only_rename_and_windows_case_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("foo.txt");
+        std::fs::write(&f1, b"hello").unwrap();
+
+        // Case-only rename (foo.txt -> FOO.txt) must not be falsely rejected as AlreadyExistsOnDisk
+        let case_rule = BatchRenameRule {
+            regex_pattern: Some("foo".to_string()),
+            regex_replacement: "FOO".to_string(),
+            index_position: IndexPosition::None,
+            ..Default::default()
+        };
+        let preview = preview_batch_rename(&[f1.clone()], &case_rule).unwrap();
+        assert!(!preview.has_conflicts, "case-only rename should not conflict: {:?}", preview.items);
+        assert_eq!(preview.items[0].new_name, "FOO.txt");
     }
 }

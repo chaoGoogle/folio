@@ -68,7 +68,20 @@ pub fn pdf_to_markdown(
         let mut paragraph_lines: Vec<String> = Vec::new();
         let flush_paragraph = |buf: &mut String, lines: &mut Vec<String>| {
             if !lines.is_empty() {
-                buf.push_str(&lines.join(" "));
+                let mut merged = String::new();
+                for seg in lines.iter() {
+                    if merged.is_empty() {
+                        merged.push_str(seg);
+                    } else {
+                        let prev_ascii = merged.chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
+                        let next_ascii = seg.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
+                        if prev_ascii && next_ascii {
+                            merged.push(' ');
+                        }
+                        merged.push_str(seg);
+                    }
+                }
+                buf.push_str(&merged);
                 buf.push_str("\n\n");
                 lines.clear();
             }

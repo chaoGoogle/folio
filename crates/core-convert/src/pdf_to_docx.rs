@@ -1020,6 +1020,7 @@ fn parse_content_stream(
     let mut leading: f32 = 0.0;
     let mut path_cur: Option<(f32, f32)> = None;
     let mut path_start: Option<(f32, f32)> = None;
+    let mut pending_path: Vec<LineSeg> = Vec::new();
 
     for op in content.operations {
         match op.operator.as_str() {
@@ -1083,14 +1084,14 @@ fn parse_content_stream(
                     let y = obj_f32(&op.operands[1]).unwrap_or(0.0);
                     let pt = state.ctm.transform_point(x, y);
                     if let Some(prev) = path_cur {
-                        segments.push(LineSeg { x0: prev.0, y0: prev.1, x1: pt.0, y1: pt.1 });
+                        pending_path.push(LineSeg { x0: prev.0, y0: prev.1, x1: pt.0, y1: pt.1 });
                     }
                     path_cur = Some(pt);
                 }
             }
             "h" => {
                 if let (Some(prev), Some(st)) = (path_cur, path_start) {
-                    segments.push(LineSeg { x0: prev.0, y0: prev.1, x1: st.0, y1: st.1 });
+                    pending_path.push(LineSeg { x0: prev.0, y0: prev.1, x1: st.0, y1: st.1 });
                     path_cur = Some(st);
                 }
             }
@@ -1109,19 +1110,31 @@ fn parse_content_stream(
                     if rh <= 3.5 && rw >= 12.0 {
                         // Thin horizontal bar (common in Word/LibreOffice table borders)
                         let ym = (p0.1 + p3.1) * 0.5;
-                        segments.push(LineSeg { x0: p0.0.min(p1.0), y0: ym, x1: p0.0.max(p1.0), y1: ym });
+                        pending_path.push(LineSeg { x0: p0.0.min(p1.0), y0: ym, x1: p0.0.max(p1.0), y1: ym });
                     } else if rw <= 3.5 && rh >= 8.0 {
                         // Thin vertical bar
                         let xm = (p0.0 + p1.0) * 0.5;
-                        segments.push(LineSeg { x0: xm, y0: p0.1.min(p3.1), x1: xm, y1: p0.1.max(p3.1) });
+                        pending_path.push(LineSeg { x0: xm, y0: p0.1.min(p3.1), x1: xm, y1: p0.1.max(p3.1) });
                     } else if rw >= 12.0 && rh >= 8.0 {
                         // Cell / box rectangle: emit all 4 borders
-                        segments.push(LineSeg { x0: p0.0, y0: p0.1, x1: p1.0, y1: p1.1 });
-                        segments.push(LineSeg { x0: p3.0, y0: p3.1, x1: p2.0, y1: p2.1 });
-                        segments.push(LineSeg { x0: p0.0, y0: p0.1, x1: p3.0, y1: p3.1 });
-                        segments.push(LineSeg { x0: p1.0, y0: p1.1, x1: p2.0, y1: p2.1 });
+                        pending_path.push(LineSeg { x0: p0.0, y0: p0.1, x1: p1.0, y1: p1.1 });
+                        pending_path.push(LineSeg { x0: p3.0, y0: p3.1, x1: p2.0, y1: p2.1 });
+                        pending_path.push(LineSeg { x0: p0.0, y0: p0.1, x1: p3.0, y1: p3.1 });
+                        pending_path.push(LineSeg { x0: p1.0, y0: p1.1, x1: p2.0, y1: p2.1 });
                     }
                 }
+            }
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                // 仅在路径被实际描边或填充时提交为表格候选线段，避免把不可见的裁剪框 (W n) 误判为表格边框
+                segments.append(&mut pending_path);
+                path_cur = None;
+                path_start = None;
+            }
+            "n" => {
+                // 不可见裁剪路径结束，直接丢弃暂存线段
+                pending_path.clear();
+                path_cur = None;
+                path_start = None;
             }
             "BT" => {
                 tm = Matrix::identity();
