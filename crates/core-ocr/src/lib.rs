@@ -400,8 +400,8 @@ impl NativeOcrEngine {
         for [bx0, by0, bx1, by1] in raw_boxes {
             let bw = (bx1.saturating_sub(bx0)).max(1) as f32;
             let bh = (by1.saturating_sub(by0)).max(1) as f32;
-            // 按 DBNet Vatti 面积/周长反收缩公式 d = area * 1.5 / perimeter 估算扩张量，避免单字框横向过扩吞并邻格
-            let unclip_d = ((bw * bh * 1.5) / (2.0 * (bw + bh))).clamp(2.5, bh * 0.55);
+            // 按 DBNet Vatti 面积/周长反收缩公式 d = area * 1.5 / perimeter 估算扩张量，确保上下界恒满足 min <= max 防 panic
+            let unclip_d = ((bw * bh * 1.5) / (2.0 * (bw + bh))).clamp(1.5, (bh * 0.55).max(2.5));
             let pad_x = (unclip_d * 1.15).max(3.0);
             let pad_y = (unclip_d * 0.95).max(2.5);
             let x0 = ((bx0 as f32 - pad_x).max(0.0) * scale_x).floor() as u32;
@@ -1287,7 +1287,7 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
 
     let mut body_xml = String::with_capacity(16384);
     let mut table_count = 0usize;
-    let mut media_files: Vec<(String, String, Vec<u8>)> = Vec::new(); // (rId, filename, png_bytes)
+    let mut media_files: Vec<(String, String, &[u8])> = Vec::new(); // (rId, filename, png_bytes slice)
 
     for (page_idx, page) in pages.iter().enumerate() {
         if page_idx > 0 {
@@ -1372,7 +1372,7 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                         let w_emu = (raw_w * scale).round().max(400_000.0) as u64;
                         let h_emu = (raw_h * scale).round().max(300_000.0) as u64;
                         body_xml.push_str(&build_docx_image_paragraph(&rid, img_idx, w_emu, h_emu));
-                        media_files.push((rid, fname, fig.png_bytes.clone()));
+                        media_files.push((rid, fname, fig.png_bytes.as_slice()));
                     }
                 }
 
@@ -1578,7 +1578,7 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
                 let w_emu = (raw_w * scale).round().max(400_000.0) as u64;
                 let h_emu = (raw_h * scale).round().max(300_000.0) as u64;
                 body_xml.push_str(&build_docx_image_paragraph(&rid, img_idx, w_emu, h_emu));
-                media_files.push((rid, fname, fig.png_bytes.clone()));
+                media_files.push((rid, fname, fig.png_bytes.as_slice()));
             }
         }
     }
@@ -1643,9 +1643,10 @@ pub fn write_ocr_pages_to_docx(pages: &[OcrPageResult], out_docx: &Path) -> Resu
     zip.start_file("word/document.xml", opts)?;
     zip.write_all(document_xml.as_bytes())?;
 
+    let stored_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (_, fname, bytes) in media_files {
-        zip.start_file(format!("word/media/{}", fname), opts)?;
-        zip.write_all(&bytes)?;
+        zip.start_file(format!("word/media/{}", fname), stored_opts)?;
+        zip.write_all(bytes)?;
     }
 
     zip.finish()?;

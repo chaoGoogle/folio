@@ -622,37 +622,43 @@ pub fn x2t_pdf_to_images(
         for &page_id in doc.get_pages().values() {
             let mut cur_id = Some(page_id);
             let mut mb_opt = None;
-            let mut rotate: i64 = 0;
+            let mut rotate_opt: Option<i64> = None;
             let mut hops = 0;
             while let Some(oid) = cur_id {
                 if hops > 12 { break; }
                 hops += 1;
                 if let Ok(dict) = doc.get_dictionary(oid) {
-                    if rotate == 0 {
-                        if let Ok(r) = dict.get(b"Rotate").and_then(|o| o.as_i64()) {
-                            rotate = r;
+                    if rotate_opt.is_none() {
+                        if let Ok(r_obj) = dict.get(b"Rotate") {
+                            let resolved = doc.dereference(r_obj).map(|(_, o)| o).unwrap_or(r_obj);
+                            if let Ok(r) = resolved.as_i64() {
+                                rotate_opt = Some(r);
+                            }
                         }
                     }
                     if mb_opt.is_none() {
-                        if let Ok(arr) = dict.get(b"MediaBox").and_then(|o| o.as_array()) {
-                            if arr.len() >= 4 {
-                                let num = |o: &lopdf::Object| -> Option<f64> {
-                                    o.as_float().map(|v| v as f64).or_else(|_| o.as_i64().map(|v| v as f64)).ok()
-                                };
-                                if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (num(&arr[0]), num(&arr[1]), num(&arr[2]), num(&arr[3])) {
-                                    mb_opt = Some(((x1 - x0).abs(), (y1 - y0).abs()));
+                        if let Ok(mb_obj) = dict.get(b"MediaBox") {
+                            let resolved = doc.dereference(mb_obj).map(|(_, o)| o).unwrap_or(mb_obj);
+                            if let Ok(arr) = resolved.as_array() {
+                                if arr.len() >= 4 {
+                                    let num = |o: &lopdf::Object| -> Option<f64> {
+                                        o.as_float().map(|v| v as f64).or_else(|_| o.as_i64().map(|v| v as f64)).ok()
+                                    };
+                                    if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (num(&arr[0]), num(&arr[1]), num(&arr[2]), num(&arr[3])) {
+                                        mb_opt = Some(((x1 - x0).abs(), (y1 - y0).abs()));
+                                    }
                                 }
                             }
                         }
                     }
-                    if mb_opt.is_some() && rotate != 0 { break; }
+                    if mb_opt.is_some() && rotate_opt.is_some() { break; }
                     cur_id = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
                 } else {
                     break;
                 }
             }
             if let Some((mut w_pt, mut h_pt)) = mb_opt {
-                if rotate.rem_euclid(180) == 90 {
+                if rotate_opt.unwrap_or(0).rem_euclid(180) == 90 {
                     std::mem::swap(&mut w_pt, &mut h_pt);
                 }
                 if w_pt > max_w_pt { max_w_pt = w_pt; }

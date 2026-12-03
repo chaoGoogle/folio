@@ -99,6 +99,21 @@ pub fn slim_docx(input: &Path, output: &Path, options: &SlimOptions) -> Result<S
             if (orig_bytes.len() as u64) < options.min_size_bytes {
                 return Ok(SlimItem { zip_path: zip_path.clone(), processed: false, compressed: None });
             }
+            let ext = Path::new(zip_path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_jpeg = matches!(ext.as_str(), "jpg" | "jpeg");
+            let is_png = ext == "png";
+            // 先按后缀过滤，避免对 .gif/.bmp/.webp/.emf 浪费完整的解码与缩放 CPU/内存
+            if !is_jpeg && !is_png {
+                return Ok(SlimItem {
+                    zip_path: zip_path.clone(),
+                    processed: false,
+                    compressed: None,
+                });
+            }
             let img = match image::load_from_memory(orig_bytes) {
                 Ok(i) => i,
                 Err(_) => return Ok(SlimItem { zip_path: zip_path.clone(), processed: false, compressed: None }),
@@ -110,21 +125,6 @@ pub fn slim_docx(input: &Path, output: &Path, options: &SlimOptions) -> Result<S
                 img
             };
 
-            let ext = Path::new(zip_path)
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let is_jpeg = matches!(ext.as_str(), "jpg" | "jpeg");
-            let is_png = ext == "png";
-            // 仅对 JPEG 与 PNG 执行重编码，避免把 PNG 字节错误写入 .gif/.bmp/.webp 导致 Word 无法解码或丢失动图帧
-            if !is_jpeg && !is_png {
-                return Ok(SlimItem {
-                    zip_path: zip_path.clone(),
-                    processed: false,
-                    compressed: None,
-                });
-            }
             let can_convert_to_jpeg =
                 is_png && options.convert_opaque_png_to_jpeg && !has_transparency(&resized);
 

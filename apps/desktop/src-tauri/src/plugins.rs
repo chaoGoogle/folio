@@ -371,29 +371,8 @@ fn detect_nvidia_gpu() -> (bool, String, String) {
                         .trim()
                         .to_string();
                     if !name.is_empty() {
-                        let mut cuda_ver = String::new();
-                        let mut vcmd = Command::new(&smi_bin);
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            vcmd.creation_flags(0x0800_0000);
-                        }
-                        if let Ok(vo) = vcmd.output() {
-                            let txt = String::from_utf8_lossy(&vo.stdout);
-                            if let Some(pos) = txt.find("CUDA Version:") {
-                                let rest = &txt[pos + "CUDA Version:".len()..];
-                                cuda_ver = rest
-                                    .split_whitespace()
-                                    .next()
-                                    .unwrap_or("")
-                                    .trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
-                                    .to_string();
-                            }
-                        }
-                        if cuda_ver.is_empty() {
-                            cuda_ver = "11.8+".to_string();
-                        }
-                        return (true, name, cuda_ver);
+                        // 原生 ONNX OCR 使用 Windows DirectML，不再额外拉起第二次 nvidia-smi 进程解析 CUDA 版本
+                        return (true, name, String::new());
                     }
                 }
             }
@@ -492,7 +471,7 @@ pub fn get_system_usage() -> SystemUsage {
         gpu_vram_used_mb,
         gpu_vram_total_mb,
         gpu_name,
-        paddle_cuda_enabled: is_paddle_cuda_installed(),
+        paddle_cuda_enabled: cfg!(target_os = "windows"),
     }
 }
 

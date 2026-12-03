@@ -826,6 +826,13 @@ async fn cmd_pull_update(
             (false, false)
         };
 
+        if req.launch_after_download && !launched {
+            return IpcResponse::fail(format!(
+                "更新包已下载至 {}，但自动启动安装程序失败，请手动解压/运行安装包",
+                target_path.display()
+            ));
+        }
+
         IpcResponse::success(PullUpdateResult {
             saved_path: target_path.to_string_lossy().to_string(),
             bytes_written,
@@ -1303,11 +1310,24 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
             None => ipc_pdf_to_markdown(PathPairReq { input: req.input.clone(), output: req.output.clone() }),
         };
 
-        // 第 2 步：体检主转换结果；若质量正常则直接输出，不破坏原排版；仅当扫描件/文字极少/乱码且开启 OCR 时触发原生 OCR 兜底
+        // 第 2 步：体检主转换结果；剥离合成的 ![](...) 图片链接与 ## Page N / --- 分隔符后再统计真实文字密度，避免多页扫描件漏触发 OCR
         let needs_ocr = match &primary_res.data {
             Some(r) => {
                 let garbled = count_garbled_chars_in_text(&r.markdown);
-                let low_text = r.char_count < (r.total_pages.max(1) * 25).min(80);
+                let real_chars: usize = r
+                    .markdown
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| {
+                        !l.is_empty()
+                            && *l != "---"
+                            && !l.starts_with("![")
+                            && !l.starts_with("## Page ")
+                            && !l.starts_with("<!-- Page ")
+                    })
+                    .map(|l| l.chars().filter(|c| !c.is_whitespace()).count())
+                    .sum();
+                let low_text = real_chars < r.total_pages.max(1) * 20;
                 low_text || garbled >= 15
             }
             None => true,
@@ -1410,8 +1430,12 @@ async fn cmd_pdf_to_docx(
                 "folio://convert-progress",
                 serde_json::json!({ "percent": 12, "message": "第 1 步：正在通过 ONLYOFFICE x2t 执行高保真主转换（保留原排版与真实表格）…" }),
             );
-            let x2t_bin = plugins::ensure_x2t(settings.use_cn_mirror).ok();
             let req_engine = req.engine.as_deref().unwrap_or("auto");
+            let x2t_bin = if matches!(req_engine, "auto" | "x2t") {
+                plugins::ensure_x2t(settings.use_cn_mirror).ok()
+            } else {
+                None
+            };
 
             let x2t_attempt = core_convert::pdf_to_docx_with_engine(
                 &in_pb,
@@ -1533,8 +1557,12 @@ async fn cmd_pdf_to_docx(
         }
 
         // 路径 B：默认走 ONLYOFFICE x2t 主转换引擎 + Folio 质量体检
-        let x2t_bin = plugins::ensure_x2t(settings.use_cn_mirror).ok();
         let req_engine = req.engine.as_deref().unwrap_or("auto");
+        let x2t_bin = if matches!(req_engine, "auto" | "x2t") {
+            plugins::ensure_x2t(settings.use_cn_mirror).ok()
+        } else {
+            None
+        };
         let res = match core_convert::pdf_to_docx_with_engine(
             &in_pb,
             &out_pb,

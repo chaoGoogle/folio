@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
-use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -327,6 +327,13 @@ pub fn extract_structured_lines_from_xml(xml: &[u8]) -> Result<Vec<String>> {
                 if in_t {
                     if let Some(ref mut p) = current_p {
                         p.push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0)?);
+                    }
+                }
+            }
+            Event::GeneralRef(ref e) => {
+                if in_t {
+                    if let Some(ref mut p) = current_p {
+                        p.push_str(&decode_general_ref(e.as_ref()));
                     }
                 }
             }
@@ -878,11 +885,4 @@ pub fn strip_xml_elements(xml: &[u8], tag_local_names: &[&[u8]]) -> Result<(Vec<
     }
 
     Ok((writer.into_inner().into_inner(), removed_count))
-}
-
-/// Helper to build an empty element end-tag when needed.
-/// 生成 `end`（所属模块：`xml_utils`）。
-#[allow(dead_code)]
-pub fn make_end(name: &str) -> BytesEnd<'static> {
-    BytesEnd::new(name).into_owned()
 }

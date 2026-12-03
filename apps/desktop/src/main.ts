@@ -306,11 +306,16 @@ function buildHumanChips(payload: unknown): { chips: string[]; outputPath?: stri
     if (typeof obj.images_compressed === "number") chips.push(`优化图片：${obj.images_compressed} 张`);
     const removedComments = typeof obj.removed_comments === "number"
       ? obj.removed_comments
-      : typeof obj.removed_comment_files === "number"
-        ? obj.removed_comment_files
+      : (Array.isArray(obj.removed_comment_files) || typeof obj.removed_comment_markers === "number")
+        ? (Array.isArray(obj.removed_comment_files) ? obj.removed_comment_files.length : 0)
+          + (typeof obj.removed_comment_markers === "number" ? obj.removed_comment_markers : 0)
         : null;
     if (removedComments !== null) chips.push(`清除批注：${removedComments} 项`);
-    if (typeof obj.scrubbed_core_fields === "number") chips.push(`脱敏属性：${obj.scrubbed_core_fields} 项`);
+    const scrubbedTotal = (typeof obj.scrubbed_core_fields === "number" ? obj.scrubbed_core_fields : 0)
+      + (typeof obj.scrubbed_app_fields === "number" ? obj.scrubbed_app_fields : 0);
+    if (typeof obj.scrubbed_core_fields === "number" || typeof obj.scrubbed_app_fields === "number") {
+      chips.push(`脱敏属性：${scrubbedTotal} 项`);
+    }
     if (typeof obj.renamed_count === "number") chips.push(`已重命名：${obj.renamed_count} 个`);
     if (Array.isArray(obj.items)) chips.push(`匹配文件：${obj.items.length} 个`);
     if (typeof obj.conflict_count === "number") {
@@ -1194,6 +1199,9 @@ async function runWithProgress<T>(
   const iv = window.setInterval(() => {
     pct = Math.min(88, pct + 14);
     showTaskProgress(boxId, runningLabel, pct, "running");
+    if (pct >= 88) {
+      window.clearInterval(iv);
+    }
   }, 180);
   try {
     return await fn();

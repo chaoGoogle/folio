@@ -131,9 +131,14 @@ fn recompress_embedded_images(doc: &mut Document, max_dim: u32, jpeg_quality: u8
 
         match filter.as_deref() {
             Some(b"DCTDecode") => {
-                // 跳过 DeviceCMYK 等非 RGB/Gray 色彩空间（避免 Adobe 反色 CMYK 转 RGB 后残留 /Decode 导致偏色/反白）
-                let cs = stream.dict.get(b"ColorSpace").and_then(|o| o.as_name()).ok();
-                if matches!(cs, Some(b"DeviceCMYK")) {
+                // 白名单仅放行 DeviceRGB / DeviceGray，跳过 CMYK / ICCBased / Separation / DeviceN 避免转 RGB 反色偏色
+                let cs = stream
+                    .dict
+                    .get(b"ColorSpace")
+                    .ok()
+                    .and_then(|o| doc.dereference(o).map(|(_, d)| d).ok().or(Some(o)))
+                    .and_then(|o| o.as_name().ok());
+                if !matches!(cs, Some(b"DeviceRGB") | Some(b"DeviceGray")) {
                     continue;
                 }
                 candidates.push(ImgCandidate {
