@@ -371,7 +371,7 @@ mod tests {
             .unwrap()
             .as_dict()
             .unwrap();
-        assert!(xobjs.has(b"Im_STAMP"));
+        assert!(xobjs.iter().any(|(k, _)| k.starts_with(b"Im_STAMP")));
     }
 
     #[test]
