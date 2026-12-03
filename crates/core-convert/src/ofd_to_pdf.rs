@@ -561,7 +561,7 @@ fn parse_page_content_xml(
                     if let Some(img) = parse_image_object_attrs(&e) {
                         image_blocks.push(img);
                     }
-                } else if local_name_matches(name.as_ref(), b"FillColor") {
+                } else if local_name_matches(name.as_ref(), b"FillColor") && !in_path_obj {
                     for attr in e.attributes().flatten() {
                         if local_name_matches(attr.key.as_ref(), b"Value") {
                             if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {

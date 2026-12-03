@@ -35,13 +35,23 @@ pub fn compress_pdf<P: AsRef<Path>, Q: AsRef<Path>>(
     doc.compress();
     doc.renumber_objects();
 
-    doc.save(output_path)?;
-    let mut compressed_bytes = fs::metadata(output_path)?.len();
+    let mut buf = Vec::new();
+    doc.save_to(&mut buf)?;
+    let mut compressed_bytes = buf.len() as u64;
 
-    // Never inflate an already maximally-compressed PDF
-    if compressed_bytes > original_bytes && input_path != output_path {
-        fs::copy(input_path, output_path)?;
+    // 严禁写出比原文件更大的压缩结果；先在内存中比对体积再落盘，避免原地压缩时误覆盖源文件
+    if compressed_bytes > original_bytes {
+        let same_file = fs::canonicalize(input_path)
+            .ok()
+            .zip(fs::canonicalize(output_path).ok())
+            .map(|(a, b)| a == b)
+            .unwrap_or_else(|| input_path == output_path);
+        if !same_file {
+            fs::copy(input_path, output_path)?;
+        }
         compressed_bytes = original_bytes;
+    } else {
+        fs::write(output_path, &buf)?;
     }
 
     Ok(CompressStats {
@@ -397,16 +407,21 @@ pub fn stamp_pdf<P: AsRef<Path>, I: AsRef<Path>, Q: AsRef<Path>>(
         .height_pt
         .unwrap_or_else(|| draw_w * (img_h as f32 / img_w as f32));
 
+    let stamp_img_name = format!("Im_STAMP_{}", image_id.0);
+    let stamp_gs_name = format!("GS_STAMP_{}", gstate_id.0);
+
     for &page_id in &target_page_ids {
-        register_page_resource(&mut doc, page_id, b"XObject", b"Im_STAMP", image_id)?;
-        register_page_resource(&mut doc, page_id, b"ExtGState", b"GS_STAMP", gstate_id)?;
+        register_page_resource(&mut doc, page_id, b"XObject", stamp_img_name.as_bytes(), image_id)?;
+        register_page_resource(&mut doc, page_id, b"ExtGState", stamp_gs_name.as_bytes(), gstate_id)?;
 
         let ops = format!(
             "q\n\
-             /GS_STAMP gs\n\
+             /{gs} gs\n\
              {w:.4} 0 0 {h:.4} {x:.4} {y:.4} cm\n\
-             /Im_STAMP Do\n\
+             /{im} Do\n\
              Q\n",
+            gs = stamp_gs_name,
+            im = stamp_img_name,
             w = draw_w,
             h = draw_h,
             x = options.x_pt,

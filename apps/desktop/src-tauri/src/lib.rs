@@ -162,15 +162,21 @@ pub struct PullUpdateResult {
     pub silent_inplace: bool,
 }
 
-/// 解析 `semver`（所属模块：`lib`）。
-fn parse_semver(v: &str) -> (u64, u64, u64) {
+/// 解析 `semver`（支持剥离 `+build` 元数据并区分稳定版与 `-prerelease` 优先级）。
+fn parse_semver(v: &str) -> (u64, u64, u64, bool, String) {
     let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
-    let main = clean.split('-').next().unwrap_or(clean);
+    let no_build = clean.split('+').next().unwrap_or(clean);
+    let (main, prerelease) = match no_build.split_once('-') {
+        Some((m, pre)) => (m, pre.to_string()),
+        None => (no_build, String::new()),
+    };
     let mut parts = main.split('.').map(|s| s.parse::<u64>().unwrap_or(0));
     (
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
+        prerelease.is_empty(),
+        prerelease,
     )
 }
 
@@ -206,7 +212,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("folio-ocr") && !asset.name.to_lowercase().contains("ppstructure") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("folio-ocr") {
                 let lower = asset.name.to_lowercase();
                 if arch_hints.is_empty() || arch_hints.iter().any(|h| lower.contains(h)) {
                     return Some((&asset.name, &asset.url, asset.size));
@@ -217,7 +223,7 @@ fn pick_platform_asset(assets: &[LatestManifestAsset]) -> Option<(&str, &str, u6
 
     for ext in preferred_exts {
         for asset in assets {
-            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("folio-ocr") && !asset.name.to_lowercase().contains("ppstructure") {
+            if asset.name.ends_with(ext) && !asset.url.is_empty() && !asset.name.to_lowercase().contains("folio-x2t") && !asset.name.to_lowercase().contains("folio-ocr") {
                 return Some((&asset.name, &asset.url, asset.size));
             }
         }
@@ -386,17 +392,20 @@ fn is_allowed_update_url(url: &str) -> bool {
 
 /// IPC 接口：返回应用版本、默认插件目录及默认日志目录信息。
 #[tauri::command]
-fn cmd_get_app_info() -> IpcResponse<AppInfo> {
-    IpcResponse::success(AppInfo {
-        version: APP_VERSION.to_string(),
-        os: std::env::consts::OS.to_string(),
-        arch: std::env::consts::ARCH.to_string(),
-        repo: GITHUB_REPO.to_string(),
-        data_dir: storage::app_data_dir().to_string_lossy().to_string(),
-        logs_dir: storage::logs_dir().to_string_lossy().to_string(),
-        default_logs_dir: storage::default_logs_dir().to_string_lossy().to_string(),
-        default_plugin_dir: storage::default_plugin_dir().to_string_lossy().to_string(),
+async fn cmd_get_app_info() -> IpcResponse<AppInfo> {
+    blocking(|| {
+        IpcResponse::success(AppInfo {
+            version: APP_VERSION.to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            repo: GITHUB_REPO.to_string(),
+            data_dir: storage::app_data_dir().to_string_lossy().to_string(),
+            logs_dir: storage::logs_dir().to_string_lossy().to_string(),
+            default_logs_dir: storage::default_logs_dir().to_string_lossy().to_string(),
+            default_plugin_dir: storage::default_plugin_dir().to_string_lossy().to_string(),
+        })
     })
+    .await
 }
 
 /// IPC 接口：读取当前持久化的应用设置。
@@ -408,14 +417,20 @@ async fn cmd_get_settings() -> IpcResponse<storage::AppSettings> {
 /// IPC 接口：校验并保存前端提交的应用设置。
 #[tauri::command]
 async fn cmd_save_settings(settings: storage::AppSettings) -> IpcResponse<storage::AppSettings> {
-    blocking(move || match storage::save_settings(&settings) {
-        Ok(()) => {
-            storage::log_line("INFO", "settings", "已保存用户配置");
-            IpcResponse::success(settings)
-        }
-        Err(e) => {
-            storage::log_line("ERROR", "settings", &e);
-            IpcResponse::fail(e)
+    blocking(move || {
+        let prev_plugin_dir = storage::load_settings().plugin_dir;
+        match storage::save_settings(&settings) {
+            Ok(()) => {
+                if prev_plugin_dir.trim() != settings.plugin_dir.trim() {
+                    plugins::release_native_ocr_engine();
+                }
+                storage::log_line("INFO", "settings", "已保存用户配置");
+                IpcResponse::success(settings)
+            }
+            Err(e) => {
+                storage::log_line("ERROR", "settings", &e);
+                IpcResponse::fail(e)
+            }
         }
     })
     .await
@@ -1326,7 +1341,7 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
                 let _ = app_emit.emit("folio://plugin-progress", ev);
             }) {
                 let fail: IpcResponse<core_convert::PdfToMarkdownResult> = IpcResponse::fail(e);
-                record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &fail, String::new());
+                record_tool_run("pdf-to-md", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &fail, String::new());
                 return fail;
             }
         }
@@ -1351,7 +1366,7 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
             .as_ref()
             .map(|r| format!("原生 OCR 导出 {} 页为 Markdown（共 {} 字）", r.extracted_pages, r.char_count))
             .unwrap_or_default();
-        record_tool_run("pdf-to-markdown", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &res, summary);
+        record_tool_run("pdf-to-md", "PDF 转 Markdown（原生 OCR）", inputs, output, started, &res, summary);
         res
     })
     .await
@@ -1489,8 +1504,7 @@ async fn cmd_pdf_to_docx(
                 Ok((actual_dev, fallback_reason)) => {
                     let actual_tag = if actual_dev == "directml" {
                         "DirectML GPU 加速"
-                    } else if let Some(ref reason) = fallback_reason {
-                        let _ = reason;
+                    } else if fallback_reason.is_some() {
                         "多核 CPU（DirectML 回退）"
                     } else {
                         "多核 CPU 原生推理"
@@ -1531,12 +1545,15 @@ async fn cmd_pdf_to_docx(
                 let _ = core_convert::optimize_docx_layout(&hf.output_path);
                 let quality = core_convert::inspect_docx_quality(&in_pb, &hf.output_path);
                 let para_count = quality.paragraph_count;
+                let final_size = std::fs::metadata(&hf.output_path)
+                    .map(|m| m.len())
+                    .unwrap_or(hf.file_size_bytes);
                 IpcResponse::success(core_convert::PdfToDocxResult {
                     output_path: hf.output_path,
                     page_count: hf.page_count,
                     paragraph_count: para_count,
                     images_extracted: hf.images_extracted,
-                    file_size_bytes: hf.file_size_bytes,
+                    file_size_bytes: final_size,
                     engine_used: hf.engine_used.display_label().to_string(),
                     quality: Some(quality),
                 })

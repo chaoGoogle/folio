@@ -651,7 +651,12 @@ pub fn optimize_docx_layout(docx_path: &Path) -> Result<DocxOptimizeReport, Stri
         }
         writer.finish().map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&tmp_path, docx_path).map_err(|e| format!("替换优化后的 DOCX 失败: {}", e))?;
+    // Windows 下必须先释放源文件 ZipArchive 句柄，再原子 rename 覆盖，避免共享锁报错
+    drop(archive);
+    if let Err(e) = std::fs::rename(&tmp_path, docx_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("替换优化后的 DOCX 失败: {}", e));
+    }
     Ok(DocxOptimizeReport {
         fixed_tables,
         fixed_images,

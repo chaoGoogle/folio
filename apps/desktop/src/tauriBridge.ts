@@ -299,13 +299,13 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
         approx_size_mb: 47.5,
       },
       {
-        id: "pp-structurev3",
-        name: "飞桨 PaddleOCR PP-StructureV3 深度排版引擎（扫描件 / 复杂表格 / 多栏，自动分档）",
+        id: "native-ocr",
+        name: "原生 ONNX 深度 OCR 引擎（DirectML 全显卡加速 · 离线 PP-OCRv4 · 零 Python）",
         installed: false,
         valid: false,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\pp-structurev3\\python.exe",
+        path: "%LOCALAPPDATA%\\Folio\\plugins\\native-ocr\\onnxruntime.dll",
         size_bytes: 0,
-        approx_size_mb: 280.0,
+        approx_size_mb: 78.0,
       },
     ];
   }
@@ -316,16 +316,21 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
 /** 校验指定按需插件的核心文件与模型权重完整性。 */
 export async function verifyPlugin(id: string): Promise<IpcResponse<PluginStatus>> {
   if (!isTauriRuntime()) {
+    const isOcr = id === "native-ocr";
     return {
       ok: true,
       data: {
         id,
-        name: "ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）",
+        name: isOcr
+          ? "原生 ONNX 深度 OCR 引擎（DirectML 全显卡加速 · 离线 PP-OCRv4 · 零 Python）"
+          : "ONLYOFFICE x2t 主转换引擎（PDF 转 Word / OFD / 图片 / Markdown）",
         installed: false,
         valid: false,
-        path: "%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",
+        path: isOcr
+          ? "%LOCALAPPDATA%\\Folio\\plugins\\native-ocr\\onnxruntime.dll"
+          : "%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",
         size_bytes: 0,
-        approx_size_mb: 46.0,
+        approx_size_mb: isOcr ? 78.0 : 47.5,
       },
       error: null,
     };
@@ -432,22 +437,22 @@ export interface HardwareProfile {
   gpu_name: string;
   nvidia_cuda_version?: string;
   paddle_cuda_enabled?: boolean;
-  recommended_tier: "full" | "lite";
+  recommended_tier: string;
   reason: string;
 }
 
-/** 获取本机 CPU 核数、物理内存与 NVIDIA GPU 硬件画像。 */
+/** 获取本机 CPU 核数、物理内存与 DirectML GPU 硬件画像。 */
 export async function getHardwareProfile(): Promise<HardwareProfile> {
   if (!isTauriRuntime()) {
     return {
       cpu_cores: 8,
       total_ram_gb: 16.0,
       has_nvidia_gpu: true,
-      gpu_name: "NVIDIA GeForce RTX（演示）",
-      nvidia_cuda_version: "12.6",
-      paddle_cuda_enabled: false,
-      recommended_tier: "full",
-      reason: "检测到 8 核 CPU / 16.0 GB 内存 · 检测到 NVIDIA 独显（可在设置页一键开启 NVIDIA GPU 加速），推荐使用全量模型",
+      gpu_name: "DirectML GPU（演示）",
+      nvidia_cuda_version: "",
+      paddle_cuda_enabled: true,
+      recommended_tier: "auto",
+      reason: "检测到 8 核 CPU / 16.0 GB 内存 · 支持 Windows DirectML GPU 加速与多核 CPU 自动回退",
     };
   }
   const res = await invoke<IpcResponse<HardwareProfile>>("cmd_get_hardware_profile");
@@ -458,8 +463,8 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
     gpu_name: "",
     nvidia_cuda_version: "",
     paddle_cuda_enabled: false,
-    recommended_tier: "lite",
-    reason: "默认推荐轻量模型",
+    recommended_tier: "auto",
+    reason: "自动启用 DirectML GPU / 多核 CPU 原生推理",
   };
 }
 

@@ -106,7 +106,7 @@ enum Commands {
     },
 }
 
-/// 初始化 Tauri 应用实例、系统托盘、窗口拦截事件并注册全部 IPC 命令。
+/// 解析并分发执行 CLI 子命令。
 fn run(cli: Cli) -> Result<String, String> {
     match cli.command {
         Commands::DetectEngines => {
@@ -157,9 +157,10 @@ fn run(cli: Cli) -> Result<String, String> {
             )
             .map_err(|e| e.to_string())?;
             Ok(format!(
-                "脱敏完成：清理属性项 {} 处，移除批注文件={} -> {}",
-                report.scrubbed_core_fields,
+                "脱敏完成：清理核心/应用属性 {} 处，移除批注文件={}、批注标记={} -> {}",
+                report.scrubbed_core_fields + report.scrubbed_app_fields,
                 report.removed_comment_files.len(),
+                report.removed_comment_markers,
                 output.display()
             ))
         }
@@ -213,7 +214,7 @@ fn run(cli: Cli) -> Result<String, String> {
     }
 }
 
-/// 桌面端应用程序主入口，负责启动 Tauri 运行时。
+/// Folio CLI 命令行工具主入口。
 fn main() {
     let cli = Cli::parse();
     match run(cli) {

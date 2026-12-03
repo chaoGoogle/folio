@@ -258,7 +258,22 @@ fn save_image_with_quality(
 
     match format {
         TargetImageFormat::Jpeg => {
-            let rgb = img.to_rgb8();
+            // 透明通道先与白底合成再编码 JPEG，避免透明 PNG 转 JPG 时透明区域变全黑
+            let rgb = if img.color().has_alpha() {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let mut out = image::RgbImage::new(w, h);
+                for (x, y, px) in rgba.enumerate_pixels() {
+                    let a = px[3] as f32 / 255.0;
+                    let r = (px[0] as f32 * a + 255.0 * (1.0 - a)).round() as u8;
+                    let g = (px[1] as f32 * a + 255.0 * (1.0 - a)).round() as u8;
+                    let b = (px[2] as f32 * a + 255.0 * (1.0 - a)).round() as u8;
+                    out.put_pixel(x, y, image::Rgb([r, g, b]));
+                }
+                out
+            } else {
+                img.to_rgb8()
+            };
             let mut encoder = JpegEncoder::new_with_quality(writer, quality);
             encoder
                 .encode(

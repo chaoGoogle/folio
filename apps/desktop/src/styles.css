@@ -176,17 +176,6 @@ body {
   gap: 10px;
 }
 
-.update-card {
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-
 .version-pill {
   font-size: 12px;
   font-weight: 600;
@@ -207,20 +196,6 @@ body {
   background: var(--danger-soft);
   color: var(--danger);
   border: 1px solid rgba(220, 38, 38, 0.25);
-}
-
-.btn-danger {
-  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
-  color: #ffffff;
-  border-color: transparent;
-  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.28);
-}
-
-.btn-danger:hover:not(:disabled) {
-  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
-  border-color: transparent;
-  box-shadow: 0 6px 16px rgba(220, 38, 38, 0.36);
-  transform: translateY(-1px);
 }
 
 .btn-danger-outline {

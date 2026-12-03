@@ -76,7 +76,15 @@ pub fn merge_docx(
             if !rel_type.to_ascii_lowercase().ends_with("/image") {
                 continue;
             }
-            let src_zip_path = format!("word/{}", target.trim_start_matches('/'));
+            let normalized_target = target
+                .trim_start_matches('/')
+                .trim_start_matches("./")
+                .trim_start_matches("../");
+            let src_zip_path = if normalized_target.starts_with("word/") {
+                normalized_target.to_string()
+            } else {
+                format!("word/{normalized_target}")
+            };
             if let Some(media_bytes) = other.get(&src_zip_path) {
                 let basename = Path::new(&src_zip_path)
                     .file_name()

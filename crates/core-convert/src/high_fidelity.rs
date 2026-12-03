@@ -645,7 +645,7 @@ pub fn x2t_pdf_to_images(
                             }
                         }
                     }
-                    if mb_opt.is_some() { break; }
+                    if mb_opt.is_some() && rotate != 0 { break; }
                     cur_id = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
                 } else {
                     break;
@@ -673,11 +673,13 @@ pub fn x2t_pdf_to_images(
     let raw_out = strip_verbatim_prefix(tmp_dir.path().join(format!("pages.{ext}")));
     let xml_path = strip_verbatim_prefix(tmp_dir.path().join("params.xml"));
 
+    let x2t_tmp = strip_verbatim_prefix(tmp_dir.path().to_path_buf());
     let xml_body = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <TaskQueueDataConvert xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <m_sFileFrom>{}</m_sFileFrom>
   <m_sFileTo>{}</m_sFileTo>
+  <m_sTempDir>{}</m_sTempDir>
   <m_nFormatTo>{}</m_nFormatTo>
   <m_oThumbnail>
     <format>{}</format>
@@ -689,6 +691,7 @@ pub fn x2t_pdf_to_images(
 </TaskQueueDataConvert>"#,
         xml_escape(&in_abs.to_string_lossy()),
         xml_escape(&raw_out.to_string_lossy()),
+        xml_escape(&x2t_tmp.to_string_lossy()),
         format_code,
         thumb_fmt,
         target_w,
@@ -1051,7 +1054,7 @@ pub fn docx_to_markdown_with_assets(
                     if !is_off {
                         r_italic = true;
                     }
-                } else if in_tc && n.ends_with(b"gridSpan") {
+                } else if in_tc && tbl_depth == 1 && n.ends_with(b"gridSpan") {
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref().ends_with(b"val") {
                             if let Ok(v) = std::str::from_utf8(attr.value.as_ref()) {

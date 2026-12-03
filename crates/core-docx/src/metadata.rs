@@ -173,6 +173,9 @@ fn clear_xml_element_texts(xml: &[u8], target_fields: &[&[u8]]) -> Result<(Vec<u
                 }
                 writer.write_event(Event::Text(BytesText::new("")))?;
             }
+            Event::GeneralRef(_) if in_target => {
+                scrubbed_count += 1;
+            }
             Event::End(e) => {
                 if target_fields.contains(&local_name(e.name().as_ref())) {
                     in_target = false;

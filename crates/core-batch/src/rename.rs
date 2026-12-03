@@ -250,7 +250,7 @@ pub fn execute_batch_rename(
 
         let parent = item.original_path.parent().unwrap_or_else(|| Path::new("."));
         let temp_path = parent.join(format!(
-            ".__ldt_rename_tmp_{}_{}",
+            ".__folio_rename_tmp_{}_{}",
             std::process::id(),
             idx
         ));

@@ -282,9 +282,20 @@ pub struct BatchRenameReq {
     pub index_digits: usize,
 }
 
-/// 执行 `expand batch paths` 内部处理逻辑（所属模块：`lib`）。
+/// 执行 `expand batch paths` 内部处理逻辑（去重并展开目录内文件，避免同目录+同文件重复传入导致重命名中断）。
 fn expand_batch_paths(files: Vec<String>) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut push_unique = |p: PathBuf| {
+        let key = if cfg!(windows) {
+            p.to_string_lossy().to_lowercase()
+        } else {
+            p.to_string_lossy().into_owned()
+        };
+        if seen.insert(key) {
+            paths.push(p);
+        }
+    };
     for raw in files {
         let p = PathBuf::from(raw);
         if p.is_dir() {
@@ -295,10 +306,12 @@ fn expand_batch_paths(files: Vec<String>) -> Vec<PathBuf> {
                     .filter(|child| child.is_file())
                     .collect();
                 dir_files.sort();
-                paths.extend(dir_files);
+                for f in dir_files {
+                    push_unique(f);
+                }
             }
         } else {
-            paths.push(p);
+            push_unique(p);
         }
     }
     paths

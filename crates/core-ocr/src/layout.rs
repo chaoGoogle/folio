@@ -380,7 +380,10 @@ pub fn run_slanet_table(
                 best_id = k;
             }
         }
-        if t > 0 && (best_id == eos_idx || best_id >= vocab.len()) {
+        if best_id >= vocab.len() {
+            break;
+        }
+        if t > 0 && best_id == eos_idx {
             break;
         }
         if best_id == 0 {
@@ -530,7 +533,7 @@ pub fn compute_total_cols(rows: &[Vec<TableCell>]) -> usize {
 /// 将 `StructuredTable` 渲染为同时支持跨列（`gridSpan`）与跨行（`vMerge`）的标准 Word OOXML `<w:tbl>`。
 pub fn render_structured_table_docx(table: &StructuredTable) -> String {
     let total_cols = compute_total_cols(&table.rows);
-    let col_w = (9000 / total_cols).max(700);
+    let col_w = (9000 / total_cols).max(360);
     let mut xml = String::with_capacity(2048);
     xml.push_str(
         "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>\

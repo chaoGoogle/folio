@@ -73,9 +73,12 @@ pub fn pdf_to_markdown(
                     if merged.is_empty() {
                         merged.push_str(seg);
                     } else {
-                        let prev_ascii = merged.chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
+                        let prev_ch = merged.chars().last();
+                        let prev_needs_space = prev_ch
+                            .map(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '.' | ';' | ':' | ')' | '?' | '!'))
+                            .unwrap_or(false);
                         let next_ascii = seg.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
-                        if prev_ascii && next_ascii {
+                        if prev_needs_space && next_ascii {
                             merged.push(' ');
                         }
                         merged.push_str(seg);
@@ -105,6 +108,9 @@ pub fn pdf_to_markdown(
                 let normalized = line.trim_start_matches("• ").trim_start_matches("- ").trim_start_matches("* ");
                 page_buf.push_str(&format!("- {normalized}\n"));
             } else {
+                if page_buf.ends_with('\n') && !page_buf.ends_with("\n\n") {
+                    page_buf.push('\n');
+                }
                 paragraph_lines.push(line.to_string());
             }
         }

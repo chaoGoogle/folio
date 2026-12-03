@@ -402,6 +402,59 @@ function showResult(boxId: string, ok: boolean, message: string, payload?: unkno
     box.appendChild(qCard);
   }
 
+  if (ok && payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (typeof obj.text_preview === "string" && obj.text_preview.trim()) {
+      const prevWrap = document.createElement("div");
+      prevWrap.style.cssText = "margin-top:8px;padding:10px 12px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--border);";
+      const prevHead = document.createElement("div");
+      prevHead.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px;color:var(--text-muted);";
+      prevHead.innerHTML = `<span>OCR 文本预览</span>`;
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn btn-sm";
+      copyBtn.textContent = "复制文本";
+      const previewText = obj.text_preview;
+      copyBtn.addEventListener("click", () => {
+        void navigator.clipboard?.writeText(previewText).then(() => showToast("ok", "已复制识别文本"));
+      });
+      prevHead.appendChild(copyBtn);
+      const pre = document.createElement("pre");
+      pre.style.cssText = "margin:0;max-height:160px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;color:var(--text);font-family:inherit;";
+      pre.textContent = previewText;
+      prevWrap.appendChild(prevHead);
+      prevWrap.appendChild(pre);
+      box.appendChild(prevWrap);
+    }
+    if (Array.isArray(obj.items) && obj.items.length > 0 && typeof obj.items[0] === "object" && obj.items[0] !== null && "original_name" in (obj.items[0] as Record<string, unknown>)) {
+      const listWrap = document.createElement("div");
+      listWrap.style.cssText = "margin-top:8px;max-height:180px;overflow-y:auto;padding:8px 10px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--border);font-size:12px;display:flex;flex-direction:column;gap:4px;";
+      const items = obj.items as Array<{ original_name: string; new_name: string; conflict?: unknown }>;
+      for (const it of items.slice(0, 80)) {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;justify-content:space-between;gap:8px;align-items:center;";
+        const left = document.createElement("span");
+        left.style.cssText = "color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+        left.textContent = `${it.original_name} → ${it.new_name}`;
+        row.appendChild(left);
+        if (it.conflict) {
+          const badge = document.createElement("span");
+          badge.className = "update-badge has-new";
+          badge.textContent = "冲突";
+          row.appendChild(badge);
+        }
+        listWrap.appendChild(row);
+      }
+      if (items.length > 80) {
+        const more = document.createElement("div");
+        more.style.cssText = "color:var(--text-muted);font-size:11px;margin-top:4px;";
+        more.textContent = `… 仅展示前 80 条（共 ${items.length} 个文件）`;
+        listWrap.appendChild(more);
+      }
+      box.appendChild(listWrap);
+    }
+  }
+
   if (ok && finalOut) {
     const pathRow = document.createElement("div");
     pathRow.className = "result-path-row";
@@ -541,17 +594,11 @@ function renderEngineCards(availExternal: string[] | null, x2tValid: boolean | n
   cachedExternalEngines = availExternal;
   cachedX2tValid = x2tValid;
 
-  if (availExternal !== null) {
-    { const _st = document.getElementById("status-text"); if (_st) _st.textContent = availExternal.length > 0
-        ? `内置核心就绪 · 增强：${availExternal.join(" / ")}`
-        : "内置纯 Rust 核心就绪"; }
-  }
-
   const list = $("engine-list");
   list.innerHTML = "";
 
   const x2tBadge =
-    x2tValid === true ? "已安装 · 完整" : "按需自动下载（约 46 MB）";
+    x2tValid === true ? "已安装 · 完整" : "按需自动下载（约 47.5 MB）";
 
   const extBadge =
     availExternal === null
@@ -597,7 +644,7 @@ function renderEngineCards(availExternal: string[] | null, x2tValid: boolean | n
     item.innerHTML = `
       <div class="engine-item-head">
         <span>${escapeHtml(c.name)}</span>
-        <span class="update-badge" style="${c.active ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${c.badge}</span>
+        <span class="update-badge" style="${c.active ? "" : "background:var(--surface-hover);color:var(--text-muted);"}">${escapeHtml(c.badge)}</span>
       </div>
       <div class="engine-detail">${escapeHtml(c.detail)}</div>
     `;
@@ -1067,17 +1114,17 @@ async function loadSettingsUI() {
   setVal("set-pp-tier", currentSettings.pp_tier || "auto");
   setVal("set-pp-device", currentSettings.pp_device || "auto");
   setVal("conv-p2w-pp-device", currentSettings.pp_device || "auto");
-  void getHardwareProfile().then((hw) => {
-    const badge = document.getElementById("hw-profile-badge");
-    const desc = document.getElementById("hw-profile-desc");
-    if (badge) {
-      const gpuBadge = hw.has_nvidia_gpu
-        ? (hw.paddle_cuda_enabled ? " · DirectML GPU ✓" : " · DirectML GPU ✓")
-        : " · CPU 优化";
-      badge.textContent = `推荐：${hw.recommended_tier === "full" ? "全量档" : "轻量档"}（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB${gpuBadge}）`;
-    }
-    if (desc) desc.textContent = hw.reason;
-  });
+  void getHardwareProfile()
+    .then((hw) => {
+      const badge = document.getElementById("hw-profile-badge");
+      const desc = document.getElementById("hw-profile-desc");
+      if (badge) {
+        const gpuBadge = hw.has_nvidia_gpu ? " · DirectML GPU ✓" : " · DirectML / CPU";
+        badge.textContent = `硬件画像（${hw.cpu_cores}核 / ${hw.total_ram_gb}GB${gpuBadge}）`;
+      }
+      if (desc) desc.textContent = hw.reason;
+    })
+    .catch(() => {});
   setVal("set-close-action", currentSettings.close_action);
   setVal("set-gitee-repo", currentSettings.gitee_repo);
   setVal("set-plugin-dir", currentSettings.plugin_dir || currentAppInfo?.default_plugin_dir || "");
@@ -1090,6 +1137,50 @@ async function loadSettingsUI() {
   $("set-logs-dir").textContent = `当前日志目录：${activeLogDir}`;
   await renderPluginManager();
   $("log-viewer").textContent = await getRecentLogs(120);
+}
+
+/** 订阅后端真实 OCR/插件进度事件并驱动进度条，避免假定时器卡死在 88%。 */
+async function runWithLiveProgress<T>(
+  boxId: string,
+  initLabel: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  let curPct = 5;
+  let curLabel = initLabel;
+  let convStarted = false;
+  let finished = false;
+  showTaskProgress(boxId, curLabel, curPct);
+
+  let unlistenConv: (() => void) | null = null;
+  let unlistenDl: (() => void) | null = null;
+  try {
+    unlistenConv = await subscribeConvertProgress((ev) => {
+      if (finished) return;
+      convStarted = true;
+      curPct = Math.max(curPct, Math.min(99, ev.percent));
+      if (ev.message) curLabel = ev.message;
+      showTaskProgress(boxId, curLabel, curPct);
+    });
+    unlistenDl = await subscribePluginProgress((ev) => {
+      if (finished || convStarted || ev.id !== "native-ocr") return;
+      if (ev.phase === "done") {
+        curPct = Math.max(curPct, 12);
+        curLabel = "原生 ONNX OCR 插件已就绪，正在初始化推理引擎…";
+      } else if (ev.phase === "extracting") {
+        curPct = Math.max(curPct, Math.min(45, Math.round(ev.percent * 0.45)));
+        curLabel = `正在解压并校验原生 ONNX OCR 引擎 (${ev.percent}%)…`;
+      } else {
+        curPct = Math.max(curPct, Math.min(40, Math.round(ev.percent * 0.4)));
+        curLabel = `正在按需下载原生 ONNX OCR 引擎 (${ev.percent}%)…`;
+      }
+      showTaskProgress(boxId, curLabel, curPct);
+    });
+    return await fn();
+  } finally {
+    finished = true;
+    if (unlistenConv) unlistenConv();
+    if (unlistenDl) unlistenDl();
+  }
 }
 
 /** 以统一加载进度条包装常规异步转换任务调用。 */
@@ -1229,8 +1320,8 @@ async function runTool(action: string) {
           ? ` · 显存 ${(u.gpu_vram_used_mb / 1024).toFixed(1)}/${(u.gpu_vram_total_mb / 1024).toFixed(1)} GB`
           : "";
         const gpuStr = u.gpu_percent !== null
-          ? `NVIDIA GPU ${u.gpu_percent}%${vramStr}${u.paddle_cuda_enabled ? " (DirectML/GPU)" : " (DirectML 全显卡/CPU)"}`
-          : "无 NVIDIA GPU (多核 CPU 优化)";
+          ? `GPU ${u.gpu_percent}%${vramStr} (DirectML)`
+          : "多核 CPU 原生推理";
         curSysLine = `CPU ${u.cpu_percent}% · 内存 ${u.ram_used_gb}/${u.ram_total_gb} GB · ${gpuStr}`;
         renderLiveBox();
       } catch {
@@ -1279,7 +1370,7 @@ async function runTool(action: string) {
       return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
     } catch (err) {
       finished = true;
-      return showResult("result-convert", false, `飞桨转换调用异常：${err instanceof Error ? err.message : String(err)}`);
+      return showResult("result-convert", false, `PDF 深度转换调用异常：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       finished = true;
       if (sysTimer !== null) window.clearInterval(sysTimer);
@@ -1318,7 +1409,9 @@ async function runTool(action: string) {
     const tip = use_ocr
       ? "正在通过原生 ONNX 深度 OCR 识别扫描件并导出 Markdown…"
       : "正在提取 Markdown 结构文本…";
-    const res = await runWithProgress("result-convert", tip, () => callIpc("cmd_pdf_to_markdown", { input, output, use_ocr }));
+    const res = use_ocr
+      ? await runWithLiveProgress("result-convert", tip, () => callIpc("cmd_pdf_to_markdown", { input, output, use_ocr }))
+      : await runWithProgress("result-convert", tip, () => callIpc("cmd_pdf_to_markdown", { input, output, use_ocr }));
     return showResult("result-convert", res.ok, res.ok ? "Markdown 导出完成" : (res.error ?? "执行失败"), res.data, output);
   }
 
@@ -1334,7 +1427,7 @@ async function runTool(action: string) {
       output = output.replace(/\.(docx|md|txt)$/i, `.${format}`);
       setVal("conv-img-ocr-output", output);
     }
-    const res = await runWithProgress("result-convert", "正在通过原生 ONNX DirectML 引擎识别图片…", () =>
+    const res = await runWithLiveProgress("result-convert", "正在通过原生 ONNX DirectML 引擎识别图片…", () =>
       callIpc("cmd_ocr_images", { inputs, output, format })
     );
     return showResult("result-convert", res.ok, res.ok ? "图片 OCR 识别完成" : (res.error ?? "执行失败"), res.data, output);
@@ -1344,7 +1437,7 @@ async function runTool(action: string) {
     const input = val("pdf-search-input");
     const output = val("pdf-search-output");
     if (!input || !output) return showToast("err", "请先选择源扫描件 PDF 文件");
-    const res = await runWithProgress("result-pdf", "正在通过原生 ONNX OCR 构建双层可搜索 PDF…", () =>
+    const res = await runWithLiveProgress("result-pdf", "正在通过原生 ONNX OCR 构建双层可搜索 PDF…", () =>
       callIpc("cmd_pdf_to_searchable_pdf", { input, output })
     );
     return showResult("result-pdf", res.ok, res.ok ? "双层可搜索 PDF 生成完成" : (res.error ?? "执行失败"), res.data, output);

@@ -1336,6 +1336,7 @@ fn parse_content_stream(
                                             visited_forms,
                                             depth + 1,
                                         );
+                                        visited_forms.remove(&xobj_id);
                                     }
                                 }
                                 _ => {}
