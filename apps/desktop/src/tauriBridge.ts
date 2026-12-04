@@ -35,7 +35,6 @@ export interface AppSettings {
   plugin_dir: string;
   log_dir: string;
   onboarding_completed: boolean;
-  pp_tier: "auto" | "lite" | "full";
   pp_device: "auto" | "gpu" | "cpu";
 }
 
@@ -97,7 +96,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   plugin_dir: "",
   log_dir: "",
   onboarding_completed: false,
-  pp_tier: "auto",
   pp_device: "auto",
 };
 
@@ -436,7 +434,7 @@ export interface HardwareProfile {
   has_nvidia_gpu: boolean;
   gpu_name: string;
   nvidia_cuda_version?: string;
-  paddle_cuda_enabled?: boolean;
+  native_ocr_ready?: boolean;
   recommended_tier: string;
   reason: string;
 }
@@ -450,7 +448,7 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
       has_nvidia_gpu: true,
       gpu_name: "DirectML GPU（演示）",
       nvidia_cuda_version: "",
-      paddle_cuda_enabled: true,
+      native_ocr_ready: true,
       recommended_tier: "auto",
       reason: "检测到 8 核 CPU / 16.0 GB 内存 · 支持 Windows DirectML GPU 加速与多核 CPU 自动回退",
     };
@@ -462,7 +460,7 @@ export async function getHardwareProfile(): Promise<HardwareProfile> {
     has_nvidia_gpu: false,
     gpu_name: "",
     nvidia_cuda_version: "",
-    paddle_cuda_enabled: false,
+    native_ocr_ready: false,
     recommended_tier: "auto",
     reason: "自动启用 DirectML GPU / 多核 CPU 原生推理",
   };
@@ -476,7 +474,7 @@ export interface SystemUsage {
   gpu_vram_used_mb: number | null;
   gpu_vram_total_mb: number | null;
   gpu_name: string;
-  paddle_cuda_enabled: boolean;
+  native_ocr_ready: boolean;
 }
 
 /** 实时采样本机 CPU、内存与 NVIDIA GPU 算力及显存占用。 */
@@ -490,7 +488,7 @@ export async function getSystemUsage(): Promise<SystemUsage> {
       gpu_vram_used_mb: 512,
       gpu_vram_total_mb: 8192,
       gpu_name: "NVIDIA GeForce RTX（演示）",
-      paddle_cuda_enabled: false,
+      native_ocr_ready: false,
     };
   }
   const res = await invoke<IpcResponse<SystemUsage>>("cmd_get_system_usage");
@@ -502,11 +500,11 @@ export async function getSystemUsage(): Promise<SystemUsage> {
     gpu_vram_used_mb: null,
     gpu_vram_total_mb: null,
     gpu_name: "",
-    paddle_cuda_enabled: false,
+    native_ocr_ready: false,
   };
 }
 
-/** 订阅后端推送的飞桨深度排版转换实时进度事件。 */
+/** 订阅后端推送的原生 OCR 深度转换实时进度事件。 */
 export async function subscribeConvertProgress(
   onProgress: (ev: { percent: number; message: string }) => void
 ): Promise<() => void> {

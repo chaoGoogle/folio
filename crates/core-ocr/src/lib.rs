@@ -131,7 +131,8 @@ pub struct OcrTextSummary {
     pub fallback_reason: Option<String>,
 }
 
-static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
+/// 只缓存成功初始化的 Environment；失败不写入，允许下次调用重试（如 DLL 被占用或插件升级中）。
+static ORT_ENV: OnceLock<Environment> = OnceLock::new();
 #[cfg(target_os = "windows")]
 static DIRECTML_MODULE: OnceLock<usize> = OnceLock::new();
 
@@ -171,13 +172,15 @@ fn ensure_ort_env(dll_path: &Path) -> Result<&'static Environment> {
     }
     #[cfg(target_os = "windows")]
     preload_bundled_directml(dll_path);
-    let res = ORT_ENV.get_or_init(|| {
-        ort::init_from(dll_path)
-            .map_err(|e| format!("加载 ONNX Runtime 动态库失败: {}", e))?
-            .build()
-            .map_err(|e| format!("初始化 ONNX Runtime 环境失败: {}", e))
-    });
-    res.as_ref().map_err(|e| OcrError::Ort(e.clone()))
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+    // 先尝试初始化，成功后再写入 OnceLock：失败不固化，下一次调用可重试。
+    let env = ort::init_from(dll_path)
+        .map_err(|e| OcrError::Ort(format!("加载 ONNX Runtime 动态库失败: {}", e)))?
+        .build()
+        .map_err(|e| OcrError::Ort(format!("初始化 ONNX Runtime 环境失败: {}", e)))?;
+    Ok(ORT_ENV.get_or_init(|| env))
 }
 
 /// 原生 ONNX Runtime OCR 引擎实例，持有检测/识别双会话与字符字典。

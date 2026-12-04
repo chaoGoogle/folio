@@ -207,7 +207,7 @@ fn strip_illegal_xml_chars(input: &str) -> String {
         .chars()
         .filter(|&c| {
             let cp = c as u32;
-            cp == 0x09 || cp == 0x0A || cp == 0x0D || cp >= 0x20
+            cp == 0x09 || cp == 0x0A || cp == 0x0D || (cp >= 0x20 && cp != 0xFFFE && cp != 0xFFFF)
         })
         .collect()
 }

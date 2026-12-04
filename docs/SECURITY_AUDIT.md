@@ -11,8 +11,8 @@
 | `chrono` | `0.4.45` | `RUSTSEC-2026-0543`（unmaintained 维护提示，无安全漏洞） | 本项目直接依赖已替换为 `jiff 0.2`（仅 `lopdf` 上游间接引用） | **直接依赖已清除** |
 
 ## 2. 源码静态安全审计与加固
-- **后端路由审计**：核查 `apps/desktop/src-tauri/src/lib.rs` 全部 34 个 `#[tauri::command]` 接口，确认全部与前端功能一一对应，**无废弃或未授权测试路由**。
-- **`cmd_open_path` 路径与扩展名加固**：拦截 URL 协议（`://`）、不存在路径及高危可执行/脚本扩展名（`.exe/.bat/.cmd/.ps1/.vbs/.js/.msi/.scr/.com/.lnk/.reg/.hta/.dll/.sh`），防止误触发任意程序执行。
+- **后端路由审计**：核查 `apps/desktop/src-tauri/src/lib.rs` 全部 36 个 `#[tauri::command]` 接口，确认全部与前端功能一一对应，**无废弃或未授权测试路由**。
+- **`cmd_open_path` 路径与扩展名加固**：拦截 URL 协议（`://`）、UNC / 绝对路径（`\\` / `//` / `/`）、不存在路径，以及 27 种高危可执行/脚本扩展名（`.exe/.bat/.cmd/.ps1/.vbs/.vbe/.js/.jse/.msi/.msp/.scr/.com/.pif/.lnk/.reg/.hta/.dll/.sh/.url/.cpl/.msc/.wsf/.wsh/.jar/.chm/.scf/.iso`），防止误触发任意程序执行。
 - **前端 DOM XSS 加固**：在 `apps/desktop/src/main.ts` 引入 `escapeHtml()`，对所有 `innerHTML` 模板中的动态文本（错误文案、质量体检问题、文件名、历史摘要、插件名称/详情、下拉框选项）执行严格 HTML 实体转义。
 - **更新源白名单**：`cmd_pull_update` 强制校验受信任 GitHub/Gitee Release 域名，防止恶意重定向。
 - **既有安全回归测试**：`crates/core-ipc/tests/qa_suite.rs` 持续覆盖 Zip Slip 路径穿越拦截、XXE 实体注入拦截、PowerShell 单引号注入转义与畸形输入防 Panic。

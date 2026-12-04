@@ -449,6 +449,13 @@ pub fn add_page_numbers<P: AsRef<Path>, Q: AsRef<Path>>(
         return Err(PdfError::Structure("source PDF has zero pages".into()));
     }
 
+    // 起始页码过大时加法会溢出（debug panic / release 回绕成错误页码）。
+    if options.start_number > u32::MAX - pages.len() as u32 {
+        return Err(PdfError::InvalidParameter(
+            "page number start_number too large for page count".into(),
+        ));
+    }
+
     let total = pages.len();
     let is_ascii = options.format.is_ascii();
     let font_id = if is_ascii {

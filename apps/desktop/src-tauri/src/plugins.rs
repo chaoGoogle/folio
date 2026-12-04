@@ -165,8 +165,8 @@ pub struct HardwareProfile {
     #[serde(default)]
     pub nvidia_cuda_version: String,
     #[serde(default)]
-    pub paddle_cuda_enabled: bool,
-    /// Recommended PP-StructureV3 tier: "full" | "lite"
+    pub native_ocr_ready: bool,
+    /// 保留字段：原生 ONNX OCR 不再分档，恒为 "auto"
     pub recommended_tier: String,
     pub reason: String,
 }
@@ -179,7 +179,7 @@ pub fn detect_hardware_profile() -> HardwareProfile {
 
     let total_ram_gb = detect_total_ram_gb();
     let (has_nvidia_gpu, gpu_name, nvidia_cuda_version) = detect_nvidia_gpu();
-    let paddle_cuda_enabled = is_paddle_cuda_installed();
+    let native_ocr_ready = is_native_ocr_ready();
     let gpu_note = if has_nvidia_gpu {
         format!(" · 检测到独立显卡 {}（DirectML GPU 硬件加速就绪）", gpu_name)
     } else if cfg!(target_os = "windows") {
@@ -202,7 +202,7 @@ pub fn detect_hardware_profile() -> HardwareProfile {
         has_nvidia_gpu,
         gpu_name,
         nvidia_cuda_version,
-        paddle_cuda_enabled,
+        native_ocr_ready,
         recommended_tier,
         reason,
     }
@@ -391,11 +391,11 @@ pub struct SystemUsage {
     pub gpu_vram_used_mb: Option<u64>,
     pub gpu_vram_total_mb: Option<u64>,
     pub gpu_name: String,
-    pub paddle_cuda_enabled: bool,
+    pub native_ocr_ready: bool,
 }
 
 /// 判断原生 ONNX Runtime DirectML 显卡加速引擎是否已安装就绪。
-pub fn is_paddle_cuda_installed() -> bool {
+pub fn is_native_ocr_ready() -> bool {
     cfg!(target_os = "windows") && verify_native_ocr().is_ok()
 }
 
@@ -471,7 +471,7 @@ pub fn get_system_usage() -> SystemUsage {
         gpu_vram_used_mb,
         gpu_vram_total_mb,
         gpu_name,
-        paddle_cuda_enabled: cfg!(target_os = "windows"),
+        native_ocr_ready: is_native_ocr_ready(),
     }
 }
 

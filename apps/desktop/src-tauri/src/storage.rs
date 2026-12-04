@@ -24,7 +24,6 @@ pub struct AppSettings {
     pub plugin_dir: String,
     pub log_dir: String,
     pub onboarding_completed: bool,
-    pub pp_tier: String,
     pub pp_device: String,
 }
 
@@ -41,7 +40,6 @@ impl Default for AppSettings {
             plugin_dir: String::new(),
             log_dir: String::new(),
             onboarding_completed: false,
-            pp_tier: "auto".to_string(),
             pp_device: "auto".to_string(),
         }
     }

@@ -55,4 +55,4 @@
 ## 3. 重点关注条款说明
 - **MPL-2.0 组件（5 个）**：`cssparser 0.38.0`, `cssparser-macros 0.7.1`, `dtoa-short 0.3.5`, `option-ext 0.2.0`, `selectors 0.41.0`。仅要求保留原始声明，未修改其源码情况下闭源/商用完全合规。
 - **多许可含 LGPL 组件（2 个）**：`r-efi 5.3.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later), `r-efi 6.0.0` (MIT OR Apache-2.0 OR LGPL-2.1-or-later)。遵循 `OR` 规则选用 `MIT` 或 `Apache-2.0` 许可。
-- **按需外部插件**：`ONLYOFFICE x2t`（AGPL-3.0 独立二进制进程，按需独立下载运行，不静态链接进 Folio 主程序）；`PaddleOCR`（Apache-2.0）。
+- **按需外部插件**：`ONLYOFFICE x2t`（AGPL-3.0 独立二进制进程，按需独立下载运行，不静态链接进 Folio 主程序）；`native-ocr`（ONNX Runtime / DirectML 为 MIT；离线 PP-OCRv4 模型权重源自 PaddleOCR，Apache-2.0）。

@@ -103,6 +103,21 @@ pub fn batch_process_images(
 
     std::fs::create_dir_all(&options.output_dir)?;
 
+    // 输出文件名只取 stem：不同目录的同名输入会映射到同一路径。
+    // par_iter 并发下 File::create 会互相截断覆盖，必须提前拒绝而非静默损坏。
+    let mut output_names = std::collections::HashSet::new();
+    for input in inputs {
+        let fmt = resolve_output_format(input, options.format);
+        let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let name = format!("{}.{}", stem, format_extension(fmt));
+        if !output_names.insert(name.clone()) {
+            return Err(BatchError::InvalidParameter(format!(
+                "输出文件名冲突: {}（不同目录的同名输入），请分批执行或使用不同文件名",
+                name
+            )));
+        }
+    }
+
     let outcomes: Vec<Result<ImageProcessItemResult, ImageProcessErrorItem>> = inputs
         .par_iter()
         .map(|input| {

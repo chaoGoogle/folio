@@ -75,7 +75,6 @@ let currentSettings: AppSettings = {
   plugin_dir: "",
   log_dir: "",
   onboarding_completed: false,
-  pp_tier: "auto",
   pp_device: "auto",
 };
 let updateRetryCount = 0;
@@ -580,6 +579,29 @@ function applyDroppedPaths(paths: string[]) {
   const target = toolInputMap[currentTool];
   if (!target) return;
 
+  // 拖入文件类型与当前工具不匹配时明确拒绝，避免错误数据进入处理链产生误导性报错。
+  const toolAllowedExts: Record<string, string[]> = {
+    "pdf-merge": ["pdf"],
+    "pdf-split": ["pdf"],
+    "pdf-compress": ["pdf"],
+    "pdf-watermark": ["pdf"],
+    "pdf-searchable": ["pdf"],
+    "docx-replace": ["docx"],
+    "docx-clean": ["docx"],
+    "docx-slim": ["docx"],
+    "docx-repair": ["docx"],
+    "pdf-to-docx": ["pdf"],
+    "pdf-to-images": ["pdf"],
+    "pdf-to-md": ["pdf"],
+    "ofd-to-pdf": ["ofd"],
+    "image-ocr": ["png", "jpg", "jpeg", "bmp", "webp"],
+  };
+  const allowed = toolAllowedExts[currentTool];
+  if (allowed && !paths.every((p) => allowed.some((ext) => p.toLowerCase().endsWith(`.${ext}`)))) {
+    showToast("err", `当前工具仅支持 ${allowed.map((e) => `.${e}`).join(" / ")} 文件`);
+    return;
+  }
+
   if (target.multi) {
     const existing = val(target.id).split(/\r?\n/).filter(Boolean);
     const merged = Array.from(new Set([...existing, ...paths]));
@@ -797,6 +819,26 @@ function syncUpdateActionButton(info: UpdateCheckResult | null) {
   }
 }
 
+/** 清除更新检查的退避定时器，避免手动检查成功后残留重试把退避序列重置。 */
+function clearUpdateRetryTimer() {
+  if (updateRetryTimer !== null) {
+    window.clearTimeout(updateRetryTimer);
+    updateRetryTimer = null;
+  }
+}
+
+/** 按 15s → 60s → 180s 退避安排下一次静默更新检查，异常时也保持退避链。 */
+function scheduleUpdateRetry() {
+  if (updateRetryCount >= UPDATE_RETRY_DELAYS_MS.length) return;
+  const delay = UPDATE_RETRY_DELAYS_MS[updateRetryCount];
+  updateRetryCount += 1;
+  clearUpdateRetryTimer();
+  updateRetryTimer = window.setTimeout(() => {
+    updateRetryTimer = null;
+    void runCheckUpdates(true);
+  }, delay);
+}
+
 /** 检查 GitHub/Gitee 最新版本并在发现新版时弹出更新对话框。 */
 async function runCheckUpdates(silent = false) {
   const btn = $("btn-check-update-now") as HTMLButtonElement;
@@ -810,15 +852,13 @@ async function runCheckUpdates(silent = false) {
       syncUpdateActionButton(null);
       if (!silent) {
         showToast("err", res.error ?? "检查更新失败");
-      } else if (updateRetryCount < UPDATE_RETRY_DELAYS_MS.length) {
-        const delay = UPDATE_RETRY_DELAYS_MS[updateRetryCount];
-        updateRetryCount += 1;
-        if (updateRetryTimer !== null) window.clearTimeout(updateRetryTimer);
-        updateRetryTimer = window.setTimeout(() => void runCheckUpdates(true), delay);
+      } else {
+        scheduleUpdateRetry();
       }
       return;
     }
 
+    clearUpdateRetryTimer();
     updateRetryCount = 0;
     const info = res.data;
     latestUpdateInfo = info;
@@ -838,6 +878,7 @@ async function runCheckUpdates(silent = false) {
     }
   } catch {
     syncUpdateActionButton(latestUpdateInfo);
+    if (silent) scheduleUpdateRetry();
   }
 }
 
@@ -860,6 +901,7 @@ async function runPullUpdate() {
     modalBtn.textContent = "正在下载并更新…";
   }
 
+  let updateInProgress = false;
   try {
     const res = await pullUpdate(
       latestUpdateInfo.asset_download_url,
@@ -867,6 +909,7 @@ async function runPullUpdate() {
       true
     );
     if (res.ok && res.data) {
+      updateInProgress = true;
       document.getElementById("update-modal")?.classList.remove("open");
       const mb = (res.data.bytes_written / 1048576).toFixed(2);
       showToast(
@@ -882,10 +925,13 @@ async function runPullUpdate() {
       showToast("err", errMsg);
     }
   } finally {
-    syncUpdateActionButton(latestUpdateInfo);
-    if (modalBtn) {
-      modalBtn.disabled = false;
-      modalBtn.textContent = "立即更新";
+    // 下载成功后热替换流程已接管，保持按钮禁用，避免重复拉取。
+    if (!updateInProgress) {
+      syncUpdateActionButton(latestUpdateInfo);
+      if (modalBtn) {
+        modalBtn.disabled = false;
+        modalBtn.textContent = "立即更新";
+      }
     }
   }
 }
@@ -1116,7 +1162,6 @@ async function renderPluginManager() {
 async function loadSettingsUI() {
   currentSettings = await getSettings();
   setVal("set-theme", currentSettings.theme);
-  setVal("set-pp-tier", currentSettings.pp_tier || "auto");
   setVal("set-pp-device", currentSettings.pp_device || "auto");
   setVal("conv-p2w-pp-device", currentSettings.pp_device || "auto");
   void getHardwareProfile()
@@ -1293,11 +1338,11 @@ async function runTool(action: string) {
     const output = val("conv-p2w-output");
     if (!input || !output) return showToast("err", "请先选择源 PDF 文件");
     const selectedEngine = val("conv-p2w-engine") || "auto";
-    const use_ppstructure = (document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null)?.checked ?? false;
-    if (!use_ppstructure) {
+    const use_native_ocr = (document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null)?.checked ?? false;
+    if (!use_native_ocr) {
       const engLabel = selectedEngine === "word_com" ? "本机 Microsoft Word" : selectedEngine === "libreoffice" ? "LibreOffice" : "ONLYOFFICE x2t";
       const res = await runWithProgress("result-convert", `正在通过 ${engLabel} 转换为 Word 并执行无损版面修整…`, () =>
-        callIpc("cmd_pdf_to_docx", { input, output, engine: selectedEngine, use_ppstructure: false })
+        callIpc("cmd_pdf_to_docx", { input, output, engine: selectedEngine, use_native_ocr: false })
       );
       return showResult("result-convert", res.ok, res.ok ? "PDF 转 Word 完成" : (res.error ?? "执行失败"), res.data, output);
     }
@@ -1369,7 +1414,7 @@ async function runTool(action: string) {
       });
 
       const pp_device = (val("conv-p2w-pp-device") || currentSettings.pp_device || "auto") as "auto" | "gpu" | "cpu";
-      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: selectedEngine, use_ppstructure: true, pp_device });
+      const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: selectedEngine, use_native_ocr: true, pp_device });
       finished = true;
       if (sysTimer !== null) {
         window.clearInterval(sysTimer);
@@ -1585,20 +1630,39 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Action buttons (with re-entry guard and error recovery)
+  // Action buttons：按结果容器去重，避免同组任务并发互相覆盖进度与结果
   const runningActions = new Set<string>();
+  const actionResultBox: Record<string, string> = {
+    "pdf-merge": "result-pdf",
+    "pdf-split": "result-pdf",
+    "pdf-compress": "result-pdf",
+    "pdf-watermark": "result-pdf",
+    "pdf-searchable": "result-pdf",
+    "docx-replace": "result-word",
+    "docx-clean": "result-word",
+    "docx-slim": "result-word",
+    "docx-repair": "result-word",
+    "pdf-to-docx": "result-convert",
+    "pdf-to-images": "result-convert",
+    "pdf-to-md": "result-convert",
+    "image-ocr": "result-convert",
+    "ofd-to-pdf": "result-convert",
+    "batch-rename": "result-convert",
+    "batch-rename-exec": "result-convert",
+  };
   document.querySelectorAll<HTMLButtonElement>("[data-run]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const action = btn.dataset.run || "";
-      if (!action || runningActions.has(action)) return;
-      runningActions.add(action);
+      const guardKey = actionResultBox[action] || action;
+      if (!action || runningActions.has(guardKey)) return;
+      runningActions.add(guardKey);
       btn.disabled = true;
       try {
         await runTool(action);
       } catch (err) {
         showToast("err", `执行异常：${err instanceof Error ? err.message : String(err)}`);
       } finally {
-        runningActions.delete(action);
+        runningActions.delete(guardKey);
         btn.disabled = false;
       }
     });
@@ -1771,7 +1835,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     await loadHistoryUI();
   });
 
-  // Toggle PP-StructureV3 device row visibility on PDF -> Word panel
+  // 切换 PDF 转 Word 面板中原生 OCR 推理设备选择项的显示状态
   const usePpToggle = document.getElementById("conv-p2w-use-pp") as HTMLInputElement | null;
   const ppDevRow = document.getElementById("conv-p2w-device-row");
   if (usePpToggle && ppDevRow) {
@@ -1812,8 +1876,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     const enable_splash = ((document.getElementById("set-enable-splash") as HTMLInputElement | null)?.checked ?? true);
     const rawPluginDir = val("set-plugin-dir");
     const plugin_dir = rawPluginDir === (currentAppInfo?.default_plugin_dir || "") ? "" : rawPluginDir;
-    const rawPpTier = val("set-pp-tier") || "auto";
-    const pp_tier = (rawPpTier === "full" ? "full" : rawPpTier === "lite" ? "lite" : "auto") as "auto" | "lite" | "full";
     const rawPpDevice = val("set-pp-device") || "auto";
     const pp_device = (rawPpDevice === "gpu" ? "gpu" : rawPpDevice === "cpu" ? "cpu" : "auto") as "auto" | "gpu" | "cpu";
     const rawLogDir = val("set-log-dir");
@@ -1829,7 +1891,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       enable_splash,
       plugin_dir,
       log_dir,
-      pp_tier,
       pp_device,
     };
     setVal("conv-p2w-pp-device", pp_device);
@@ -1843,7 +1904,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
 
   $("btn-save-settings").addEventListener("click", () => void persistSettingsFromUI(false));
-  for (const id of ["set-theme", "set-close-action", "set-pp-tier", "set-pp-device", "set-enable-splash", "set-auto-update", "set-cn-mirror"]) {
+  for (const id of ["set-theme", "set-close-action", "set-pp-device", "set-enable-splash", "set-auto-update", "set-cn-mirror", "set-gitee-repo", "set-plugin-dir", "set-log-dir"]) {
     document.getElementById(id)?.addEventListener("change", () => void persistSettingsFromUI(true));
   }
 

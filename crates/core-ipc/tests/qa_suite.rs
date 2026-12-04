@@ -173,15 +173,15 @@ fn sec_03_xxe_entity_not_expanded_in_docx_replace() {
         rules: vec![("Hello".into(), "Hi".into())],
         use_regex: false,
     });
-    if res.ok && out_docx.exists() {
-        let mut archive = zip::ZipArchive::new(fs::File::open(&out_docx).unwrap()).unwrap();
-        let mut doc_xml = String::new();
-        std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
-        assert!(
-            !doc_xml.contains("root:x:0:0"),
-            "SECURITY VIOLATION: XXE expanded /etc/passwd!"
-        );
-    }
+    assert!(res.ok, "XXE 输入不应导致替换失败: {:?}", res.error);
+    assert!(out_docx.exists(), "XXE 输入仍应产出结果 DOCX");
+    let mut archive = zip::ZipArchive::new(fs::File::open(&out_docx).unwrap()).unwrap();
+    let mut doc_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+    assert!(
+        !doc_xml.contains("root:x:0:0"),
+        "SECURITY VIOLATION: XXE expanded /etc/passwd!"
+    );
 }
 
 #[test]

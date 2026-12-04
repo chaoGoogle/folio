@@ -416,6 +416,7 @@ jobs:
 
           token = os.environ["GITEE_TOKEN"]
           repo = os.environ["GITEE_REPO"].strip("/")
+          github_repo = os.environ.get("GITHUB_REPOSITORY", "chaoGoogle/folio")
           with open("apps/desktop/src-tauri/tauri.conf.json", "r", encoding="utf-8") as f:
               ver = json.load(f)["version"]
           tag = f"v{ver}"
@@ -458,7 +459,7 @@ jobs:
                       h.update(chunk)
               fsize = os.path.getsize(fpath)
               asset_url = (
-                  f"https://gh-proxy.com/https://github.com/chaoGoogle/folio/releases/download/{tag}/{fname}"
+                  f"https://gh-proxy.com/https://github.com/{github_repo}/releases/download/{tag}/{fname}"
                   if fsize > 95 * 1024 * 1024
                   else f"https://gitee.com/{repo}/releases/download/latest/{fname}"
               )

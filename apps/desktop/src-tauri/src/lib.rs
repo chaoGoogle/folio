@@ -1,5 +1,5 @@
 //! Folio 轻笺桌面端主入口与 Tauri IPC 命令层：
-//! - 负责本地配置/历史/日志读写、静默热替换自动更新、按需插件管理（ONLYOFFICE x2t 与飞桨 PP-StructureV3）
+//! - 负责本地配置/历史/日志读写、静默热替换自动更新、按需插件管理（ONLYOFFICE x2t 与原生 ONNX OCR）
 //! - 所有耗时文档处理均通过 spawn_blocking 在后台线程执行，不阻塞 UI 主线程
 
 mod plugins;
@@ -899,7 +899,7 @@ async fn cmd_get_system_usage() -> IpcResponse<plugins::SystemUsage> {
     blocking(|| IpcResponse::success(plugins::get_system_usage())).await
 }
 
-/// IPC 接口：返回本机硬件画像及推荐的飞桨模型档位。
+/// IPC 接口：返回本机硬件画像及原生 ONNX OCR 推理设备信息。
 #[tauri::command]
 async fn cmd_get_hardware_profile() -> IpcResponse<plugins::HardwareProfile> {
     blocking(|| IpcResponse::success(plugins::detect_hardware_profile())).await
@@ -1369,16 +1369,18 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
         let res = match plugins::run_native_ocr_pdf_to_markdown(&in_pb, &out_pb, &settings.pp_device, settings.use_cn_mirror, move |percent, message| {
             let _ = app_prog.emit("folio://convert-progress", serde_json::json!({ "percent": percent, "message": message }));
         }) {
-            Ok(s) => {
-                let md_text = std::fs::read_to_string(&out_pb).unwrap_or_default();
-                let char_cnt = md_text.chars().count();
-                IpcResponse::success(core_convert::PdfToMarkdownResult {
-                    markdown: md_text,
-                    total_pages: s.page_count,
-                    extracted_pages: s.page_count,
-                    char_count: char_cnt,
-                })
-            }
+            Ok(s) => match std::fs::read_to_string(&out_pb) {
+                Ok(md_text) => {
+                    let char_cnt = md_text.chars().count();
+                    IpcResponse::success(core_convert::PdfToMarkdownResult {
+                        markdown: md_text,
+                        total_pages: s.page_count,
+                        extracted_pages: s.page_count,
+                        char_count: char_cnt,
+                    })
+                }
+                Err(e) => IpcResponse::fail(format!("读取原生 OCR 导出的 Markdown 文件失败: {}", e)),
+            },
             Err(e) => IpcResponse::fail(e),
         };
         let summary = res
@@ -1392,23 +1394,23 @@ async fn cmd_pdf_to_markdown(app: tauri::AppHandle, req: PdfToMarkdownCmdReq) ->
     .await
 }
 
-/// PDF 转 Word 命令请求参数（支持开始前直接选择是否开启飞桨全流程深度恢复）
+/// PDF 转 Word 命令请求参数（支持开始前直接选择是否开启原生 OCR 深度优化）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfToDocxCmdReq {
     pub input: String,
     pub output: String,
     #[serde(default)]
     pub engine: Option<String>,
-    /// 为 true 时直接全程启用飞桨 PP-StructureV3 深度排版与 OCR 恢复；否则使用 ONLYOFFICE x2t
+    /// 为 true 时启用深度优化：先 x2t 主转换 + 质检，仅在扫描件/乱码/缺字时触发原生 ONNX OCR；否则仅走主引擎
     #[serde(default)]
-    pub use_ppstructure: bool,
-    /// 推理计算设备偏好："auto"（优先 NVIDIA GPU）| "gpu"（强制 NVIDIA CUDA）| "cpu"（仅 CPU）
+    pub use_native_ocr: bool,
+    /// 推理计算设备偏好："auto"（优先 DirectML GPU）| "gpu"（强制 DirectML）| "cpu"（仅 CPU）
     #[serde(default)]
     pub pp_device: Option<String>,
 }
 
 /// PDF 转 Word 统一入口：
-/// - 若用户开启了「飞桨 PP-StructureV3 深度排版」，则直接全程走飞桨（按硬件自动分档：轻量/全量模型）
+/// - 若用户开启深度优化，则先走 x2t 主转换 + 无损版面修整 + 质检，仅在扫描件/乱码/缺字时触发原生 ONNX OCR
 /// - 若未开启，则走 ONLYOFFICE x2t 主引擎极速转换（离线时回退 Word / LibreOffice / 纯 Rust）
 /// - 两条路径完成后均自动执行纯 Rust Folio 质量体检
 #[tauri::command]
@@ -1425,7 +1427,7 @@ async fn cmd_pdf_to_docx(
         let out_pb = PathBuf::from(&req.output);
 
         // 路径 A：先走 ONLYOFFICE x2t 高保真主转换 + 质量体检；仅当检测到扫描件/图片型/乱码/缺字时才调用原生 ONNX OCR 深度优化
-        if req.use_ppstructure {
+        if req.use_native_ocr {
             let _ = app.emit(
                 "folio://convert-progress",
                 serde_json::json!({ "percent": 12, "message": "第 1 步：正在通过 ONLYOFFICE x2t 执行高保真主转换（保留原排版与真实表格）…" }),

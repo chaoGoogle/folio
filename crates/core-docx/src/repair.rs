@@ -299,6 +299,11 @@ fn try_validate_image(data: &[u8], name: &str) -> Option<SalvagedImage> {
         .and_then(|s| s.to_str())
         .unwrap_or("png")
         .to_ascii_lowercase();
+    // 扩展名来自待修复文档的 ZIP 条目名，会被直接拼进 OOXML 属性。
+    // 限制为纯字母数字，避免 `Extension="..."` / `Target="..."` 属性注入。
+    if ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
     Some(SalvagedImage {
         ext,
         bytes: data.to_vec(),
