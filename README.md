@@ -1,8 +1,8 @@
 # Folio 轻笺
 
-> 纯本地离线 Windows 64-bit Word（`.docx`）与 PDF 桌面工具箱 · **Tauri 2.0 + Bun 原生 TypeScript 无框架 + Rust 微内核**（`com.folio.desktop`，当前版本 v0.8.5）
+> 纯本地离线 Windows 64-bit Word（`.docx`）与 PDF 桌面工具箱 · **Tauri 2.0 + Bun 原生 TypeScript 无框架 + Rust 微内核**（`com.folio.desktop`，当前版本 v0.8.6）
 
-## 核心架构与特性（v0.8.5）
+## 核心架构与特性（v0.8.6）
 
 - **极简微内核安装包（~2.8 MB）**：主安装程序绝不捆绑重型外部引擎，0 ms 异步秒开；所有引擎均为启动后按需下载至可自定义的插件目录（默认 `%LOCALAPPDATA%\Folio\plugins`），支持校验、重下与一键删除释放空间，按钮内嵌实时字节进度条。
 - **三层文档转换与质检体系**（已彻底移除 Python / 飞桨 / Pdfium / pdf2docx）：
