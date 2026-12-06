@@ -299,12 +299,18 @@ pub fn read_recent_logs(max_lines: usize) -> String {
         Ok(_) => {
             let content = String::from_utf8_lossy(&buf);
             let mut lines: Vec<&str> = content.lines().collect();
-            // 若从文件尾部截断读取，丢弃首行残缺片段，防止切在 UTF-8 中文字符中间出现乱码
-            if truncated && lines.len() > 1 {
+            // 若从文件尾部截断读取且 seek 偏移落在行中间，首行是残缺片段（含 UTF-8 截断乱码）需丢弃；
+            // 窗口恰好从行首开始时（content 以 \n 开头）保留首行，避免误丢一条完整行。
+            if truncated && !content.starts_with('\n') && !lines.is_empty() {
                 lines.remove(0);
             }
             let start = lines.len().saturating_sub(max_lines);
-            lines[start..].join("\n")
+            let joined = lines[start..].join("\n");
+            if joined.trim().is_empty() {
+                "暂无运行日志。".to_string()
+            } else {
+                joined
+            }
         }
         Err(e) => format!("读取日志失败: {}", e),
     }

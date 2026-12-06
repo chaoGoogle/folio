@@ -960,7 +960,12 @@ async function runPullUpdate() {
 /** 加载并渲染本地历史转换记录列表。 */
 async function loadHistoryUI() {
   const list = $("history-list");
-  const records = await getHistory();
+  let records: Awaited<ReturnType<typeof getHistory>> = [];
+  try {
+    records = await getHistory();
+  } catch {
+    // IPC 异常时降级为空列表，避免未捕获 rejection 中断历史页渲染
+  }
   list.innerHTML = "";
   if (records.length === 0) {
     list.innerHTML = `<div class="field-hint" style="padding:20px 0;text-align:center;">暂无转换记录，执行任意 PDF / Word / 转换任务后将自动保存在本地。</div>`;
@@ -1051,19 +1056,24 @@ function applyPluginProgressToDOM(ev: PluginProgressEvent) {
 async function ensurePluginProgressListener() {
   if (pluginProgressSubscribed) return;
   pluginProgressSubscribed = true;
-  await subscribePluginProgress((ev: PluginProgressEvent) => {
-    if (ev.phase === "done") {
-      activePluginDownloads.delete(ev.id);
-      applyPluginProgressToDOM(ev);
-      const settingsEl = document.getElementById("section-settings");
-      if (settingsEl && !settingsEl.classList.contains("hidden")) {
-        void renderPluginManager();
+  try {
+    await subscribePluginProgress((ev: PluginProgressEvent) => {
+      if (ev.phase === "done") {
+        activePluginDownloads.delete(ev.id);
+        applyPluginProgressToDOM(ev);
+        const settingsEl = document.getElementById("section-settings");
+        if (settingsEl && !settingsEl.classList.contains("hidden")) {
+          void renderPluginManager();
+        }
+        return;
       }
-      return;
-    }
-    activePluginDownloads.set(ev.id, ev);
-    applyPluginProgressToDOM(ev);
-  });
+      activePluginDownloads.set(ev.id, ev);
+      applyPluginProgressToDOM(ev);
+    });
+  } catch {
+    // 订阅失败时复位标志，让下一次 renderPluginManager 能重新订阅（避免进度条静默失效）
+    pluginProgressSubscribed = false;
+  }
 }
 
 let pluginRenderSeq = 0;
@@ -1207,7 +1217,11 @@ async function loadSettingsUI() {
   { const _el = document.getElementById("set-auto-update") as HTMLInputElement | null; if (_el) _el.checked = currentSettings.auto_check_updates; }
   $("set-logs-dir").textContent = `当前日志目录：${activeLogDir}`;
   await renderPluginManager();
-  $("log-viewer").textContent = await getRecentLogs(120);
+  try {
+    $("log-viewer").textContent = await getRecentLogs(120);
+  } catch {
+    $("log-viewer").textContent = "暂无日志";
+  }
 }
 
 /** 同一时刻仅允许一个任务订阅全局进度事件：convert/plugin 事件为全局广播且无任务标识，
@@ -1274,7 +1288,9 @@ async function runWithLiveProgress<T>(
     return await fn();
   } finally {
     finished = true;
-    liveProgressOwnerActive = false;
+    // 仅订阅所有者复位标志：非 owner 任务先结束时不能提前释放互斥，
+    // 否则 owner 仍在运行的新任务会再次订阅，两个监听同时收全局事件串台。
+    if (ownsLiveProgress) liveProgressOwnerActive = false;
     if (unlistenConv) unlistenConv();
     if (unlistenDl) unlistenDl();
   }
@@ -1494,7 +1510,7 @@ async function runTool(action: string) {
       return showResult("result-convert", false, `PDF 深度转换调用异常：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       finished = true;
-      liveProgressOwnerActive = false;
+      if (ownsLiveProgress) liveProgressOwnerActive = false;
       if (sysTimer !== null) window.clearInterval(sysTimer);
       if (unlistenConv) unlistenConv();
       if (unlistenDl) unlistenDl();
@@ -2025,11 +2041,19 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Instant UI init (no blocking subprocess or network)
   renderEngineCards(null, null);
-  currentAppInfo = await getAppInfo();
-  $("sidebar-version").textContent = `v${currentAppInfo.version}`;
-  $("upd-current").textContent = `v${currentAppInfo.version}`;
+  try {
+    currentAppInfo = await getAppInfo();
+    $("sidebar-version").textContent = `v${currentAppInfo.version}`;
+    $("upd-current").textContent = `v${currentAppInfo.version}`;
+  } catch {
+    // IPC 异常：保留 HTML 静态版本号，不阻断后续主题/splash/onboarding 初始化
+  }
 
-  currentSettings = await getSettings();
+  try {
+    currentSettings = await getSettings();
+  } catch {
+    // IPC 异常：沿用顶部默认设置，主题按默认浅色渲染
+  }
   applyTheme(currentSettings.theme);
 
   if (currentSettings.enable_splash !== false) {
@@ -2161,9 +2185,20 @@ function initCustomSelects() {
 
   const replayBtn = document.getElementById("btn-replay-splash");
   if (replayBtn) {
+    let replayDismissTimer: number | null = null;
+    let replayClickHandler: (() => void) | null = null;
     replayBtn.addEventListener("click", () => {
       const el = document.getElementById("first-launch-splash");
       if (!el) return;
+      // 重放前清掉上一轮的自动收起定时器与点击监听，避免旧定时器提前淡出新一轮动画
+      if (replayDismissTimer !== null) {
+        window.clearTimeout(replayDismissTimer);
+        replayDismissTimer = null;
+      }
+      if (replayClickHandler) {
+        el.removeEventListener("click", replayClickHandler);
+        replayClickHandler = null;
+      }
       el.classList.remove("hidden", "fade-out");
       const card = el.querySelector(".splash-card");
       if (card && card.parentNode) {
@@ -2171,11 +2206,16 @@ function initCustomSelects() {
         card.parentNode.replaceChild(clone, card);
       }
       const dismiss = () => {
+        if (replayDismissTimer !== null) {
+          window.clearTimeout(replayDismissTimer);
+          replayDismissTimer = null;
+        }
         el.classList.add("fade-out");
         window.setTimeout(() => el.classList.add("hidden"), 560);
       };
+      replayClickHandler = dismiss;
       el.addEventListener("click", dismiss, { once: true });
-      window.setTimeout(dismiss, 2100);
+      replayDismissTimer = window.setTimeout(dismiss, 2100);
     });
   }
 }

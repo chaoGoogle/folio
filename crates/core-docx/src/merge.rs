@@ -345,9 +345,25 @@ fn inject_fragments_into_body(doc_xml: &[u8], fragments: &[Vec<u8>]) -> Result<V
         .join("");
 
     // Insert right before the final <w:sectPr inside </w:body>, or before </w:body> if none exists.
-    let body_end = doc_str
-        .rfind("</w:body>")
-        .ok_or_else(|| DocxError::InvalidDocx("missing </w:body> closing tag".to_string()))?;
+    let body_end = match doc_str.rfind("</w:body>") {
+        Some(pos) => pos,
+        // 自闭合 <w:body/>（空 body）：展开为成对标签并注入 fragments，避免直接报错。
+        None => match doc_str.rfind("<w:body/>") {
+            Some(sc) => {
+                let tag_end = sc + "<w:body/>".len();
+                let mut out = String::with_capacity(doc_str.len() + combined.len() + 24);
+                out.push_str(&doc_str[..sc]);
+                out.push_str("<w:body>");
+                out.push_str(&combined);
+                out.push_str("</w:body>");
+                out.push_str(&doc_str[tag_end..]);
+                return Ok(out.into_bytes());
+            }
+            None => {
+                return Err(DocxError::InvalidDocx("missing </w:body> closing tag".to_string()));
+            }
+        },
+    };
 
     let before_body_end = doc_str[..body_end].trim_end();
     let insert_pos = if before_body_end.ends_with("</w:sectPr>") || before_body_end.ends_with("/>") {
@@ -377,9 +393,6 @@ fn append_relationships(
     new_rels: &[(String, String, String)],
 ) -> Result<Vec<u8>> {
     let mut xml_str = String::from_utf8(rels_xml.to_vec())?;
-    let close_pos = xml_str
-        .rfind("</Relationships>")
-        .ok_or_else(|| DocxError::InvalidDocx("missing </Relationships> tag".to_string()))?;
 
     let mut addition = String::new();
     for (id, rel_type, target) in new_rels {
@@ -387,6 +400,30 @@ fn append_relationships(
             r#"<Relationship Id="{id}" Type="{rel_type}" Target="{target}"/>"#
         ));
     }
+
+    let close_pos = match xml_str.rfind("</Relationships>") {
+        Some(pos) => pos,
+        // 自闭合 <Relationships .../>（无子关系）：把 "/>" 替换为 ">" + 新关系 + 闭合标签。
+        None => match xml_str.rfind("<Relationships") {
+            Some(open) => {
+                let Some(rel) = xml_str[open..].find("/>") else {
+                    return Err(DocxError::InvalidDocx(
+                        "missing </Relationships> tag".to_string(),
+                    ));
+                };
+                let slash_at = open + rel;
+                xml_str.replace_range(
+                    slash_at..slash_at + 2,
+                    &format!(">{addition}</Relationships>"),
+                );
+                return Ok(xml_str.into_bytes());
+            }
+            None => {
+                return Err(DocxError::InvalidDocx("missing </Relationships> tag".to_string()));
+            }
+        },
+    };
+
     xml_str.insert_str(close_pos, &addition);
     Ok(xml_str.into_bytes())
 }

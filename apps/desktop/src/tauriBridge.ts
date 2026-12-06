@@ -158,20 +158,32 @@ export async function saveSettings(settings: AppSettings): Promise<IpcResponse<A
     }
     return { ok: true, data: settings, error: null };
   }
-  return invoke<IpcResponse<AppSettings>>("cmd_save_settings", { settings });
+  try {
+    return await invoke<IpcResponse<AppSettings>>("cmd_save_settings", { settings });
+  } catch (err) {
+    return { ok: false, data: settings, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** 读取本地转换历史记录列表。 */
 export async function getHistory(): Promise<ConversionRecord[]> {
   if (!isTauriRuntime()) return [];
-  const res = await invoke<IpcResponse<ConversionRecord[]>>("cmd_get_history");
-  return res.data ?? [];
+  try {
+    const res = await invoke<IpcResponse<ConversionRecord[]>>("cmd_get_history");
+    return res.data ?? [];
+  } catch {
+    return [];
+  }
 }
 
 /** 清空本地转换历史记录。 */
 export async function clearHistory(): Promise<IpcResponse<boolean>> {
   if (!isTauriRuntime()) return { ok: true, data: true, error: null };
-  return invoke<IpcResponse<boolean>>("cmd_clear_history");
+  try {
+    return await invoke<IpcResponse<boolean>>("cmd_clear_history");
+  } catch (err) {
+    return { ok: false, data: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** 读取最近若干行本地运行日志内容。 */
@@ -307,8 +319,12 @@ export async function getPluginStatus(): Promise<PluginStatus[]> {
       },
     ];
   }
-  const res = await invoke<IpcResponse<PluginStatus[]>>("cmd_plugin_status");
-  return res.data ?? [];
+  try {
+    const res = await invoke<IpcResponse<PluginStatus[]>>("cmd_plugin_status");
+    return res.data ?? [];
+  } catch {
+    return [];
+  }
 }
 
 /** 校验指定按需插件的核心文件与模型权重完整性。 */
@@ -333,7 +349,11 @@ export async function verifyPlugin(id: string): Promise<IpcResponse<PluginStatus
       error: null,
     };
   }
-  return invoke<IpcResponse<PluginStatus>>("cmd_verify_plugin", { id });
+  try {
+    return await invoke<IpcResponse<PluginStatus>>("cmd_verify_plugin", { id });
+  } catch (err) {
+    return { ok: false, data: null, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** 按需下载、解压并校验指定扩展插件。 */
@@ -373,7 +393,11 @@ export async function checkForUpdates(): Promise<IpcResponse<UpdateCheckResult>>
       error: null,
     };
   }
-  return invoke<IpcResponse<UpdateCheckResult>>("cmd_check_for_updates");
+  try {
+    return await invoke<IpcResponse<UpdateCheckResult>>("cmd_check_for_updates");
+  } catch (err) {
+    return { ok: false, data: null, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** 请求后端下载更新包并启动静默安装或原地热替换。 */
@@ -389,9 +413,13 @@ export async function pullUpdate(
       error: "请在桌面客户端中使用一键拉取并安装更新。",
     };
   }
-  return invoke<IpcResponse<PullUpdateResult>>("cmd_pull_update", {
-    req: { download_url, file_name, launch_after_download },
-  });
+  try {
+    return await invoke<IpcResponse<PullUpdateResult>>("cmd_pull_update", {
+      req: { download_url, file_name, launch_after_download },
+    });
+  } catch (err) {
+    return { ok: false, data: null, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** 统一调用后端 Tauri IPC 命令并处理非桌面环境的降级返回。 */

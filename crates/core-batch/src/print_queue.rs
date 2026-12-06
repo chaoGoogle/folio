@@ -279,10 +279,19 @@ fn build_windows_print_command(
     n_up: u32,
 ) -> String {
     let escaped_path = file_path.to_string_lossy().replace('\'', "''");
-    let escaped_printer = printer_name.replace('\'', "''");
-    format!(
-        "powershell -NoProfile -Command \"for ($i=0; $i -lt {copies}; $i++) {{ Start-Process -FilePath '{escaped_path}' -Verb PrintTo -ArgumentList '\"{escaped_printer}\"' -Wait }}\" # n-up={n_up}"
-    )
+    // 与 dispatch_windows_print_job 保持一致：默认打印机用裸 -Verb Print（不传打印机名），
+    // 否则预览串会显示一台名为 DEFAULT_PRINTER 的打印机，与实际派发的命令不符。
+    let body = if printer_name == "DEFAULT_PRINTER" {
+        format!(
+            "for ($i=0; $i -lt {copies}; $i++) {{ Start-Process -FilePath '{escaped_path}' -Verb Print -Wait }}"
+        )
+    } else {
+        let escaped_printer = printer_name.replace('"', "").replace('\'', "''");
+        format!(
+            "for ($i=0; $i -lt {copies}; $i++) {{ Start-Process -FilePath '{escaped_path}' -Verb PrintTo -ArgumentList '\"{escaped_printer}\"' -Wait }}"
+        )
+    };
+    format!("{body} # n-up={n_up}")
 }
 
 /// 计算 `order checksum`（所属模块：`print_queue`）。

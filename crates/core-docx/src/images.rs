@@ -99,6 +99,7 @@ pub fn remove_docx_images(input: &Path, output: &Path) -> Result<RemoveImagesRep
                 rel_type.to_ascii_lowercase().ends_with("/image")
                     || target.starts_with("media/")
                     || target.starts_with("../media/")
+                    || target.starts_with("/word/media/")
             })?;
             removed_relationships += removed_ids.len();
             archive.set(rels_part, cleaned);

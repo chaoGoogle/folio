@@ -174,9 +174,26 @@ fn sanitize_filename(raw: &str) -> String {
             }
         })
         .collect();
-    if cleaned.trim().is_empty() {
+    // Windows 文件系统会剥离尾随的点/空格，先 trim 保证报告路径与磁盘文件名一致。
+    let trimmed = cleaned.trim_end_matches(|c| c == '.' || c == ' ');
+    let base = if trimmed.trim().is_empty() {
         "output".to_string()
     } else {
-        cleaned
+        trimmed.to_string()
+    };
+    // CON/PRN/AUX/NUL/COM1-9/LPT1-9 为保留设备名：无论是否带扩展名都命中设备而非磁盘，
+    // 追加 "_" 规避（如 "CON" -> "CON_"、"con.docx" -> "con_.docx"）。
+    const RESERVED: &[&str] = &[
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+        "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let (stem_part, ext_part) = match base.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_ascii_lowercase(), format!(".{e}")),
+        _ => (base.to_ascii_lowercase(), String::new()),
+    };
+    if RESERVED.contains(&stem_part.as_str()) {
+        format!("{stem_part}_{ext_part}")
+    } else {
+        base
     }
 }
