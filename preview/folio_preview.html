@@ -1,0 +1,2874 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>轻笺 Folio · 本地离线 Word / PDF 工具</title>
+  <style>:root {
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-hover: #f1f5f9;
+  --border: #e5eaf2;
+  --border-strong: #d4dce8;
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-border: #bfdbfe;
+  --success: #059669;
+  --success-soft: #ecfdf5;
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 20px 48px rgba(15, 23, 42, 0.14);
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --font-sans: "PingFang SC", "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0b101b;
+  --surface: #121929;
+  --surface-subtle: #172033;
+  --surface-hover: #1d283f;
+  --border: #233049;
+  --border-strong: #324262;
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.35);
+  --success: #34d399;
+  --success-soft: rgba(16, 185, 129, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.55);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 256px 1fr;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* Sidebar */
+.sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 24px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow-y: auto;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px;
+}
+
+.brand-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+  flex-shrink: 0;
+}
+
+.brand-meta {
+  min-width: 0;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.brand-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 0 12px 6px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  text-align: left;
+  width: 100%;
+}
+
+.nav-item:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+
+.nav-item svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.version-pill {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  white-space: nowrap;
+}
+
+.update-badge.has-new {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+}
+
+.btn-danger {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.28);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(220, 38, 38, 0.36);
+  transform: translateY(-1px);
+}
+
+.btn-danger-outline {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: rgba(220, 38, 38, 0.28);
+}
+
+.sidebar-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Main Workspace */
+.main {
+  overflow-y: auto;
+  padding: 32px 44px 48px;
+}
+
+.main-inner {
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.page-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.page-desc {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  font-family: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.07);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #1d4ed8 0%, #4338ca 100%);
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.34);
+  transform: translateY(-1px);
+}
+
+.btn-soft {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.btn-soft:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.btn-sm {
+  padding: 7px 12px;
+  font-size: 12.5px;
+  border-radius: 9px;
+}
+
+.sidebar-bottom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-item-compact {
+  padding: 8px 12px;
+  font-size: 13px;
+  border-radius: 10px;
+  flex: 1;
+}
+
+.btn-grow {
+  flex: 1;
+}
+
+/* Cards & Grids */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  box-shadow: var(--shadow-sm);
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.feature-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  text-align: left;
+  box-shadow: var(--shadow-sm);
+}
+
+.feature-card:hover {
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
+}
+
+.feature-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.feature-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.feature-desc {
+  font-size: 13.5px;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.feature-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.tag {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+/* Dropzone */
+.dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  padding: 22px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.dropzone:hover,
+.dropzone.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dropzone-info {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.dropzone-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dropzone-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dropzone-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* Input with browse button */
+.input-group {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.input-group .input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Segmented Tabs */
+.tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+.tab-btn {
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+}
+
+.tab-btn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.tab-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+/* Forms */
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.field-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.input,
+.textarea,
+.select {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 13.5px;
+  font-family: inherit;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input:focus,
+.textarea:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.textarea {
+  min-height: 86px;
+  resize: none;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Output Banner */
+.result-box {
+  margin-top: 20px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 13.5px;
+  display: none;
+}
+
+.result-box.show {
+  display: block;
+}
+
+.result-box.ok {
+  background: var(--success-soft);
+  border-color: rgba(5, 150, 105, 0.3);
+  color: var(--text);
+}
+
+.result-box.err {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.3);
+  color: var(--danger);
+}
+
+.result-pre {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Engine List */
+.engine-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.engine-item {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.engine-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-weight: 600;
+  font-size: 13.5px;
+  gap: 6px 8px;
+}
+
+.engine-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Update Panel */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 100;
+}
+
+.modal-backdrop.open {
+  display: flex;
+}
+
+.modal {
+  width: 100%;
+  max-width: 540px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modal-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.update-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.meta-tile {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.meta-tile-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.meta-tile-val {
+  font-size: 16px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.release-notes {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Single-screen Home Layout (full balanced fill, no empty gap, no vertical scroll) */
+.main.home-fit {
+  overflow-y: hidden;
+  padding: 24px 36px 24px;
+  display: flex;
+  flex-direction: column;
+}
+
+.main.home-fit .main-inner {
+  gap: 18px;
+  height: 100%;
+  width: 100%;
+  max-width: 960px;
+}
+
+.main.home-fit .topbar {
+  gap: 6px;
+}
+
+.main.home-fit .page-title {
+  font-size: 22px;
+}
+
+.main.home-fit .page-desc {
+  font-size: 13px;
+  margin-top: 2px;
+}
+
+.main.home-fit #section-home {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 16px;
+}
+
+.main.home-fit .grid-2 {
+  gap: 14px;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  height: 100%;
+}
+
+.main.home-fit .feature-card {
+  padding: 20px 22px;
+  gap: 10px;
+  height: 100%;
+  justify-content: center;
+}
+
+.main.home-fit .feature-icon {
+  width: 38px;
+  height: 38px;
+}
+
+.main.home-fit .feature-title {
+  font-size: 15.5px;
+}
+
+.main.home-fit .feature-desc {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.main.home-fit .card {
+  padding: 16px 20px;
+}
+
+.main.home-fit .engine-item {
+  padding: 11px 14px;
+}
+
+.main.home-fit .engine-detail {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-height: 700px) {
+  .main.home-fit {
+    padding: 16px 24px;
+  }
+  .main.home-fit .main-inner {
+    gap: 12px;
+  }
+  .main.home-fit #section-home {
+    gap: 12px;
+  }
+  .main.home-fit .feature-card {
+    padding: 14px 16px;
+    gap: 6px;
+  }
+  .main.home-fit .card {
+    padding: 12px 16px;
+  }
+  .main.home-fit .engine-item {
+    padding: 8px 10px;
+  }
+}
+
+/* History & Settings */
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.history-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.history-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.history-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.history-time {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.history-path {
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.history-badge-ok {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.history-badge-err {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.setting-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.setting-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setting-label {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.setting-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.log-viewer {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+/* First-Launch Welcome Splash Animation */
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: radial-gradient(circle at 30% 20%, rgba(37, 99, 235, 0.16), transparent 55%), var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+  transition: opacity 0.45s ease;
+}
+
+.splash-overlay.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.splash-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+  animation: folioSplashIn 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.splash-logo {
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 18px 42px rgba(37, 99, 235, 0.35);
+}
+
+.splash-title {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.splash-sub {
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.splash-bar {
+  width: 180px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.splash-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2563eb, #4f46e5);
+  border-radius: 999px;
+  animation: folioSplashBar 1.6s ease forwards;
+}
+
+@keyframes folioSplashIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes folioSplashBar {
+  from { width: 0%; }
+  to { width: 100%; }
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+  .sidebar {
+    display: none;
+  }
+  .main {
+    padding: 24px 20px;
+  }
+  .grid-2,
+  .form-row,
+  .engine-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Modern Pill Toggle Switch (开合拨动开关) */
+.toggle-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  user-select: none;
+}
+.toggle-switch input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+}
+.toggle-track {
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  border: 1px solid transparent;
+  position: relative;
+  transition: background-color 0.22s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s ease;
+  display: inline-block;
+}
+.toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.22);
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.toggle-switch:hover .toggle-track {
+  filter: brightness(0.95);
+}
+.toggle-switch input[type="checkbox"]:checked + .toggle-track {
+  background: var(--accent);
+}
+.toggle-switch input[type="checkbox"]:checked + .toggle-track .toggle-thumb {
+  transform: translateX(20px);
+}
+.toggle-switch input[type="checkbox"]:focus-visible + .toggle-track {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+
+/* Enhanced First-Launch Welcome Splash Animation */
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background:
+    radial-gradient(circle at 28% 24%, rgba(37, 99, 235, 0.22), transparent 48%),
+    radial-gradient(circle at 74% 76%, rgba(79, 70, 229, 0.18), transparent 52%),
+    var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+  backdrop-filter: blur(12px);
+  transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), filter 0.55s ease;
+}
+.splash-overlay.fade-out {
+  opacity: 0;
+  transform: scale(1.04);
+  filter: blur(8px);
+  pointer-events: none;
+}
+.splash-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+  animation: folioCardFloatIn 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-logo {
+  position: relative;
+  width: 80px;
+  height: 80px;
+  border-radius: 24px;
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 55%, #7c3aed 100%);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 22px 48px rgba(37, 99, 235, 0.38), inset 0 1px 1px rgba(255, 255, 255, 0.35);
+  animation: folioLogoPop 0.8s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.splash-logo::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 30px;
+  border: 2px solid rgba(59, 130, 246, 0.38);
+  animation: folioPulseRing 1.7s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+.splash-title {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  animation: folioTextRise 0.65s 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-sub {
+  font-size: 14.5px;
+  color: var(--text-secondary);
+  animation: folioTextRise 0.65s 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-bar {
+  width: 210px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-top: 8px;
+  animation: folioTextRise 0.55s 0.36s ease both;
+}
+.splash-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2563eb, #6366f1, #38bdf8);
+  background-size: 200% 100%;
+  border-radius: 999px;
+  animation: folioSplashBar 1.85s cubic-bezier(0.4, 0, 0.2, 1) forwards, folioShimmer 1.2s linear infinite;
+}
+@keyframes folioCardFloatIn {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes folioLogoPop {
+  0% { opacity: 0; transform: scale(0.6) rotate(-10deg); }
+  65% { opacity: 1; transform: scale(1.06) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes folioPulseRing {
+  0% { opacity: 0.75; transform: scale(0.94); }
+  100% { opacity: 0; transform: scale(1.26); }
+}
+@keyframes folioTextRise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes folioShimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+
+/* === ZERO-NATIVE-UI DESIGN SYSTEM: Custom Scrollbars & Custom Dropdowns === */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.38) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.62);
+}
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+:root[data-theme="dark"] *::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+}
+:root[data-theme="dark"] *::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+/* Hide ugly native number input spin buttons */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+/* Custom Bespoke Select Dropdown */
+.folio-select {
+  position: relative;
+  display: inline-block;
+  min-width: 170px;
+}
+.folio-select select {
+  display: none !important;
+}
+.folio-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  text-align: left;
+}
+.folio-select-trigger:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-border);
+}
+.folio-select.open .folio-select-trigger {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.folio-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folio-select-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease;
+}
+.folio-select.open .folio-select-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.folio-select-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  min-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 5px;
+  box-shadow: var(--shadow-lg);
+  z-index: 90;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.folio-select.open .folio-select-menu {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+.folio-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.folio-select-option:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.folio-select-option.selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.folio-select-check {
+  width: 15px;
+  height: 15px;
+  opacity: 0;
+  flex-shrink: 0;
+}
+.folio-select-option.selected .folio-select-check {
+  opacity: 1;
+}
+
+/* Task & Engine Scan Animated Progress Bar */
+.task-progress {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.task-progress-pct {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.task-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.task-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb, #6366f1, #38bdf8);
+  background-size: 200% 100%;
+  transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+  animation: folioProgressFlow 1.2s linear infinite;
+}
+.task-progress-fill.done {
+  background: linear-gradient(90deg, #059669, #10b981);
+  animation: none;
+}
+.task-progress-fill.fail {
+  background: var(--danger);
+  animation: none;
+}
+@keyframes folioProgressFlow {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+/* Human-readable Result Summary (Zero Raw JSON) */
+.result-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.result-meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.result-chip {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.result-path-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.result-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+/* Bespoke Zero-Native Draggable Range Slider */
+.slider-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.slider-value-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.folio-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  min-height: 41px;
+}
+.slider-bound {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  flex-shrink: 0;
+}
+.folio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--slider-pct, 30%), var(--border-strong) var(--slider-pct, 30%), var(--border-strong) 100%);
+  outline: none;
+  cursor: pointer;
+}
+.folio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.32);
+  cursor: grab;
+  transition: transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.14s ease;
+}
+.folio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 5px var(--accent-soft), 0 3px 10px rgba(37, 99, 235, 0.36);
+}
+.folio-slider::-webkit-slider-thumb:active {
+  cursor: grabbing;
+  transform: scale(1.06);
+}
+.folio-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.32);
+  cursor: grab;
+}
+
+/* Sidebar compact version row (replaces old sidebar update card) */
+.sidebar-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  margin-bottom: 8px;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.sidebar-version-row:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+/* Post-install Onboarding Modal */
+.onboarding-modal-card {
+  max-width: 560px;
+}
+.onboarding-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.onboarding-intro {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+.onboarding-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.onboarding-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.onboarding-step.active {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.onboarding-step.done .onboarding-step-num {
+  background: var(--success);
+  color: #ffffff;
+}
+.onboarding-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.onboarding-step-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.onboarding-step-desc {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* Top Floating Toast Notifications (Home & Settings feedback) */
+.folio-toast-container {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  width: min(520px, calc(100vw - 32px));
+}
+.folio-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 18px;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  max-width: 100%;
+  animation: folioToastIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.folio-toast.hide {
+  animation: folioToastOut 0.22s ease forwards;
+}
+.folio-toast-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.folio-toast.ok {
+  border-color: rgba(5, 150, 105, 0.35);
+}
+.folio-toast.ok .folio-toast-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 4px var(--success-soft);
+}
+.folio-toast.err {
+  border-color: rgba(220, 38, 38, 0.38);
+}
+.folio-toast.err .folio-toast-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 4px var(--danger-soft);
+}
+.folio-toast.info {
+  border-color: var(--accent-border);
+}
+.folio-toast.info .folio-toast-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+@keyframes folioToastIn {
+  from { opacity: 0; transform: translateY(-14px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes folioToastOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(-10px) scale(0.97); }
+}
+
+/* Embedded progress bar inside plugin download button */
+.btn-prog {
+  position: relative;
+  overflow: hidden;
+  min-width: 112px;
+  isolation: isolate;
+}
+.btn-prog .btn-prog-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.28);
+  transition: width 0.16s ease-out;
+  z-index: 0;
+  pointer-events: none;
+}
+.btn-prog .btn-prog-label {
+  position: relative;
+  z-index: 1;
+}
+
+/* Folio Quality Inspection Card inside result box */
+.quality-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.quality-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.quality-score {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.quality-score.good { background: rgba(16, 185, 129, 0.14); color: var(--success); }
+.quality-score.warn { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.quality-score.bad  { background: rgba(239, 68, 68, 0.15); color: var(--danger); }
+.quality-issues {
+  margin: 6px 0 0 0;
+  padding-left: 16px;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+.quality-ok-note {
+  margin-top: 4px;
+  color: var(--success);
+  font-size: 12px;
+}
+</style>
+</head>
+<body>
+  <div class="folio-toast-container" id="folio-toast-container" aria-live="polite"></div>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/>
+            <line x1="8" y1="17" x2="13" y2="17"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title">轻笺 Folio</div>
+        </div>
+      </div>
+
+      <nav class="nav-group" aria-label="主导航">
+        <div class="nav-label">工作空间</div>
+        <button class="nav-item active" data-section="home" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>工作台概览</span>
+        </button>
+        <button class="nav-item" data-section="pdf" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>PDF 工具</span>
+        </button>
+        <button class="nav-item" data-section="word" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>Word 工具</span>
+        </button>
+        <button class="nav-item" data-section="convert" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+          <span>转换与批量</span>
+        </button>
+        <button class="nav-item" data-section="history" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          <span>转换记录</span>
+        </button>
+      </nav>
+
+      <!-- Bottom-left Settings + Version -->
+      <div class="sidebar-footer">
+        <button class="sidebar-version-row" id="btn-jump-settings-update" type="button" title="前往设置检查更新">
+          <span class="version-pill" id="sidebar-version">v0.8.5</span>
+          <span class="update-badge hidden" id="sidebar-update-badge">有新版本</span>
+        </button>
+        <div class="sidebar-bottom-row">
+          <button class="nav-item nav-item-compact" data-section="settings" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>设置</span>
+          </button>
+          <button class="btn btn-soft btn-sm" id="btn-toggle-theme" type="button" title="切换深浅色主题">深色</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Spacious Canvas -->
+    <main class="main home-fit" id="main-area">
+      <div class="main-inner">
+        <header class="topbar">
+          <div>
+            <h1 class="page-title" id="page-title">工作台概览</h1>
+            <p class="page-desc" id="page-desc">内置纯 Rust 核心，渲染插件按需下载，无需安装 WPS / Office，拖入文件即可处理。</p>
+          </div>
+        </header>
+
+        <!-- SECTION: HOME -->
+        <section id="section-home" class="form-stack">
+          <div class="grid-2">
+            <button class="feature-card" data-jump="pdf" data-tool="pdf-merge" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </div>
+              <div class="feature-title">PDF 合并、拆分与压缩</div>
+              <div class="feature-desc">拖入文件或点击选择即可无损合并、按页码拆分、压缩体积与批量加水印。</div>
+              <div class="feature-tags">
+                <span class="tag">零外部依赖</span>
+                <span class="tag">无页数上限</span>
+              </div>
+            </button>
+
+            <button class="feature-card" data-jump="word" data-tool="docx-replace" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              </div>
+              <div class="feature-title">Word 批量替换、脱敏与瘦身</div>
+              <div class="feature-desc">不依赖 Office 即可完成跨 Run 无损替换、清除修订/作者元数据、图片瘦身与损坏修复。</div>
+              <div class="feature-tags">
+                <span class="tag">格式无损</span>
+                <span class="tag">无需装 Office</span>
+              </div>
+            </button>
+
+            <button class="feature-card" data-jump="convert" data-tool="pdf-to-docx" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/></svg>
+              </div>
+              <div class="feature-title">文档格式互转</div>
+              <div class="feature-desc">PDF 转 Word / Markdown、OFD 电子发票转 PDF，内置引擎开箱即用。</div>
+              <div class="feature-tags">
+                <span class="tag">内置引擎兜底</span>
+                <span class="tag">OFD 原生解析</span>
+              </div>
+            </button>
+
+            <button class="feature-card" data-jump="convert" data-tool="batch-rename" type="button">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+              </div>
+              <div class="feature-title">批量文件夹重命名</div>
+              <div class="feature-desc">选择或拖入文件夹即可预览编号重命名映射，自动检测重名冲突。</div>
+              <div class="feature-tags">
+                <span class="tag">一键选文件夹</span>
+                <span class="tag">冲突预检</span>
+              </div>
+            </button>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;gap:12px;">
+              <div>
+                <div style="font-size:15px;font-weight:700;">内置核心引擎（开箱即用，无需装 WPS / Office）</div>
+                <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">若本机装有 Word / WPS / LibreOffice，仅在复杂排版互转时作为可选加速通道，不装也可正常使用全部功能</div>
+              </div>
+              <button class="btn btn-sm" id="btn-refresh-engines" type="button">重新探测</button>
+            </div>
+            <div class="engine-list" id="engine-list"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: PDF TOOLS -->
+        <section id="section-pdf" class="form-stack hidden">
+          <div class="tabs" data-tab-group="pdf">
+            <button class="tab-btn active" data-tool="pdf-merge" type="button">合并 PDF</button>
+            <button class="tab-btn" data-tool="pdf-split" type="button">拆分 PDF</button>
+            <button class="tab-btn" data-tool="pdf-compress" type="button">压缩体积</button>
+            <button class="tab-btn" data-tool="pdf-watermark" type="button">添加水印</button>
+          </div>
+
+          <div class="card">
+            <div id="panel-pdf-merge" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="pdf-merge-inputs" data-ext="pdf" data-multi="true">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽多个 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动按顺序加入列表并生成默认输出路径</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择多个 PDF</button>
+              </div>
+              <div class="field">
+                <label for="pdf-merge-inputs">已选待合并 PDF 列表</label>
+                <textarea id="pdf-merge-inputs" class="textarea" placeholder="点击上方「选择多个 PDF」或直接将 PDF 文件拖入窗口…"></textarea>
+              </div>
+              <div class="field">
+                <label for="pdf-merge-output">输出 PDF 位置</label>
+                <div class="input-group">
+                  <input id="pdf-merge-output" class="input" placeholder="选定源文件后自动填充，也可点击右侧另存为" />
+                  <button class="btn btn-sm" data-save="pdf-merge-output" data-ext="pdf" data-default="合并输出.pdf" type="button">另存为…</button>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">保留原始矢量文字与书签结构，不修改源文件</span>
+                <button class="btn btn-primary" data-run="pdf-merge" type="button">开始合并</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-split" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-split-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽源 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动填充同级输出目录</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-split-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-split-input" class="input" placeholder="点击选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-split-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-split-ranges">拆分页码范围</label>
+                  <input id="pdf-split-ranges" class="input" value="1-3, 4-6" placeholder="例如 1-3, 5, 8-10" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-split-outdir">输出文件夹</label>
+                  <div class="input-group">
+                    <input id="pdf-split-outdir" class="input" placeholder="点击右侧选择文件夹" />
+                    <button class="btn btn-sm" data-folder="pdf-split-outdir" type="button">选文件夹</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-split-prefix">输出文件前缀</label>
+                  <input id="pdf-split-prefix" class="input" value="part" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">支持任意不连续页码段一次导出</span>
+                <button class="btn btn-primary" data-run="pdf-split" type="button">开始拆分</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-compress" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-compress-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽需要压缩的 PDF 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_压缩版.pdf」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-compress-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-compress-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-compress-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-compress-output">压缩后保存位置</label>
+                  <div class="input-group">
+                    <input id="pdf-compress-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="pdf-compress-output" data-ext="pdf" data-default="压缩版.pdf" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">流重压缩与冗余对象清理，自动返回压缩前后体积对比</span>
+                <button class="btn btn-primary" data-run="pdf-compress" type="button">执行压缩</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-watermark" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="pdf-wm-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成「_水印.pdf」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-wm-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="pdf-wm-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="pdf-wm-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pdf-wm-output">输出保存位置</label>
+                  <div class="input-group">
+                    <input id="pdf-wm-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="pdf-wm-output" data-ext="pdf" data-default="水印版.pdf" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="pdf-wm-text">水印文字</label>
+                  <input id="pdf-wm-text" class="input" value="仅供内部审阅" />
+                </div>
+                <div class="field">
+                  <div class="slider-label-row">
+                    <label for="pdf-wm-opacity">水印透明度</label>
+                    <span class="slider-value-pill" id="val-pdf-wm-opacity">25%</span>
+                  </div>
+                  <div class="folio-slider-wrap">
+                    <span class="slider-bound">5%</span>
+                    <input id="pdf-wm-opacity" class="folio-slider" type="range" step="0.05" min="0.05" max="0.9" value="0.25" data-display="val-pdf-wm-opacity" data-format="percent" />
+                    <span class="slider-bound">90%</span>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">平铺倾斜防篡改水印，纯本地离线处理</span>
+                <button class="btn btn-primary" data-run="pdf-watermark" type="button">添加水印</button>
+              </div>
+            </div>
+
+            <div class="result-box" id="result-pdf"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: WORD TOOLS -->
+        <section id="section-word" class="form-stack hidden">
+          <div class="tabs" data-tab-group="word">
+            <button class="tab-btn active" data-tool="docx-replace" type="button">批量无损替换</button>
+            <button class="tab-btn" data-tool="docx-clean" type="button">脱敏清理</button>
+            <button class="tab-btn" data-tool="docx-slim" type="button">文档瘦身</button>
+            <button class="tab-btn" data-tool="docx-repair" type="button">损坏修复</button>
+          </div>
+
+          <div class="card">
+            <div id="panel-docx-replace" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="docx-rep-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 Word (.docx) 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动填充替换后的输出路径</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-rep-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-rep-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-rep-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-rep-output">输出保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-rep-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-rep-output" data-ext="docx" data-default="替换后.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-rep-find">查找文本</label>
+                  <input id="docx-rep-find" class="input" placeholder="例如：甲方名称" />
+                </div>
+                <div class="field">
+                  <label for="docx-rep-replace">替换为</label>
+                  <input id="docx-rep-replace" class="input" placeholder="例如：示例科技有限公司" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">支持跨 XML Run 自动拼接匹配，不破坏原有字体与样式</span>
+                <button class="btn btn-primary" data-run="docx-replace" type="button">执行替换</button>
+              </div>
+            </div>
+
+            <div id="panel-docx-clean" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-clean-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 Word (.docx) 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成「_已脱敏.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-clean-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-clean-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-clean-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-clean-output">脱敏保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-clean-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-clean-output" data-ext="docx" data-default="已脱敏.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">一键清除作者、公司、修改历史与隐藏批注，对外发件防泄密</span>
+                <button class="btn btn-primary" data-run="docx-clean" type="button">立即脱敏</button>
+              </div>
+            </div>
+
+            <div id="panel-docx-slim" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-slim-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽含大图的 Word (.docx) 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_瘦身.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-slim-input">源 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-slim-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-slim-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-slim-output">瘦身保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-slim-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-slim-output" data-ext="docx" data-default="瘦身版.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">自动重压缩文档内高分辨率图片，显著减小文件体积</span>
+                <button class="btn btn-primary" data-run="docx-slim" type="button">开始瘦身</button>
+              </div>
+            </div>
+
+            <div id="panel-docx-repair" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="docx-repair-input" data-ext="docx" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽损坏的 Word (.docx) 到窗口，或点击选择</div>
+                    <div class="dropzone-sub">自动在同目录生成「_已修复.docx」</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 Word</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="docx-repair-input">损坏的 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="docx-repair-input" class="input" placeholder="选择或拖入 .docx" />
+                    <button class="btn btn-sm" data-pick="docx-repair-input" data-ext="docx" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="docx-repair-output">修复保存位置</label>
+                  <div class="input-group">
+                    <input id="docx-repair-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="docx-repair-output" data-ext="docx" data-default="已修复.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">重建截断 ZIP 结构与畸形 XML 标签，抢救正文内容</span>
+                <button class="btn btn-primary" data-run="docx-repair" type="button">尝试修复</button>
+              </div>
+            </div>
+
+            <div class="result-box" id="result-word"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: CONVERT & BATCH -->
+        <section id="section-convert" class="form-stack hidden">
+          <div class="tabs" data-tab-group="convert">
+            <button class="tab-btn active" data-tool="pdf-to-docx" type="button">PDF 转 Word</button>
+            <button class="tab-btn" data-tool="pdf-to-images" type="button">PDF 转图片</button>
+            <button class="tab-btn" data-tool="pdf-to-md" type="button">PDF 转 Markdown</button>
+            <button class="tab-btn" data-tool="ofd-to-pdf" type="button">OFD 转 PDF</button>
+            <button class="tab-btn" data-tool="batch-rename" type="button">批量重命名</button>
+          </div>
+
+          <div class="card">
+            <div id="panel-pdf-to-docx" class="tool-panel form-stack">
+              <div class="dropzone" data-pick="conv-p2w-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .docx，无需装 Office 也能转</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-p2w-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2w-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2w-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-p2w-output">输出 Word (.docx)</label>
+                  <div class="input-group">
+                    <input id="conv-p2w-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-p2w-output" data-ext="docx" data-default="转换结果.docx" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);margin-top:2px;">
+                <div class="setting-info">
+                  <div class="setting-label">扫描件 / 乱码自动启用高精度 OCR（PP-OCRv4 Server + YOLOv8 + SLANet）</div>
+                  <div class="setting-desc">先执行主转换并无损收窄超宽表格与图片；电子 PDF 完整保留原排版不覆写，仅在纯扫描件或严重乱码时自动触发 220 DPI 原生 ONNX OCR 重建</div>
+                </div>
+                <label class="toggle-switch" aria-label="扫描件自动启用高精度 OCR">
+                  <input id="conv-p2w-use-pp" type="checkbox" />
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                </label>
+              </div>
+              <div id="conv-p2w-device-row" class="setting-row hidden" style="padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
+                <div class="setting-info">
+                  <div class="setting-label">ONNX OCR 推理计算设备</div>
+                  <div class="setting-desc">默认自动优先使用 DirectML GPU 加速（支持 NVIDIA / AMD / 核显），不可用时自动回退多核 CPU</div>
+                </div>
+                <div style="min-width:240px;">
+                  <select id="conv-p2w-pp-device" class="input">
+                    <option value="auto" selected>自动优先 DirectML GPU（推荐）</option>
+                    <option value="gpu">强制 DirectML GPU 加速（NVIDIA / AMD / 核显）</option>
+                    <option value="cpu">仅使用多核 CPU</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">转换完成后将自动执行 Folio 质量体检（字体、段落、表格/图片溢出与内容完整度）</span>
+                <button class="btn btn-primary" data-run="pdf-to-docx" type="button">转换为 Word</button>
+              </div>
+            </div>
+
+            <div id="panel-pdf-to-md" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-p2m-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .md</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-p2m-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2m-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2m-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-p2m-output">输出 Markdown (.md)</label>
+                  <div class="input-group">
+                    <input id="conv-p2m-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-p2m-output" data-ext="md" data-default="导出结果.md" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <label class="switch-row">
+                <span>开启原生 ONNX 深度 OCR（扫描件 PDF 专用 · 自动多栏排序、表格与插图提取）</span>
+                <span class="toggle-switch"><input id="conv-p2m-use-ocr" type="checkbox" /><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+              </label>
+              <div class="form-actions">
+                <span class="field-hint">普通 PDF 走 ONLYOFFICE x2t 极速转换；开启深度 OCR 后支持纯扫描件并自动提图至 _assets 目录</span>
+                <button class="btn btn-primary" data-run="pdf-to-md" type="button">导出 Markdown</button>
+              </div>
+            </div>
+
+            <div id="panel-ofd-to-pdf" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-ofd-input" data-ext="ofd" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 OFD 电子发票到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">自动在同目录生成同名 .pdf</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 OFD</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-ofd-input">源 OFD 文件</label>
+                  <div class="input-group">
+                    <input id="conv-ofd-input" class="input" placeholder="选择或拖入 .ofd" />
+                    <button class="btn btn-sm" data-pick="conv-ofd-input" data-ext="ofd" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-ofd-output">输出 PDF 位置</label>
+                  <div class="input-group">
+                    <input id="conv-ofd-output" class="input" placeholder="自动生成" />
+                    <button class="btn btn-sm" data-save="conv-ofd-output" data-ext="pdf" data-default="发票.pdf" type="button">另存为…</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">纯 Rust 本地解析国标 OFD 归档并转换标准 PDF</span>
+                <button class="btn btn-primary" data-run="ofd-to-pdf" type="button">转换为 PDF</button>
+              </div>
+            </div>
+
+            <div id="panel-batch-rename" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-folder="rename-dir">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">点击选择文件夹，或将文件夹拖入窗口</div>
+                    <div class="dropzone-sub">仅预览映射与冲突，不会擅自改名</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择文件夹</button>
+              </div>
+              <div class="field">
+                <label for="rename-dir">目标文件夹</label>
+                <div class="input-group">
+                  <input id="rename-dir" class="input" placeholder="点击右侧选择文件夹" />
+                  <button class="btn btn-sm" data-folder="rename-dir" type="button">选文件夹</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="rename-prefix">统一前缀</label>
+                  <input id="rename-prefix" class="input" value="doc_" />
+                </div>
+                <div class="field">
+                  <div class="slider-label-row">
+                    <label for="rename-start">起始编号</label>
+                    <span class="slider-value-pill" id="val-rename-start">001</span>
+                  </div>
+                  <div class="folio-slider-wrap">
+                    <span class="slider-bound">0</span>
+                    <input id="rename-start" class="folio-slider" type="range" step="1" min="0" max="100" value="1" data-display="val-rename-start" data-format="pad3" />
+                    <span class="slider-bound">100</span>
+                  </div>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">先预览重命名映射并自动检测重名冲突，确认无误后点击执行</span>
+                <div style="display:flex;gap:8px;">
+                  <button class="btn" data-run="batch-rename" type="button">预览重命名计划</button>
+                  <button class="btn btn-primary" data-run="batch-rename-exec" type="button">确认执行重命名</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-pdf-to-images" class="tool-panel form-stack hidden">
+              <div class="dropzone" data-pick="conv-p2i-input" data-ext="pdf" data-multi="false">
+                <div class="dropzone-info">
+                  <div class="dropzone-icon">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </div>
+                  <div>
+                    <div class="dropzone-title">拖拽 PDF 到窗口，或点击选择文件</div>
+                    <div class="dropzone-sub">逐页导出高清 PNG / JPG / WebP，首次使用自动拉取 ONLYOFFICE x2t 引擎（约 46 MB）</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm" type="button">选择 PDF</button>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="conv-p2i-input">源 PDF 文件</label>
+                  <div class="input-group">
+                    <input id="conv-p2i-input" class="input" placeholder="选择或拖入 PDF" />
+                    <button class="btn btn-sm" data-pick="conv-p2i-input" data-ext="pdf" type="button">选择文件</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-p2i-outdir">输出文件夹</label>
+                  <div class="input-group">
+                    <input id="conv-p2i-outdir" class="input" placeholder="自动填充或选择文件夹" />
+                    <button class="btn btn-sm" data-folder="conv-p2i-outdir" type="button">选文件夹</button>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <div class="slider-label-row">
+                    <label for="conv-p2i-dpi">渲染分辨率 (DPI)</label>
+                    <span class="slider-value-pill" id="val-conv-p2i-dpi">150 DPI</span>
+                  </div>
+                  <div class="folio-slider-wrap">
+                    <span class="slider-bound">72</span>
+                    <input id="conv-p2i-dpi" class="folio-slider" type="range" step="6" min="72" max="600" value="150" data-display="val-conv-p2i-dpi" data-format="dpi" />
+                    <span class="slider-bound">600</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="conv-p2i-format">输出图片格式</label>
+                  <select id="conv-p2i-format" class="input">
+                    <option value="png" selected>PNG（无损高清）</option>
+                    <option value="jpg">JPG（体积更小）</option>
+                    <option value="webp">WebP（现代高压缩）</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-actions">
+                <span class="field-hint">渲染插件首次自动下载至 %LOCALAPPDATA%\Folio\plugins，之后永久离线复用</span>
+                <button class="btn btn-primary" data-run="pdf-to-images" type="button">导出高清图片</button>
+              </div>
+            </div>
+
+            <div class="result-box" id="result-convert"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: HISTORY -->
+        <section id="section-history" class="form-stack hidden">
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">本地转换历史记录</div>
+                <div class="field-hint">自动持久化保存在本机 %LOCALAPPDATA%\Folio\data\history.json（最多保留最近 200 条）</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm" id="btn-refresh-history" type="button">刷新</button>
+                <button class="btn btn-sm btn-danger-outline" id="btn-clear-history" type="button">清空记录</button>
+              </div>
+            </div>
+            <div class="history-list" id="history-list"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: SETTINGS -->
+        <section id="section-settings" class="form-stack hidden">
+          <div class="card">
+            <div style="font-weight:700;font-size:15px;margin-bottom:8px;">常规与常驻后台</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">界面主题</div>
+                <div class="setting-desc">切换浅色或深色外观，自动本地持久化</div>
+              </div>
+              <select id="set-theme" class="input" style="width:180px;">
+                <option value="system">跟随系统</option>
+                <option value="light">浅色模式</option>
+                <option value="dark">深色模式</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">关闭窗口时的行为</div>
+                <div class="setting-desc">选择点击右上角关闭按钮时最小化到系统托盘常驻后台或直接退出</div>
+              </div>
+              <select id="set-close-action" class="input" style="width:200px;">
+                <option value="ask">每次关闭时询问</option>
+                <option value="tray">最小化到系统托盘（常驻后台）</option>
+                <option value="exit">直接关闭并退出</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">开启启动动画</div>
+                <div class="setting-desc">每次打开 Folio 时播放品牌入场过渡动画，关闭后直接秒进工作台</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <button class="btn btn-soft btn-sm" id="btn-replay-splash" type="button">预览</button>
+                <label class="toggle-switch" aria-label="开启启动动画"><input id="set-enable-splash" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" id="settings-update-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">版本更新与网络加速</div>
+                <div class="field-hint">支持国内加速源拉取清单，一键下载并静默覆盖安装到原位置</div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm" id="btn-check-update-now" type="button">检查更新</button>
+              </div>
+            </div>
+
+            <div class="update-meta-grid" style="margin-bottom:12px;">
+              <div class="meta-tile">
+                <div class="meta-tile-label">当前已安装版本</div>
+                <div class="meta-tile-val" id="upd-current">v0.8.5</div>
+              </div>
+              <div class="meta-tile">
+                <div class="meta-tile-label">远端最新版本</div>
+                <div class="meta-tile-val" id="upd-latest">尚未检查</div>
+              </div>
+            </div>
+
+            <div class="release-notes" id="upd-notes" style="margin-bottom:12px;">点击右上角「检查更新」获取最新版本信息，支持自动下载并静默覆盖安装到原位置。</div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">启动时自动静默检查更新</div>
+                <div class="setting-desc">启动后后台检测新版本，发现更新时直接弹窗展示更新日志，由你选择立即更新或暂不更新</div>
+              </div>
+              <label class="toggle-switch" aria-label="启动时自动检查更新"><input id="set-auto-update" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">启用国内镜像加速（推荐）</div>
+                <div class="setting-desc">拉取更新清单、安装包和 ONLYOFFICE x2t 引擎时优先通过国内加速节点，失败自动回退 GitHub 官源</div>
+              </div>
+              <label class="toggle-switch" aria-label="启用国内镜像加速"><input id="set-cn-mirror" type="checkbox" checked /><span class="toggle-track"><span class="toggle-thumb"></span></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Gitee 镜像仓库</div>
+                <div class="setting-desc">可选填入自定义 Gitee 镜像仓库路径（留空则自动使用内置镜像源）</div>
+              </div>
+              <input id="set-gitee-repo" class="input" style="width:240px;" placeholder="例如 username/folio（留空使用内置镜像）" />
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+              <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">保存设置</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">按需渲染依赖管理</div>
+                <div class="field-hint">首次转换前会自动校验完整性；你也可以在此手动下载、修复或删除插件以释放空间</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm" id="btn-refresh-plugins" type="button">校验完整性</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">插件下载目录</div>
+                <div class="setting-desc">默认位于 %LOCALAPPDATA%\Folio\plugins，支持自定义存放位置</div>
+              </div>
+              <div class="input-group" style="width:360px;">
+                <input id="set-plugin-dir" class="input" placeholder="默认：%LOCALAPPDATA%\Folio\plugins" />
+                <button class="btn btn-soft btn-sm" data-folder="set-plugin-dir" type="button">选择</button>
+                <button class="btn btn-soft btn-sm" id="btn-reset-plugin-dir" type="button">默认</button>
+              </div>
+            </div>
+            <div class="setting-row" style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
+                <div class="setting-info">
+                  <div class="setting-label">原生 ONNX OCR 硬件画像 <span class="update-badge" id="hw-profile-badge" style="margin-left:6px;">硬件检测中…</span></div>
+                  <div class="setting-desc" id="hw-profile-desc">自动识别 CPU / 内存 / DirectML 显卡，推理设备可在下方调整</div>
+                </div>
+              </div>
+            <div class="setting-row" style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--surface-hover);">
+                <div class="setting-info">
+                  <div class="setting-label">原生 ONNX OCR 推理设备</div>
+                  <div class="setting-desc">自动优先 DirectML GPU（NVIDIA / AMD / 核显）；不可用时回退多核 CPU</div>
+                </div>
+                <div style="min-width:230px;">
+                  <select id="set-pp-device" class="input">
+                    <option value="auto" selected>自动优先 DirectML GPU（推荐）</option>
+                    <option value="gpu">强制 DirectML GPU 加速（NVIDIA / AMD / 核显）</option>
+                    <option value="cpu">仅使用多核 CPU</option>
+                  </select>
+                </div>
+              </div>
+              <div id="plugin-manager-list" class="form-stack"></div>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">
+              <div>
+                <div style="font-weight:700;font-size:15px;">运行日志与异常诊断</div>
+                <div class="field-hint" id="set-logs-dir">当前日志目录：&lt;安装目录&gt;\logs</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm" id="btn-refresh-logs" type="button">刷新日志</button>
+                <button class="btn btn-sm" id="btn-open-logs-dir" type="button">打开日志目录</button>
+              </div>
+            </div>
+            <div class="setting-row" style="margin-bottom:12px;">
+              <div class="setting-info">
+                <div class="setting-label">日志存放路径</div>
+                <div class="setting-desc">默认存放在当前程序安装目录的 logs 文件夹，可随时切换自定义路径</div>
+              </div>
+              <div class="input-group" style="width:360px;">
+                <input id="set-log-dir" class="input" placeholder="默认：<安装目录>\logs" />
+                <button class="btn btn-soft btn-sm" data-folder="set-log-dir" type="button">选择</button>
+                <button class="btn btn-soft btn-sm" id="btn-reset-log-dir" type="button">默认</button>
+              </div>
+            </div>
+            <pre class="log-viewer" id="log-viewer">点击「刷新日志」加载最新运行日志…</pre>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Post-Install Plugin Onboarding Modal -->
+  <div class="modal-backdrop" id="onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+    <div class="modal onboarding-modal-card">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div class="onboarding-badge">首次安装引导</div>
+          <div class="modal-title" id="onboarding-title">欢迎使用 Folio 轻笺</div>
+        </div>
+        <button class="btn btn-sm" id="btn-onboarding-skip" type="button">稍后再说</button>
+      </div>
+
+      <div class="onboarding-intro">
+        Folio 采用 <strong>纯 Rust 极简微内核</strong> 设计，安装包仅约 2.8 MB，PDF 合并/拆分/压缩/水印及 Word 处理已开箱即用。建议现在一键下载高清渲染插件，解锁 <strong>PDF 转高清图片</strong> 能力。
+      </div>
+
+      <div class="onboarding-steps">
+        <div class="onboarding-step done">
+          <div class="onboarding-step-num">1</div>
+          <div>
+            <div class="onboarding-step-title">纯本地离线核心已就绪</div>
+            <div class="onboarding-step-desc">文档全程在本地处理，绝不上传云端，无需安装 Office / WPS</div>
+          </div>
+        </div>
+        <div class="onboarding-step active" id="onboarding-step-plugin">
+          <div class="onboarding-step-num">2</div>
+          <div style="flex:1;">
+            <div class="onboarding-step-title">按需下载 ONLYOFFICE x2t 全能转换引擎（约 46 MB）</div>
+            <div class="onboarding-step-desc" id="onboarding-plugin-desc">安装包保持极简不捆绑；启动后按需下载，解锁 PDF 转高清图片与高保真 PDF 转 Word</div>
+            <div class="task-progress hidden" id="onboarding-progress" style="margin-top:10px;margin-bottom:0;">
+              <div class="task-progress-head">
+                <span id="onboarding-progress-label">正在拉取并校验 ONLYOFFICE x2t 全能引擎…</span>
+                <span class="task-progress-pct" id="onboarding-progress-pct">0%</span>
+              </div>
+              <div class="task-progress-track">
+                <div class="task-progress-fill" id="onboarding-progress-fill"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="result-box" id="onboarding-result"></div>
+
+      <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-top:4px;">
+        <span class="field-hint">之后随时可在「设置 → 按需渲染依赖管理」中管理插件</span>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-primary" id="btn-onboarding-download" type="button">立即下载插件</button>
+          <button class="btn btn-primary hidden" id="btn-onboarding-finish" type="button">开始使用 Folio</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Close Confirmation Modal -->
+  <!-- Update Available Modal -->
+  <div class="modal-backdrop" id="update-modal" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-head">
+        <div class="modal-title" id="update-modal-title">发现新版本 Folio</div>
+        <span class="onboarding-badge">可用更新</span>
+      </div>
+      <div id="update-modal-subtitle" style="font-size:13.5px;color:var(--text-secondary);line-height:1.6;">检测到可用更新，点击「立即更新」将自动静默替换并重启软件。</div>
+      <div class="release-notes" id="update-modal-notes" style="max-height:200px;overflow-y:auto;white-space:pre-wrap;line-height:1.6;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <button class="btn btn-soft" id="btn-update-modal-later" type="button">暂不更新</button>
+        <button class="btn btn-primary" id="btn-update-modal-install" type="button">立即更新</button>
+      </div>
+    </div>
+  </div>
+
+<div class="modal-backdrop" id="close-modal" role="dialog" aria-modal="true" aria-labelledby="close-modal-title">
+    <div class="modal" style="max-width:440px;">
+      <div class="modal-head">
+        <div class="modal-title" id="close-modal-title">关闭 Folio 轻笺</div>
+        <button class="btn btn-sm" id="btn-close-cancel" type="button">取消</button>
+      </div>
+      <div style="font-size:13.5px;color:var(--text-secondary);">
+        你希望将 Folio 最小化到系统托盘常驻后台（点击托盘图标可秒开），还是直接关闭退出？
+      </div>
+      <label class="switch-row">
+        <span>记住我的选择（之后可在「设置」中随时修改）</span>
+        <span class="toggle-switch"><input id="close-remember" type="checkbox" /><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+      </label>
+      <div style="display:flex;gap:10px;justify-content:flex-end;">
+        <button class="btn" id="btn-close-exit" type="button">直接关闭</button>
+        <button class="btn btn-primary" id="btn-close-tray" type="button">常驻后台（托盘）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Launch Welcome Splash (shown only on very first launch after install) -->
+  <div class="splash-overlay hidden" id="first-launch-splash">
+    <div class="splash-card">
+      <div class="splash-logo">
+        <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <line x1="8" y1="13" x2="16" y2="13"/>
+          <line x1="8" y1="17" x2="13" y2="17"/>
+        </svg>
+      </div>
+      <div class="splash-title">欢迎使用 Folio 轻笺</div>
+      <div class="splash-sub">极简纯 Rust 微内核 · 本地离线 Word / PDF 文档处理</div>
+      <div class="splash-bar"><div class="splash-bar-fill"></div></div>
+    </div>
+  </div>
+
+    <script type="module">function L(e,t,n,s){if(n==="a"&&!s)throw TypeError("Private accessor was defined without a getter");if(typeof t==="function"?e!==t||!s:!t.has(e))throw TypeError("Cannot read private member from an object whose class did not declare it");return n==="m"?s:n==="a"?s.call(e):s?s.value:t.get(e)}function Y(e,t,n,s,r){if(s==="m")throw TypeError("Private method is not writable");if(s==="a"&&!r)throw TypeError("Private accessor was defined without a setter");if(typeof t==="function"?e!==t||!r:!t.has(e))throw TypeError("Cannot write private member to an object whose class did not declare it");return s==="a"?r.call(e,n):r?r.value=n:t.set(e,n),n}var de,X,S,K,pe,Le,ge,D="__TAURI_TO_IPC_KEY__";function Pe(e,t=!1){return window.__TAURI_INTERNALS__.transformCallback(e,t)}class Ft{constructor(e){de.add(this),X.set(this,void 0),S.set(this,0),K.set(this,[]),pe.set(this,void 0),Y(this,X,e||(()=>{}),"f"),this.id=Pe((t)=>{let n=t.index;if("end"in t){if(n==L(this,S,"f"))this.cleanupCallback();else Y(this,pe,n,"f");return}let s=t.message;if(n==L(this,S,"f")){L(this,de,"m",Le).call(this,s),Y(this,S,L(this,S,"f")+1,"f");while(L(this,S,"f")in L(this,K,"f")){let r=L(this,K,"f")[L(this,S,"f")];L(this,de,"m",Le).call(this,r),delete L(this,K,"f")[L(this,S,"f")],Y(this,S,L(this,S,"f")+1,"f")}if(L(this,S,"f")===L(this,pe,"f"))this.cleanupCallback()}else L(this,K,"f")[n]=s})}cleanupCallback(){window.__TAURI_INTERNALS__.unregisterCallback(this.id)}set onmessage(e){Y(this,X,e,"f")}get onmessage(){return L(this,X,"f")}[(X=new WeakMap,S=new WeakMap,K=new WeakMap,pe=new WeakMap,de=new WeakSet,Le=function(t){try{L(this,X,"f").call(this,t)}catch(n){queueMicrotask(()=>{throw n})}},D)](){return`__CHANNEL__:${this.id}`}toJSON(){return this[D]()}}async function i(e,t={},n){return window.__TAURI_INTERNALS__.invoke(e,t,n)}class Ce{get rid(){return L(this,ge,"f")}constructor(e){ge.set(this,void 0),Y(this,ge,e,"f")}async close(){return i("plugin:resources|close",{rid:this.rid})}async[(ge=new WeakMap,Symbol.asyncDispose)](){await this.close()}}var P;(function(e){e.WINDOW_RESIZED="tauri://resize",e.WINDOW_MOVED="tauri://move",e.WINDOW_CLOSE_REQUESTED="tauri://close-requested",e.WINDOW_DESTROYED="tauri://destroyed",e.WINDOW_FOCUS="tauri://focus",e.WINDOW_BLUR="tauri://blur",e.WINDOW_SCALE_FACTOR_CHANGED="tauri://scale-change",e.WINDOW_THEME_CHANGED="tauri://theme-changed",e.WINDOW_CREATED="tauri://window-created",e.WINDOW_SUSPENDED="tauri://suspended",e.WINDOW_RESUMED="tauri://resumed",e.WEBVIEW_CREATED="tauri://webview-created",e.DRAG_ENTER="tauri://drag-enter",e.DRAG_OVER="tauri://drag-over",e.DRAG_DROP="tauri://drag-drop",e.DRAG_LEAVE="tauri://drag-leave"})(P||(P={}));async function Qe(e,t){window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener(e,t),await i("plugin:event|unlisten",{event:e,eventId:t})}async function W(e,t,n){var s;let r=typeof(n===null||n===void 0?void 0:n.target)==="string"?{kind:"AnyLabel",label:n.target}:(s=n===null||n===void 0?void 0:n.target)!==null&&s!==void 0?s:{kind:"Any"};return i("plugin:event|listen",{event:e,target:r,handler:Pe(t)}).then((o)=>async()=>Qe(e,o))}async function me(e,t,n){return W(e,(s)=>{Qe(e,s.id),t(s)},n)}async function fe(e,t){await i("plugin:event|emit",{event:e,payload:t})}async function he(e,t,n){await i("plugin:event|emit_to",{target:typeof e==="string"?{kind:"AnyLabel",label:e}:e,event:t,payload:n})}function V(e){return e<0?-Math.round(-e):Math.round(e)}class ee{constructor(...e){if(this.type="Logical",e.length===1)if("Logical"in e[0])this.width=e[0].Logical.width,this.height=e[0].Logical.height;else this.width=e[0].width,this.height=e[0].height;else this.width=e[0],this.height=e[1]}toPhysical(e){return new F(this.width*e,this.height*e)}round(){return new ee(V(this.width),V(this.height))}[D](){return{width:this.width,height:this.height}}toJSON(){return this[D]()}}class F{constructor(...e){if(this.type="Physical",e.length===1)if("Physical"in e[0])this.width=e[0].Physical.width,this.height=e[0].Physical.height;else this.width=e[0].width,this.height=e[0].height;else this.width=e[0],this.height=e[1]}toLogical(e){return new ee(this.width/e,this.height/e)}round(){return new F(V(this.width),V(this.height))}[D](){return{width:this.width,height:this.height}}toJSON(){return this[D]()}}class O{constructor(e){this.size=e}toLogical(e){return this.size instanceof ee?this.size:this.size.toLogical(e)}toPhysical(e){return this.size instanceof F?this.size:this.size.toPhysical(e)}[D](){return{[`${this.size.type}`]:{width:this.size.width,height:this.size.height}}}toJSON(){return this[D]()}}class te{constructor(...e){if(this.type="Logical",e.length===1)if("Logical"in e[0])this.x=e[0].Logical.x,this.y=e[0].Logical.y;else this.x=e[0].x,this.y=e[0].y;else this.x=e[0],this.y=e[1]}toPhysical(e){return new I(this.x*e,this.y*e)}round(){return new te(V(this.x),V(this.y))}[D](){return{x:this.x,y:this.y}}toJSON(){return this[D]()}}class I{constructor(...e){if(this.type="Physical",e.length===1)if("Physical"in e[0])this.x=e[0].Physical.x,this.y=e[0].Physical.y;else this.x=e[0].x,this.y=e[0].y;else this.x=e[0],this.y=e[1]}toLogical(e){return new te(this.x/e,this.y/e)}round(){return new I(V(this.x),V(this.y))}[D](){return{x:this.x,y:this.y}}toJSON(){return this[D]()}}class H{constructor(e){this.position=e}toLogical(e){return this.position instanceof te?this.position:this.position.toLogical(e)}toPhysical(e){return this.position instanceof I?this.position:this.position.toPhysical(e)}[D](){return{[`${this.position.type}`]:{x:this.position.x,y:this.position.y}}}toJSON(){return this[D]()}}class ne extends Ce{constructor(e){super(e)}static async new(e,t,n){return i("plugin:image|new",{rgba:e,width:t,height:n}).then((s)=>new ne(s))}static async fromBytes(e){return i("plugin:image|from_bytes",{bytes:e}).then((t)=>new ne(t))}static async fromPath(e){return i("plugin:image|from_path",{path:e}).then((t)=>new ne(t))}async rgba(){return i("plugin:image|rgba",{rid:this.rid}).then((e)=>new Uint8Array(e))}async size(){return i("plugin:image|size",{rid:this.rid})}}function Ie(e){return e==null?null:typeof e==="string"?e:e instanceof ne?e.rid:e}var Ae;(function(e){e[e.Critical=1]="Critical",e[e.Informational=2]="Informational"})(Ae||(Ae={}));class rt{constructor(e){this._preventDefault=!1,this.event=e.event,this.id=e.id}preventDefault(){this._preventDefault=!0}isPreventDefault(){return this._preventDefault}}var et;(function(e){e.None="none",e.Normal="normal",e.Indeterminate="indeterminate",e.Paused="paused",e.Error="error"})(et||(et={}));function Me(){return new se(window.__TAURI_INTERNALS__.metadata.currentWindow.label,{skip:!0})}async function De(){return i("plugin:window|get_all_windows").then((e)=>e.map((t)=>new se(t,{skip:!0})))}var Te=["tauri://created","tauri://error"];class se{constructor(e,t={}){var n;if(this.label=e,this.listeners=Object.create(null),!(t===null||t===void 0?void 0:t.skip))i("plugin:window|create",{options:{...t,parent:typeof t.parent==="string"?t.parent:(n=t.parent)===null||n===void 0?void 0:n.label,label:e}}).then(async()=>this.emit("tauri://created")).catch(async(s)=>this.emit("tauri://error",s))}static async getByLabel(e){var t;return(t=(await De()).find((n)=>n.label===e))!==null&&t!==void 0?t:null}static getCurrent(){return Me()}static async getAll(){return De()}static async getFocusedWindow(){for(let e of await De())if(await e.isFocused())return e;return null}async listen(e,t){if(this._handleTauriEvent(e,t))return()=>{let n=this.listeners[e];n.splice(n.indexOf(t),1)};return W(e,t,{target:{kind:"Window",label:this.label}})}async once(e,t){if(this._handleTauriEvent(e,t))return()=>{let n=this.listeners[e];n.splice(n.indexOf(t),1)};return me(e,t,{target:{kind:"Window",label:this.label}})}async emit(e,t){if(Te.includes(e)){for(let n of this.listeners[e]||[])n({event:e,id:-1,payload:t});return}return fe(e,t)}async emitTo(e,t,n){if(Te.includes(t)){for(let s of this.listeners[t]||[])s({event:t,id:-1,payload:n});return}return he(e,t,n)}_handleTauriEvent(e,t){if(Te.includes(e)){if(!(e in this.listeners))this.listeners[e]=[t];else this.listeners[e].push(t);return!0}return!1}async scaleFactor(){return i("plugin:window|scale_factor",{label:this.label})}async innerPosition(){return i("plugin:window|inner_position",{label:this.label}).then((e)=>new I(e))}async outerPosition(){return i("plugin:window|outer_position",{label:this.label}).then((e)=>new I(e))}async innerSize(){return i("plugin:window|inner_size",{label:this.label}).then((e)=>new F(e))}async outerSize(){return i("plugin:window|outer_size",{label:this.label}).then((e)=>new F(e))}async isFullscreen(){return i("plugin:window|is_fullscreen",{label:this.label})}async isMinimized(){return i("plugin:window|is_minimized",{label:this.label})}async isMaximized(){return i("plugin:window|is_maximized",{label:this.label})}async isFocused(){return i("plugin:window|is_focused",{label:this.label})}async isDecorated(){return i("plugin:window|is_decorated",{label:this.label})}async isResizable(){return i("plugin:window|is_resizable",{label:this.label})}async isMaximizable(){return i("plugin:window|is_maximizable",{label:this.label})}async isMinimizable(){return i("plugin:window|is_minimizable",{label:this.label})}async isClosable(){return i("plugin:window|is_closable",{label:this.label})}async isVisible(){return i("plugin:window|is_visible",{label:this.label})}async title(){return i("plugin:window|title",{label:this.label})}async theme(){return i("plugin:window|theme",{label:this.label})}async isAlwaysOnTop(){return i("plugin:window|is_always_on_top",{label:this.label})}async activityName(){return i("plugin:window|activity_name",{label:this.label})}async sceneIdentifier(){return i("plugin:window|scene_identifier",{label:this.label})}async center(){return i("plugin:window|center",{label:this.label})}async requestUserAttention(e){let t=null;if(e)if(e===Ae.Critical)t={type:"Critical"};else t={type:"Informational"};return i("plugin:window|request_user_attention",{label:this.label,value:t})}async setResizable(e){return i("plugin:window|set_resizable",{label:this.label,value:e})}async setEnabled(e){return i("plugin:window|set_enabled",{label:this.label,value:e})}async isEnabled(){return i("plugin:window|is_enabled",{label:this.label})}async setMaximizable(e){return i("plugin:window|set_maximizable",{label:this.label,value:e})}async setMinimizable(e){return i("plugin:window|set_minimizable",{label:this.label,value:e})}async setClosable(e){return i("plugin:window|set_closable",{label:this.label,value:e})}async setTitle(e){return i("plugin:window|set_title",{label:this.label,value:e})}async maximize(){return i("plugin:window|maximize",{label:this.label})}async unmaximize(){return i("plugin:window|unmaximize",{label:this.label})}async toggleMaximize(){return i("plugin:window|toggle_maximize",{label:this.label})}async minimize(){return i("plugin:window|minimize",{label:this.label})}async unminimize(){return i("plugin:window|unminimize",{label:this.label})}async show(){return i("plugin:window|show",{label:this.label})}async hide(){return i("plugin:window|hide",{label:this.label})}async close(){return i("plugin:window|close",{label:this.label})}async destroy(){return i("plugin:window|destroy",{label:this.label})}async setDecorations(e){return i("plugin:window|set_decorations",{label:this.label,value:e})}async setShadow(e){return i("plugin:window|set_shadow",{label:this.label,value:e})}async setEffects(e){return i("plugin:window|set_effects",{label:this.label,value:e})}async clearEffects(){return i("plugin:window|set_effects",{label:this.label,value:null})}async setAlwaysOnTop(e){return i("plugin:window|set_always_on_top",{label:this.label,value:e})}async setAlwaysOnBottom(e){return i("plugin:window|set_always_on_bottom",{label:this.label,value:e})}async setContentProtected(e){return i("plugin:window|set_content_protected",{label:this.label,value:e})}async setSize(e){return i("plugin:window|set_size",{label:this.label,value:e instanceof O?e:new O(e)})}async setMinSize(e){return i("plugin:window|set_min_size",{label:this.label,value:e instanceof O?e:e?new O(e):null})}async setMaxSize(e){return i("plugin:window|set_max_size",{label:this.label,value:e instanceof O?e:e?new O(e):null})}async setSizeConstraints(e){function t(n){return n?{Logical:n}:null}return i("plugin:window|set_size_constraints",{label:this.label,value:{minWidth:t(e===null||e===void 0?void 0:e.minWidth),minHeight:t(e===null||e===void 0?void 0:e.minHeight),maxWidth:t(e===null||e===void 0?void 0:e.maxWidth),maxHeight:t(e===null||e===void 0?void 0:e.maxHeight)}})}async setPosition(e){return i("plugin:window|set_position",{label:this.label,value:e instanceof H?e:new H(e)})}async setFullscreen(e){return i("plugin:window|set_fullscreen",{label:this.label,value:e})}async setFullscreenOnMonitor(e){return i("plugin:window|set_fullscreen_on_monitor",{label:this.label,value:e})}async setSimpleFullscreen(e){return i("plugin:window|set_simple_fullscreen",{label:this.label,value:e})}async setFocus(){return i("plugin:window|set_focus",{label:this.label})}async setFocusable(e){return i("plugin:window|set_focusable",{label:this.label,value:e})}async setIcon(e){return i("plugin:window|set_icon",{label:this.label,value:Ie(e)})}async setSkipTaskbar(e){return i("plugin:window|set_skip_taskbar",{label:this.label,value:e})}async setCursorGrab(e){return i("plugin:window|set_cursor_grab",{label:this.label,value:e})}async setCursorVisible(e){return i("plugin:window|set_cursor_visible",{label:this.label,value:e})}async setCursorIcon(e){return i("plugin:window|set_cursor_icon",{label:this.label,value:e})}async setBackgroundColor(e){return i("plugin:window|set_background_color",{label:this.label,value:e})}async setCursorPosition(e){return i("plugin:window|set_cursor_position",{label:this.label,value:e instanceof H?e:new H(e)})}async setIgnoreCursorEvents(e){return i("plugin:window|set_ignore_cursor_events",{label:this.label,value:e})}async startDragging(){return i("plugin:window|start_dragging",{label:this.label})}async startResizeDragging(e){return i("plugin:window|start_resize_dragging",{label:this.label,value:e})}async setBadgeCount(e){return i("plugin:window|set_badge_count",{label:this.label,value:e})}async setBadgeLabel(e){return i("plugin:window|set_badge_label",{label:this.label,value:e})}async setOverlayIcon(e){return i("plugin:window|set_overlay_icon",{label:this.label,value:e?Ie(e):void 0})}async setProgressBar(e){return i("plugin:window|set_progress_bar",{label:this.label,value:e})}async setVisibleOnAllWorkspaces(e){return i("plugin:window|set_visible_on_all_workspaces",{label:this.label,value:e})}async setTitleBarStyle(e){return i("plugin:window|set_title_bar_style",{label:this.label,value:e})}async setTheme(e){return i("plugin:window|set_theme",{label:this.label,value:e})}async onResized(e){return this.listen(P.WINDOW_RESIZED,(t)=>{t.payload=new F(t.payload),e(t)})}async onMoved(e){return this.listen(P.WINDOW_MOVED,(t)=>{t.payload=new I(t.payload),e(t)})}async onCloseRequested(e){return this.listen(P.WINDOW_CLOSE_REQUESTED,async(t)=>{let n=new rt(t);if(await e(n),!n.isPreventDefault())await this.destroy()})}async onDragDropEvent(e){let t=await this.listen(P.DRAG_ENTER,(o)=>{e({...o,payload:{type:"enter",paths:o.payload.paths,position:new I(o.payload.position)}})}),n=await this.listen(P.DRAG_OVER,(o)=>{e({...o,payload:{type:"over",position:new I(o.payload.position)}})}),s=await this.listen(P.DRAG_DROP,(o)=>{e({...o,payload:{type:"drop",paths:o.payload.paths,position:new I(o.payload.position)}})}),r=await this.listen(P.DRAG_LEAVE,(o)=>{e({...o,payload:{type:"leave"}})});return async()=>{await Promise.all([t(),s(),n(),r()])}}async onFocusChanged(e){let t=await this.listen(P.WINDOW_FOCUS,(s)=>{e({...s,payload:!0})}),n=await this.listen(P.WINDOW_BLUR,(s)=>{e({...s,payload:!1})});return async()=>{await Promise.all([t(),n()])}}async onScaleChanged(e){return this.listen(P.WINDOW_SCALE_FACTOR_CHANGED,(t)=>{t.payload.size=new F(t.payload.size),e(t)})}async onThemeChanged(e){return this.listen(P.WINDOW_THEME_CHANGED,e)}}var tt;(function(e){e.Disabled="disabled",e.Throttle="throttle",e.Suspend="suspend"})(tt||(tt={}));var nt;(function(e){e.Default="default",e.FluentOverlay="fluentOverlay"})(nt||(nt={}));var st;(function(e){e.AppearanceBased="appearanceBased",e.Light="light",e.Dark="dark",e.MediumLight="mediumLight",e.UltraDark="ultraDark",e.Titlebar="titlebar",e.Selection="selection",e.Menu="menu",e.Popover="popover",e.Sidebar="sidebar",e.HeaderView="headerView",e.Sheet="sheet",e.WindowBackground="windowBackground",e.HudWindow="hudWindow",e.FullScreenUI="fullScreenUI",e.Tooltip="tooltip",e.ContentBackground="contentBackground",e.UnderWindowBackground="underWindowBackground",e.UnderPageBackground="underPageBackground",e.LiquidGlassRegular="liquidGlassRegular",e.LiquidGlassClear="liquidGlassClear",e.Mica="mica",e.Blur="blur",e.Acrylic="acrylic",e.Tabbed="tabbed",e.TabbedDark="tabbedDark",e.TabbedLight="tabbedLight"})(st||(st={}));var it;(function(e){e.FollowsWindowActiveState="followsWindowActiveState",e.Active="active",e.Inactive="inactive"})(it||(it={}));function $e(){return new Re(Me(),window.__TAURI_INTERNALS__.metadata.currentWebview.label,{skip:!0})}async function at(){return i("plugin:webview|get_all_webviews").then((e)=>e.map((t)=>new Re(new se(t.windowLabel,{skip:!0}),t.label,{skip:!0})))}var Se=["tauri://created","tauri://error"];class Re{constructor(e,t,n){if(this.window=e,this.label=t,this.listeners=Object.create(null),!(n===null||n===void 0?void 0:n.skip))i("plugin:webview|create_webview",{windowLabel:e.label,options:{...n,label:t,onNewWindow:typeof(n===null||n===void 0?void 0:n.onNewWindow)==="string"?{action:n.onNewWindow}:n===null||n===void 0?void 0:n.onNewWindow}}).then(async()=>this.emit("tauri://created")).catch(async(s)=>this.emit("tauri://error",s))}static async getByLabel(e){var t;return(t=(await at()).find((n)=>n.label===e))!==null&&t!==void 0?t:null}static getCurrent(){return $e()}static async getAll(){return at()}async listen(e,t){if(this._handleTauriEvent(e,t))return()=>{let n=this.listeners[e];n.splice(n.indexOf(t),1)};return W(e,t,{target:{kind:"Webview",label:this.label}})}async once(e,t){if(this._handleTauriEvent(e,t))return()=>{let n=this.listeners[e];n.splice(n.indexOf(t),1)};return me(e,t,{target:{kind:"Webview",label:this.label}})}async emit(e,t){if(Se.includes(e)){for(let n of this.listeners[e]||[])n({event:e,id:-1,payload:t});return}return fe(e,t)}async emitTo(e,t,n){if(Se.includes(t)){for(let s of this.listeners[t]||[])s({event:t,id:-1,payload:n});return}return he(e,t,n)}_handleTauriEvent(e,t){if(Se.includes(e)){if(!(e in this.listeners))this.listeners[e]=[t];else this.listeners[e].push(t);return!0}return!1}async position(){return i("plugin:webview|webview_position",{label:this.label}).then((e)=>new I(e))}async size(){return i("plugin:webview|webview_size",{label:this.label}).then((e)=>new F(e))}async close(){return i("plugin:webview|webview_close",{label:this.label})}async setSize(e){return i("plugin:webview|set_webview_size",{label:this.label,value:e instanceof O?e:new O(e)})}async setPosition(e){return i("plugin:webview|set_webview_position",{label:this.label,value:e instanceof H?e:new H(e)})}async setFocus(){return i("plugin:webview|set_webview_focus",{label:this.label})}async setAutoResize(e){return i("plugin:webview|set_webview_auto_resize",{label:this.label,value:e})}async hide(){return i("plugin:webview|webview_hide",{label:this.label})}async show(){return i("plugin:webview|webview_show",{label:this.label})}async setZoom(e){return i("plugin:webview|set_webview_zoom",{label:this.label,value:e})}async reparent(e){return i("plugin:webview|reparent",{label:this.label,window:typeof e==="string"?e:e.label})}async clearAllBrowsingData(){return i("plugin:webview|clear_all_browsing_data")}async setBackgroundColor(e){return i("plugin:webview|set_webview_background_color",{label:this.label,value:e})}async onDragDropEvent(e){let t=await this.listen(P.DRAG_ENTER,(o)=>{e({...o,payload:{type:"enter",paths:o.payload.paths,position:new I(o.payload.position)}})}),n=await this.listen(P.DRAG_OVER,(o)=>{e({...o,payload:{type:"over",position:new I(o.payload.position)}})}),s=await this.listen(P.DRAG_DROP,(o)=>{e({...o,payload:{type:"drop",paths:o.payload.paths,position:new I(o.payload.position)}})}),r=await this.listen(P.DRAG_LEAVE,(o)=>{e({...o,payload:{type:"leave"}})});return async()=>{await Promise.all([t(),s(),n(),r()])}}}var Fe={theme:"system",close_action:"ask",gitee_repo:"",use_cn_mirror:!0,auto_check_updates:!0,enable_splash:!0,plugin_dir:"",log_dir:"",onboarding_completed:!1,pp_device:"auto"};function E(){return typeof window<"u"&&"__TAURI_INTERNALS__"in window}async function ot(){if(!E())return{version:"0.8.5",os:"browser-preview",arch:"x86_64",repo:"chaoGoogle/folio",data_dir:"%LOCALAPPDATA%\\Folio",logs_dir:"<安装目录>\\logs",default_logs_dir:"<安装目录>\\logs",default_plugin_dir:"%LOCALAPPDATA%\\Folio\\plugins"};return(await i("cmd_get_app_info")).data??{version:"0.8.5",os:"unknown",arch:"unknown",repo:"chaoGoogle/folio",data_dir:"",logs_dir:"",default_logs_dir:"<安装目录>\\logs",default_plugin_dir:"%LOCALAPPDATA%\\Folio\\plugins"}}async function Oe(){if(!E()){try{let t=localStorage.getItem("folio_settings");if(t)return{...Fe,...JSON.parse(t)}}catch{}return{...Fe}}return(await i("cmd_get_settings")).data??{...Fe}}async function U(e){if(!E()){try{localStorage.setItem("folio_settings",JSON.stringify(e))}catch{}return{ok:!0,data:e,error:null}}return i("cmd_save_settings",{settings:e})}async function lt(){if(!E())return[];return(await i("cmd_get_history")).data??[]}async function ct(){if(!E())return{ok:!0,data:!0,error:null};return i("cmd_clear_history")}async function ie(e=120){if(!E())return"[浏览器预览模式] 运行日志默认保存在当前程序安装目录的 logs 文件夹内，可在上方自定义路径";return(await i("cmd_get_recent_logs",{maxLines:e})).data??"暂无日志"}async function _e(e){if(!E())return{ok:!0,data:!0,error:null};return i("cmd_open_path",{path:e})}async function Ne(e,t){if(!E())return;await i("cmd_perform_close",{action:e,remember:t})}async function ut(e){if(!E())return;try{await W("folio://close-requested",()=>e())}catch{}}async function dt(e,t,n=!1){if(!E()){let r=t[0]||"pdf";return n?[`D:\\文档\\示例_01.${r}`,`D:\\文档\\示例_02.${r}`]:[`D:\\文档\\示例文档.${r}`]}return(await i("cmd_pick_files",{req:{title:e,extensions:t,multiple:n}})).data??[]}async function pt(e){if(!E())return"D:\\文档\\输出目录";return(await i("cmd_pick_folder",{title:e})).data??null}async function gt(e,t,n){if(!E())return`D:\\文档\\${t}`;return(await i("cmd_save_file",{req:{title:e,default_name:t,extensions:n}})).data??null}async function mt(e,t){if(!E())return;try{await $e().onDragDropEvent((s)=>{if(s.payload.type==="over"||s.payload.type==="enter")t?.(!0);else if(s.payload.type==="leave")t?.(!1);else if(s.payload.type==="drop"){if(t?.(!1),s.payload.paths&&s.payload.paths.length>0)e(s.payload.paths)}})}catch{}}async function ft(e=!1){if(!E())return[{engine:"WordCom",available:!1,detail:"可选增强通道（未安装时自动使用内置引擎）"},{engine:"WpsCom",available:!1,detail:"可选增强通道（未安装时自动使用内置引擎）"},{engine:"LibreOffice",available:!1,detail:"免费开源可选排版引擎（未安装不影响本地核心功能）"}];return(await i("detect_engines",{force:e})).data??[]}async function re(){if(!E())return[{id:"x2t",name:"ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）",installed:!1,valid:!1,path:"%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",size_bytes:0,approx_size_mb:47.5},{id:"native-ocr",name:"原生 ONNX 深度 OCR 引擎（DirectML · PP-OCRv4 / YOLOv8 / SLANet_plus）",installed:!1,valid:!1,path:"%LOCALAPPDATA%\\Folio\\plugins\\native-ocr\\onnxruntime.dll",size_bytes:0,approx_size_mb:26}];return(await i("cmd_plugin_status")).data??[]}async function Be(e){if(!E())return{ok:!0,data:{id:e,name:"ONLYOFFICE x2t 全能转换引擎（PDF 转 Word / OFD 转 PDF / PDF 转图片）",installed:!1,valid:!1,path:"%LOCALAPPDATA%\\Folio\\plugins\\x2t\\x2t.exe",size_bytes:0,approx_size_mb:46},error:null};return i("cmd_verify_plugin",{id:e})}async function We(e){if(!E())return{ok:!1,data:null,error:"请在桌面客户端中安装插件。"};return i("cmd_install_plugin",{id:e})}async function ht(e){if(!E())return{ok:!1,data:null,error:"请在桌面客户端中删除插件。"};return i("cmd_delete_plugin",{id:e})}async function _t(){if(!E())return{ok:!0,data:{current_version:"0.8.5",latest_version:"0.8.5",has_update:!1,release_name:"Folio v0.8.5",release_notes:"浏览器预览模式：桌面客户端运行时会拉取静态 latest.json 更新清单。",release_url:"https://github.com/chaoGoogle/folio/releases",published_at:new Date().toISOString(),asset_name:null,asset_download_url:null,asset_size_bytes:null,source_used:"本地预览"},error:null};return i("cmd_check_for_updates")}async function bt(e,t,n=!0){if(!E())return{ok:!1,data:null,error:"请在桌面客户端中使用一键拉取并安装更新。"};return i("cmd_pull_update",{req:{download_url:e,file_name:t,launch_after_download:n}})}async function T(e,t){if(!E())return{ok:!0,data:{preview:!0,command:e,request:t},error:null};return i(e,{req:t})}async function be(e){if(!E())return()=>{};return await W("folio://plugin-progress",(n)=>{if(n.payload)e(n.payload)})}async function wt(){if(!E())return{ok:!0,data:{id:"native-ocr",name:"原生 ONNX 深度 OCR 引擎（DirectML）",installed:!0,valid:!0,path:"%LOCALAPPDATA%\\Folio\\plugins\\native-ocr\\onnxruntime.dll",size_bytes:27262976,approx_size_mb:26},error:null};return i("cmd_install_plugin")}async function He(){if(!E())return{cpu_cores:8,total_ram_gb:16,has_nvidia_gpu:!0,gpu_name:"NVIDIA GeForce RTX（演示）",nvidia_cuda_version:"12.6",native_ocr_ready:!1,recommended_tier:"full",reason:"检测到 8 核 CPU / 16.0 GB 内存 · 检测到 NVIDIA 独显（DirectML GPU 加速就绪）"};return(await i("cmd_get_hardware_profile")).data??{cpu_cores:4,total_ram_gb:8,has_nvidia_gpu:!1,gpu_name:"",nvidia_cuda_version:"",native_ocr_ready:!1,recommended_tier:"lite",reason:"默认使用多核 CPU 推理"}}async function yt(){if(!E())return{cpu_percent:42.5,ram_used_gb:8.4,ram_total_gb:16,gpu_percent:0,gpu_vram_used_mb:512,gpu_vram_total_mb:8192,gpu_name:"NVIDIA GeForce RTX（演示）",native_ocr_ready:!1};return(await i("cmd_get_system_usage")).data??{cpu_percent:0,ram_used_gb:0,ram_total_gb:8,gpu_percent:null,gpu_vram_used_mb:null,gpu_vram_total_mb:null,gpu_name:"",native_ocr_ready:!1}}async function vt(e){if(!E())return()=>{};return await W("folio://convert-progress",(n)=>{if(n.payload)e(n.payload)})}var xt={home:{title:"工作台概览",desc:"内置纯 Rust 核心，渲染插件按需下载，无需安装 WPS / Office，拖入文件即可处理。"},pdf:{title:"PDF 工具",desc:"拖入或选择 PDF 文件即可合并、拆分、压缩与加水印，全程本地离线。"},word:{title:"Word 工具",desc:"无需 Office 即可批量无损替换、对外脱敏清理、图片瘦身与损坏修复。"},convert:{title:"转换与批量",desc:"PDF / Word / 图片 / Markdown / OFD 互转与文件夹批量重命名预检。"},history:{title:"转换记录",desc:"查看本地持久化的文档处理历史，快速定位输出文件与排查异常。"},settings:{title:"系统设置",desc:"管理主题外观、托盘常驻、更新源与国内加速、按需依赖插件及运行日志。"}},Et=[15000,60000,180000],ye="home",Je="pdf-merge",N=null,M=null,g={theme:"system",close_action:"ask",gitee_repo:"",use_cn_mirror:!0,auto_check_updates:!0,enable_splash:!0,plugin_dir:"",log_dir:"",onboarding_completed:!1},we=0,Ue=null;function l(e){let t=document.getElementById(e);if(!t)throw Error(`Missing element #${e}`);return t}function v(e,t){let n=document.getElementById(e);if(n)n.value=t}function m(e){return(document.getElementById(e)?.value??"").trim()}function z(e,t,n){let s=e.includes("\\")?"\\":"/",r=Math.max(e.lastIndexOf("\\"),e.lastIndexOf("/")),o=r>=0?e.slice(0,r):".",p=r>=0?e.slice(r+1):e,u=p.lastIndexOf("."),w=u>0?p.slice(0,u):p,y=n??(u>0?p.slice(u+1):"out");return`${o}${s}${w}${t}.${y}`}function ze(e){let t=Math.max(e.lastIndexOf("\\"),e.lastIndexOf("/"));return t>0?e.slice(0,t):"."}function xe(e,t){if(!t)return;({"pdf-merge-inputs":()=>{if(!m("pdf-merge-output")){let s=t.includes("\\")?"\\":"/";v("pdf-merge-output",`${ze(t)}${s}合并输出.pdf`)}},"pdf-split-input":()=>v("pdf-split-outdir",ze(t)),"pdf-compress-input":()=>v("pdf-compress-output",z(t,"_压缩版","pdf")),"pdf-wm-input":()=>v("pdf-wm-output",z(t,"_水印","pdf")),"docx-rep-input":()=>v("docx-rep-output",z(t,"_替换后","docx")),"docx-clean-input":()=>v("docx-clean-output",z(t,"_已脱敏","docx")),"docx-slim-input":()=>v("docx-slim-output",z(t,"_瘦身版","docx")),"docx-repair-input":()=>v("docx-repair-output",z(t,"_已修复","docx")),"conv-p2w-input":()=>v("conv-p2w-output",z(t,"","docx")),"conv-p2i-input":()=>v("conv-p2i-outdir",ze(t)),"conv-p2m-input":()=>v("conv-p2m-output",z(t,"","md")),"conv-ofd-input":()=>v("conv-ofd-output",z(t,"","pdf"))})[e]?.()}var kt="",Lt=0,ae=null;function _(e,t,n=2600){let s=document.getElementById("folio-toast-container");if(!s)return;let r=Date.now();if(t===kt&&r-Lt<1200)return;if(kt=t,Lt=r,ae!==null)window.clearTimeout(ae),ae=null;s.innerHTML="";let o=document.createElement("div");o.className=`folio-toast ${e}`;let p=document.createElement("span");p.className="folio-toast-dot";let u=document.createElement("span");u.textContent=t,o.appendChild(p),o.appendChild(u),s.appendChild(o),ae=window.setTimeout(()=>{o.classList.add("hide"),window.setTimeout(()=>{if(o.parentElement===s)o.remove()},220),ae=null},n)}function Ge(e,t,n,s="running"){let r=l(e),o=Math.min(100,Math.max(0,n));r.className=`result-box show ${s==="done"?"ok":s==="fail"?"err":""}`;let p=r.querySelector(".task-progress-label"),u=r.querySelector(".task-progress-pct"),w=r.querySelector(".task-progress-fill");if(!p||!u||!w)r.innerHTML=`
+      <div class="task-progress" style="margin-bottom:0;background:transparent;border:none;padding:0;">
+        <div class="task-progress-head">
+          <span class="task-progress-label"></span>
+          <span class="task-progress-pct"></span>
+        </div>
+        <div class="task-progress-track">
+          <div class="task-progress-fill"></div>
+        </div>
+      </div>
+    `,p=r.querySelector(".task-progress-label"),u=r.querySelector(".task-progress-pct"),w=r.querySelector(".task-progress-fill");if(p)p.textContent=t;if(u)u.textContent=`${Math.round(o)}%`;if(w)w.className=`task-progress-fill ${s==="done"?"done":s==="fail"?"fail":""}`,w.style.width=`${o}%`}function Pt(e){if(!Number.isFinite(e)||e<=0)return"0 B";if(e<1024)return`${e} B`;if(e<1048576)return`${(e/1024).toFixed(1)} KB`;return`${(e/1048576).toFixed(2)} MB`}function Ot(e){let t=[],n;if(e===null||e===void 0)return{chips:t};if(typeof e==="string"){if(e.includes("\\")||e.includes("/"))n=e;else if(e.trim())t.push(e.trim());return{chips:t,outputPath:n}}if(typeof e==="number")return t.push(`处理数量：${e}`),{chips:t};if(Array.isArray(e)){if(t.push(`生成文件数：${e.length} 个`),typeof e[0]==="string")n=e[0];return{chips:t,outputPath:n}}if(typeof e==="object"){let s=e;if(s.preview===!0){t.push("浏览器预览模式（桌面客户端将执行真实本地内核）");let r=s.request??{};if(typeof r.output==="string")n=r.output;else if(typeof r.output_dir==="string")n=r.output_dir;return{chips:t,outputPath:n}}if(typeof s.original_bytes==="number"&&typeof s.compressed_bytes==="number"){let r=s.original_bytes>0?((s.original_bytes-s.compressed_bytes)/s.original_bytes*100).toFixed(1):"0.0";t.push(`原体积：${Pt(s.original_bytes)}`),t.push(`压缩后：${Pt(s.compressed_bytes)}`),t.push(`节省：${r}%`)}if(typeof s.replacements==="number")t.push(`替换处数：${s.replacements} 处`);if(typeof s.pages_processed==="number")t.push(`处理页数：${s.pages_processed} 页`);if(typeof s.page_count==="number")t.push(`总页数：${s.page_count} 页`);if(typeof s.images_extracted==="number"&&s.images_extracted>0)t.push(`保留图片：${s.images_extracted} 张`);if(typeof s.engine_used==="string"&&s.engine_used.trim())t.push(`引擎：${s.engine_used}`);if(typeof s.extracted_pages==="number")t.push(`提取页数：${s.extracted_pages} 页`);if(typeof s.char_count==="number")t.push(`提取字数：${s.char_count} 字`);if(typeof s.paragraph_count==="number"&&s.paragraph_count>0)t.push(`段落：${s.paragraph_count} 段`);if(typeof s.paragraphs==="number")t.push(`提取段落：${s.paragraphs} 段`);if(typeof s.images_compressed==="number")t.push(`优化图片：${s.images_compressed} 张`);if(typeof s.removed_comments==="number")t.push(`清除批注：${s.removed_comments} 条`);if(typeof s.renamed_count==="number")t.push(`已重命名：${s.renamed_count} 个`);if(Array.isArray(s.items))t.push(`匹配文件：${s.items.length} 个`);if(Array.isArray(s.conflicts))t.push(s.conflicts.length>0?`发现冲突：${s.conflicts.length} 处`:"无重名冲突");if(typeof s.output_path==="string")n=s.output_path;else if(typeof s.output==="string")n=s.output}return{chips:t,outputPath:n}}function C(e,t,n,s,r){let o=l(e);o.className=`result-box show ${t?"ok":"err"}`,o.innerHTML="";let p=document.createElement("div");p.className="task-progress",p.style.marginBottom="10px",p.style.background="transparent",p.style.border="none",p.style.padding="0",p.innerHTML=`
+    <div class="task-progress-head">
+      <span>${n}</span>
+      <span class="task-progress-pct" style="color:${t?"var(--success)":"var(--danger)"}">${t?"100%":"中断"}</span>
+    </div>
+    <div class="task-progress-track">
+      <div class="task-progress-fill ${t?"done":"fail"}" style="width:100%"></div>
+    </div>
+  `,o.appendChild(p);let{chips:u,outputPath:w}=Ot(s),y=w||r;if(u.length>0){let d=document.createElement("div");d.className="result-meta-chips";for(let b of u){let a=document.createElement("span");a.className="result-chip",a.textContent=b,d.appendChild(a)}o.appendChild(d)}if(t&&s&&typeof s==="object"&&s.quality){let d=s.quality,b=document.createElement("div");b.className="quality-card";let a=d.score>=85?"good":d.score>=65?"warn":"bad",c=d.fonts_detected&&d.fonts_detected.length>0?`字体 ${d.fonts_detected.slice(0,3).join(" / ")}`:"默认字体",f=`段落 ${d.paragraph_count} · 表格 ${d.table_count} · 图片 ${d.image_count} · 文本保留 ${d.char_retention_pct}% · ${c}`,h=d.issues&&d.issues.length>0?`<ul class="quality-issues">${d.issues.map((x)=>`<li>${x}</li>`).join("")}</ul>`:'<div class="quality-ok-note">✓ 未检测到页面溢出、乱码或明显内容缺失</div>';if(b.innerHTML=`
+      <div class="quality-head">
+        <span>Folio 转换质量体检</span>
+        <span class="quality-score ${a}">${d.score} 分 · ${d.grade}</span>
+      </div>
+      <div style="color:var(--text-muted);font-size:12px;">${f}</div>
+      ${h}
+    `,d.recommend_ocr===!0){let x=document.createElement("div");x.style.cssText="margin-top:6px;font-size:12px;color:var(--text-muted);",x.textContent="提示：检测到疑似扫描件或复杂版面，可开启上方「扫描件 / 乱码自动启用高精度 OCR」开关后重新转换。",b.appendChild(x)}o.appendChild(b)}if(t&&y){let d=document.createElement("div");d.className="result-path-row";let b=document.createElement("span");b.className="result-path-text",b.title=y,b.textContent=`输出位置：${y}`;let a=document.createElement("button");a.className="btn btn-soft btn-sm",a.type="button",a.textContent="打开位置",a.addEventListener("click",()=>void _e(y)),d.appendChild(b),d.appendChild(a),o.appendChild(d)}}function At(e){if(e==="system")return window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";return e}function oe(e){let t=At(e);document.documentElement.setAttribute("data-theme",t),l("btn-toggle-theme").textContent=t==="dark"?"浅色":"深色",v("set-theme",e)}function J(e,t){ye=e,document.querySelectorAll(".nav-item").forEach((s)=>{s.classList.toggle("active",s.dataset.section===e)}),["home","pdf","word","convert","history","settings"].forEach((s)=>{l(`section-${s}`).classList.toggle("hidden",s!==e)}),l("main-area").classList.toggle("home-fit",e==="home");let n=xt[e]??xt.home;if(l("page-title").textContent=n.title,l("page-desc").textContent=n.desc,t)Mt(e,t);else if(["pdf","word","convert"].includes(e)){let s=l(`section-${e}`).querySelector(".tab-btn.active");if(s?.dataset.tool)Je=s.dataset.tool}if(e==="history")je();else if(e==="settings")$t()}function Mt(e,t){Je=t;let n=l(`section-${e}`);n.querySelectorAll(".tab-btn").forEach((s)=>{s.classList.toggle("active",s.dataset.tool===t)}),n.querySelectorAll(".tool-panel").forEach((s)=>{s.classList.toggle("hidden",s.id!==`panel-${t}`)})}function Nt(e){if(e.length===0)return;if(ye==="home"||ye==="history"||ye==="settings"){let s=e[0].toLowerCase();if(s.endsWith(".docx"))J("word","docx-replace");else if(s.endsWith(".ofd"))J("convert","ofd-to-pdf");else if(s.endsWith(".pdf"))J("pdf",e.length>1?"pdf-merge":"pdf-compress");else J("convert","batch-rename")}let n={"pdf-merge":{id:"pdf-merge-inputs",multi:!0},"pdf-split":{id:"pdf-split-input"},"pdf-compress":{id:"pdf-compress-input"},"pdf-watermark":{id:"pdf-wm-input"},"docx-replace":{id:"docx-rep-input"},"docx-clean":{id:"docx-clean-input"},"docx-slim":{id:"docx-slim-input"},"docx-repair":{id:"docx-repair-input"},"pdf-to-docx":{id:"conv-p2w-input"},"pdf-to-images":{id:"conv-p2i-input"},"pdf-to-md":{id:"conv-p2m-input"},"ofd-to-pdf":{id:"conv-ofd-input"},"batch-rename":{id:"rename-dir"}}[Je];if(!n)return;if(n.multi){let s=m(n.id).split(/\r?\n/).filter(Boolean),r=Array.from(new Set([...s,...e]));v(n.id,r.join(`
+`)),xe(n.id,r[0])}else v(n.id,e[0]),xe(n.id,e[0])}var Q=null,Bt=null;function Z(e,t){if(Q=e,Bt=t,e!==null){let u=document.getElementById("status-text");if(u)u.textContent=e.length>0?`内置核心就绪 · 增强：${e.join(" / ")}`:"内置纯 Rust 核心就绪"}let n=l("engine-list");n.innerHTML="";let s=t===!0?"已安装 · 完整":"按需自动下载（约 46 MB）",r=e===null?"按需检测":e.length>0?`可用：${e.join("/")}`:"按需可选",o=e===null?"点击「重新探测」检测本机 Office / WPS / LibreOffice（启动不扫描）。":e.length>0?"复杂 Word/PDF 互转自动优先调用本机已安装的 Office / WPS / LibreOffice。":"未检测到 WPS/Office/LibreOffice，不影响内置核心使用。",p=[{name:"内置 Rust 核心引擎",badge:"已内置 · 就绪",active:!0,detail:"PDF 合并/拆分/压缩/水印、Word 替换/脱敏/瘦身/修复、OFD 转 PDF 零依赖运行。"},{name:"ONLYOFFICE x2t 全能引擎",badge:s,active:t===!0,detail:t===!0?"已缓存至插件目录，离线支持高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片。":"单一按需下载插件，解锁高保真 PDF 转 Word / OFD / 转图，可在「设置」中自定义路径。"},{name:"可选外部排版引擎",badge:r,active:(e?.length??0)>0,detail:o}];for(let u of p){let w=document.createElement("div");w.className="engine-item",w.innerHTML=`
+      <div class="engine-item-head">
+        <span>${u.name}</span>
+        <span class="update-badge" style="${u.active?"":"background:var(--surface-hover);color:var(--text-muted);"}">${u.badge}</span>
+      </div>
+      <div class="engine-detail">${u.detail}</div>
+    `,n.appendChild(w)}}var qe=!1,Ct=0;async function Wt(e=!0){let t=Date.now(),n=document.getElementById("btn-refresh-engines");if(qe||e&&t-Ct<3000)return;if(qe=!0,Ct=t,n)n.disabled=!0,n.textContent="检测中…";try{let[s,r]=await Promise.all([ft(e),re()]),o=s.filter((u)=>u.available).map((u)=>u.engine),p=r.some((u)=>u.id==="x2t"&&u.valid);Z(o,p),_("ok",p?"引擎探测完成，内置核心与 ONLYOFFICE x2t 均已就绪":"引擎探测完成，内置核心已就绪")}catch{_("err","引擎探测失败，请稍后重试")}finally{if(qe=!1,n){let s=3;n.textContent=`已检测 (${s}s)`;let r=window.setInterval(()=>{if(s-=1,s<=0)window.clearInterval(r),n.disabled=!1,n.textContent="重新探测";else n.textContent=`已检测 (${s}s)`},1000)}}}function It(e){let t=l("sidebar-update-badge");if(e&&e.has_update)t.textContent=`新版 v${e.latest_version}`,t.classList.remove("hidden"),t.classList.add("has-new");else t.textContent="",t.classList.add("hidden"),t.classList.remove("has-new")}function Ht(e){let t=document.getElementById("update-modal");if(!t)return;let n=e.asset_size_bytes?` · ${(e.asset_size_bytes/1048576).toFixed(2)} MB`:"";l("update-modal-title").textContent=`发现新版本 Folio v${e.latest_version}`,l("update-modal-subtitle").textContent=`当前版本 v${e.current_version} → 最新版本 v${e.latest_version}${n}，点击「立即更新」将自动退出、静默替换并重新打开软件。`,l("update-modal-notes").textContent=e.release_notes||e.release_name||"包含功能优化与问题修复。",t.classList.add("open")}function ve(e){let t=l("btn-check-update-now");if(t.disabled=!1,e&&e.has_update)t.classList.add("btn-primary"),t.dataset.mode="update",t.textContent=`立即更新 v${e.latest_version}`;else t.classList.remove("btn-primary"),t.dataset.mode="check",t.textContent="检查更新"}async function Ve(e=!1){let t=l("btn-check-update-now");t.disabled=!0,t.textContent="检查中…";try{let n=await _t();if(!n.ok||!n.data){if(It(null),ve(null),!e)_("err",n.error??"检查更新失败");else if(we<Et.length){let r=Et[we];if(we+=1,Ue!==null)window.clearTimeout(Ue);Ue=window.setTimeout(()=>void Ve(!0),r)}return}we=0;let s=n.data;if(N=s,l("upd-current").textContent=`v${s.current_version}`,l("upd-latest").textContent=`v${s.latest_version}`,l("upd-notes").textContent=`[来源：${s.source_used||"官方源"}]
+`+(s.release_notes||s.release_name||"无更新说明"),It(s),ve(s),s.has_update)Ht(s);else if(!e)_("ok",`当前 v${s.current_version} 已是最新版本`)}catch{ve(N)}}async function Dt(){if(!N)return;if(!N.asset_download_url||!N.asset_name){if(N.release_url)window.open(N.release_url,"_blank");return}let e=l("btn-check-update-now"),t=document.getElementById("btn-update-modal-install");if(e.disabled=!0,e.textContent="正在更新…",t)t.disabled=!0,t.textContent="正在下载并更新…";try{let n=await bt(N.asset_download_url,N.asset_name,!0);if(n.ok&&n.data){document.getElementById("update-modal")?.classList.remove("open");let s=(n.data.bytes_written/1048576).toFixed(2);_("ok",n.data.silent_inplace?`更新包已就绪（${s} MB），软件将自动退出、静默替换并重新打开…`:`安装包已下载完成（${s} MB），正在自动安装…`,4500)}else _("err",n.error??"拉取更新失败")}finally{if(ve(N),t)t.disabled=!1,t.textContent="立即更新"}}async function je(){let e=l("history-list"),t=await lt();if(e.innerHTML="",t.length===0){e.innerHTML='<div class="field-hint" style="padding:20px 0;text-align:center;">暂无转换记录，执行任意 PDF / Word / 转换任务后将自动保存在本地。</div>';return}for(let n of t){let s=document.createElement("div");s.className="history-item";let r=document.createElement("div");if(r.className="history-meta",r.innerHTML=`
+      <div class="history-head">
+        <span class="history-title">${n.tool_label}</span>
+        <span class="${n.success?"history-badge-ok":"history-badge-err"}">${n.success?"成功":"失败"}</span>
+        <span class="history-time">${n.timestamp} · ${n.duration_ms} ms</span>
+      </div>
+      <div class="history-path">${n.summary}</div>
+      ${n.output?`<div class="history-time">输出：${n.output}</div>`:""}
+    `,s.appendChild(r),n.output){let o=document.createElement("button");o.className="btn btn-sm",o.type="button",o.textContent="打开位置",o.addEventListener("click",()=>void _e(n.output)),s.appendChild(o)}e.appendChild(s)}}var q=new Map,Tt=!1;function St(e){let t=Math.max(0,Math.min(100,Math.round(e.percent))),n=e.phase==="extracting"?`解压校验 ${t}%`:e.phase==="done"?"完成 100%":e.phase==="connecting"?`连接中 ${t}%`:`下载中 ${t}%`;return{pct:t,text:n}}function Ye(e){let t=document.querySelector(`button[data-plugin-dl="${e.id}"]`);if(!t)return;let n=t.querySelector(".btn-prog-fill"),s=t.querySelector(".btn-prog-label"),{pct:r,text:o}=St(e);if(t.disabled=!0,n)n.style.width=`${r}%`;if(s)s.textContent=o}async function Ut(){if(Tt)return;Tt=!0,await be((e)=>{if(e.phase==="done"){q.delete(e.id),Ye(e);let t=document.getElementById("section-settings");if(t&&!t.classList.contains("hidden"))j();return}q.set(e.id,e),Ye(e)})}async function j(){Ut();let e=l("plugin-manager-list"),t=await re();e.innerHTML="";for(let n of t){let s=document.createElement("div");s.className="setting-row";let r=n.size_bytes>0?`${(n.size_bytes/1048576).toFixed(2)} MB`:`约 ${n.approx_size_mb} MB`,o=n.valid?`已安装且完整（${r}）`:n.installed?"文件不完整，建议重新下载":`未安装（${r}）`,p=document.createElement("div");p.className="setting-info",p.innerHTML=`
+      <div class="setting-label">${n.name} <span class="update-badge" style="margin-left:6px;${n.valid?"":"background:var(--surface-hover);color:var(--text-muted);"}">${o}</span></div>
+      <div class="setting-desc">${n.detail?`${n.detail} · `:""}${n.path}</div>
+    `;let u=document.createElement("div");u.style.display="flex",u.style.gap="8px";let w=q.get(n.id)??(n.downloading?{id:n.id,phase:n.progress_phase||"downloading",percent:n.progress_percent||5,downloaded_bytes:0,total_bytes:0}:void 0);if(w)q.set(n.id,w);let y=document.createElement("button");y.className="btn btn-primary btn-sm btn-prog",y.type="button",y.dataset.pluginDl=n.id;let d=w?`${Math.max(2,Math.round(w.percent))}%`:"0%",b=w?St(w).text:n.valid?"重新下载":"下载插件";y.disabled=Boolean(w),y.innerHTML=`<span class="btn-prog-fill" style="width:${d};"></span><span class="btn-prog-label">${b}</span>`,y.addEventListener("click",async()=>{if(q.has(n.id))return _("info","插件下载中…",2000);let a={id:n.id,phase:"connecting",percent:2,downloaded_bytes:0,total_bytes:0};q.set(n.id,a),Ye(a),_("info","插件下载中…",3500);try{let c=await We(n.id);if(q.delete(n.id),c.ok){if(_("ok",`${n.name} 下载并校验完成`),n.id==="x2t")Z(Q,!0)}else _("err",c.error??"下载失败")}catch{q.delete(n.id),_("err","下载异常中断，请重试")}await j()}),u.appendChild(y);if(n.installed){let a=document.createElement("button");a.className="btn btn-sm btn-danger-outline",a.type="button",a.textContent="删除",a.addEventListener("click",async()=>{a.disabled=!0;try{let c=await ht(n.id);if(c.ok){if(_("ok",`已删除 ${n.name}，释放本地空间`),n.id==="x2t")Z(Q,!1)}else _("err",c.error??"删除失败")}catch{_("err","删除插件异常，请重试")}finally{a.disabled=!1,await j()}}),u.appendChild(a)}s.appendChild(p),s.appendChild(u),e.appendChild(s)}}async function $t(){g=await Oe(),v("set-theme",g.theme),v("set-pp-device",g.pp_device||"auto"),v("conv-p2w-pp-device",g.pp_device||"auto"),He().then((n)=>{let s=document.getElementById("hw-profile-badge"),r=document.getElementById("hw-profile-desc");if(s){let o=n.has_nvidia_gpu?" · DirectML GPU ✓":" · 多核 CPU";s.textContent=`硬件画像（${n.cpu_cores}核 / ${n.total_ram_gb}GB${o}）`}if(r)r.textContent=n.reason}),v("set-close-action",g.close_action),v("set-gitee-repo",g.gitee_repo),v("set-plugin-dir",g.plugin_dir||M?.default_plugin_dir||"");let e=g.log_dir||M?.default_logs_dir||M?.logs_dir||"<安装目录>\\logs";v("set-log-dir",e);let t=document.getElementById("set-enable-splash");if(t)t.checked=g.enable_splash!==!1;l("set-cn-mirror").checked=g.use_cn_mirror;{let n=document.getElementById("set-auto-update");if(n)n.checked=g.auto_check_updates}l("set-logs-dir").textContent=`当前日志目录：${e}`,await j(),l("log-viewer").textContent=await ie(120)}async function A(e,t,n){Ge(e,t,25,"running");let s=25,r=window.setInterval(()=>{s=Math.min(88,s+14),Ge(e,t,s,"running")},180);try{return await n()}finally{window.clearInterval(r)}}async function zt(e){if(e==="pdf-merge"){let t=m("pdf-merge-inputs").split(/\r?\n/).map((r)=>r.trim()).filter(Boolean),n=m("pdf-merge-output");if(t.length<2||!n)return _("err","请先选择至少 2 个 PDF 文件并确认输出路径");let s=await A("result-pdf","正在合并 PDF 文档…",()=>T("cmd_merge_pdfs",{inputs:t,output:n}));return C("result-pdf",s.ok,s.ok?typeof s.data==="number"?`合并完成 · 共 ${s.data} 页`:"PDF 合并完成":s.error??"执行失败",s.data,n)}if(e==="pdf-split"){let t=m("pdf-split-input"),n=m("pdf-split-ranges"),s=m("pdf-split-outdir"),r=m("pdf-split-prefix")||"part";if(!t||!n||!s)return _("err","请先选择源 PDF、页码范围与输出文件夹");let o=await A("result-pdf","正在按页码范围拆分 PDF…",()=>T("cmd_split_pdf_ranges",{input:t,ranges_spec:n,output_dir:s,prefix:r}));return C("result-pdf",o.ok,o.ok?"拆分完成":o.error??"执行失败",o.data)}if(e==="pdf-compress"){let t=m("pdf-compress-input"),n=m("pdf-compress-output");if(!t||!n)return _("err","请先选择源 PDF 文件");let s=await A("result-pdf","正在重压缩 PDF 内容流…",()=>T("cmd_compress_pdf",{input:t,output:n}));return C("result-pdf",s.ok,s.ok?"PDF 压缩完成":s.error??"执行失败",s.data,n)}if(e==="pdf-watermark"){let t=m("pdf-wm-input"),n=m("pdf-wm-output"),s=m("pdf-wm-text"),r=Number(m("pdf-wm-opacity")||"0.25");if(!t||!n||!s)return _("err","请先选择源 PDF 并填写水印文字");let o=await A("result-pdf","正在写入防篡改水印…",()=>T("cmd_add_watermark",{input:t,output:n,text:s,opacity:r}));return C("result-pdf",o.ok,o.ok?"水印添加完成":o.error??"执行失败",o.data,n)}if(e==="docx-replace"){let t=m("docx-rep-input"),n=m("docx-rep-output"),s=m("docx-rep-find"),r=m("docx-rep-replace");if(!t||!n||!s)return _("err","请先选择源 Word 文档并填写查找文本");let o=await A("result-word","正在执行 Word 无损替换…",()=>T("cmd_replace_docx",{input:t,output:n,rules:[[s,r]],use_regex:!1}));return C("result-word",o.ok,o.ok?"Word 无损替换完成":o.error??"执行失败",o.data,n)}if(e==="docx-clean"){let t=m("docx-clean-input"),n=m("docx-clean-output");if(!t||!n)return _("err","请先选择源 Word 文档");let s=await A("result-word","正在清理敏感元数据与批注…",()=>T("cmd_clean_docx",{input:t,output:n}));return C("result-word",s.ok,s.ok?"Word 脱敏清理完成":s.error??"执行失败",s.data,n)}if(e==="docx-slim"){let t=m("docx-slim-input"),n=m("docx-slim-output");if(!t||!n)return _("err","请先选择源 Word 文档");let s=await A("result-word","正在压缩 Word 内嵌图片…",()=>T("cmd_slim_docx",{input:t,output:n}));return C("result-word",s.ok,s.ok?"Word 文档瘦身完成":s.error??"执行失败",s.data,n)}if(e==="docx-repair"){let t=m("docx-repair-input"),n=m("docx-repair-output");if(!t||!n)return _("err","请先选择需要修复的 Word 文档");let s=await A("result-word","正在重建修复 Word 归档…",()=>T("cmd_repair_docx",{input:t,output:n}));return C("result-word",s.ok,s.ok?"Word 损坏修复完成":s.error??"执行失败",s.data,n)}if(e==="pdf-to-docx"){let t=m("conv-p2w-input"),n=m("conv-p2w-output");if(!t||!n)return _("err","请先选择源 PDF 文件");if(!(document.getElementById("conv-p2w-use-pp")?.checked??!1)){let h=await A("result-convert","正在通过 ONLYOFFICE x2t 转换为 Word 并执行质量体检…",()=>T("cmd_pdf_to_docx",{input:t,output:n,engine:"auto",use_native_ocr:!1}));return C("result-convert",h.ok,h.ok?"PDF 转 Word 完成":h.error??"执行失败",h.data,n)}let r=4,o="正在执行 ONLYOFFICE x2t 高保真主转换（扫描件/乱码自动触发原生 OCR 优化）…",p="正在读取本机 CPU / 内存 / GPU 状态…",u=!1,w=!1,y=!1,d=null,b=null,a=null,c=()=>{if(u)return;Ge("result-convert",`${o}（${p}）`,r,"running")};c();let f=async()=>{if(u||w)return;w=!0;try{let h=await yt();if(u)return;let x=h.gpu_percent!==null?`GPU ${h.gpu_percent}%${h.native_ocr_ready?" (DirectML 加速)":" (多核 CPU)"}`:"无 DirectML GPU（多核 CPU 优化）";p=`CPU ${h.cpu_percent}% · 内存 ${h.ram_used_gb}/${h.ram_total_gb} GB · ${x}`,c()}catch{}finally{w=!1}};try{f(),d=window.setInterval(()=>void f(),1800),b=await vt((k)=>{if(u)return;if(!y)y=!0,r=Math.max(4,Math.min(99,k.percent));else r=Math.max(r,Math.min(99,k.percent));if(k.message)o=k.message;c()}),a=await be((k)=>{if(u||y||k.id!=="native-ocr")return;if(k.phase==="done")r=Math.max(r,8),o="原生 ONNX OCR 插件已就绪，正在初始化推理引擎…";else if(k.phase==="extracting")r=Math.max(r,Math.min(45,Math.round(k.percent*0.45))),o=`正在解压并校验原生 ONNX OCR 引擎 (${k.percent}%)…`;else r=Math.max(r,Math.min(40,Math.round(k.percent*0.4))),o=`正在按需下载原生 ONNX OCR 引擎 (${k.percent}%)…`;c()});let h=m("conv-p2w-pp-device")||g.pp_device||"auto",x=await T("cmd_pdf_to_docx",{input:t,output:n,engine:"auto",use_native_ocr:!0,pp_device:h});if(u=!0,d!==null)window.clearInterval(d),d=null;return C("result-convert",x.ok,x.ok?"PDF 转 Word 完成":x.error??"执行失败",x.data,n)}catch(h){return u=!0,C("result-convert",!1,`PDF 深度转换调用异常：${h instanceof Error?h.message:String(h)}`)}finally{if(u=!0,d!==null)window.clearInterval(d);if(b)b();if(a)a()}}if(e==="pdf-to-images"){let t=m("conv-p2i-input"),n=m("conv-p2i-outdir"),s=Number(m("conv-p2i-dpi")||"150"),r=m("conv-p2i-format")||"png";if(!t||!n)return _("err","请先选择源 PDF 文件与输出文件夹");let o=await A("result-convert","正在通过 ONLYOFFICE x2t 导出高清图片…",()=>T("cmd_pdf_to_images",{input:t,output_dir:n,dpi:s,format:r}));if(o.ok)Z(Q,!0);return C("result-convert",o.ok,o.ok?`已导出 ${o.data?.length??0} 张高清图片`:o.error??"导出失败",o.data)}if(e==="pdf-to-md"){let t=m("conv-p2m-input"),n=m("conv-p2m-output");if(!t||!n)return _("err","请先选择源 PDF 文件");let h=document.getElementById("conv-p2m-use-ocr")?.checked??!1,s=await A("result-convert",h?"正在通过原生 ONNX 深度 OCR 识别扫描件并导出 Markdown…":"正在提取 Markdown 结构文本…",()=>T("cmd_pdf_to_markdown",{input:t,output:n,use_ocr:h}));return C("result-convert",s.ok,s.ok?"Markdown 导出完成":s.error??"执行失败",s.data,n)}if(e==="ofd-to-pdf"){let t=m("conv-ofd-input"),n=m("conv-ofd-output");if(!t||!n)return _("err","请先选择源 OFD 文件");let s=await A("result-convert","正在解析国标 OFD 并生成 PDF…",()=>T("cmd_ofd_to_pdf",{input:t,output:n}));return C("result-convert",s.ok,s.ok?"OFD 转 PDF 完成":s.error??"执行失败",s.data,n)}if(e==="batch-rename"||e==="batch-rename-exec"){let t=m("rename-dir"),n=m("rename-prefix"),s=Number(m("rename-start")||"1");if(!t)return _("err","请先选择需要重命名的目标文件夹");let r=e==="batch-rename-exec"?"cmd_execute_batch_rename":"cmd_preview_batch_rename",p=await A("result-convert",e==="batch-rename-exec"?"正在安全执行批量重命名…":"正在扫描文件夹并生成重命名预览…",()=>T(r,{files:[t],prefix:n,start_index:s,index_digits:3})),u=e==="batch-rename-exec"?"批量重命名执行完成":"重命名计划预览已生成（确认无冲突后点击「确认执行重命名」）";return C("result-convert",p.ok,p.ok?u:p.error??"执行失败",p.data,t)}}function qt(){let e=l("first-launch-splash");e.classList.remove("hidden");let t=()=>{e.classList.add("fade-out"),window.setTimeout(()=>e.classList.add("hidden"),460)};e.addEventListener("click",t,{once:!0}),window.setTimeout(t,1800)}document.addEventListener("DOMContentLoaded",async()=>{Gt(),document.querySelectorAll(".nav-item").forEach((a)=>{a.addEventListener("click",()=>J(a.dataset.section||"home"))}),document.querySelectorAll(".feature-card").forEach((a)=>{a.addEventListener("click",()=>{J(a.dataset.jump||"home",a.dataset.tool)})}),document.querySelectorAll(".tabs").forEach((a)=>{let c=a.dataset.tabGroup||"";a.querySelectorAll(".tab-btn").forEach((f)=>{f.addEventListener("click",()=>Mt(c,f.dataset.tool||""))})}),document.querySelectorAll("[data-pick]").forEach((a)=>{a.addEventListener("click",async()=>{let c=a.dataset.pick||"",f=a.dataset.ext?a.dataset.ext.split(","):[],h=a.dataset.multi==="true",x=await dt(h?"选择多个文档":"选择文档",f,h);if(x.length===0)return;if(h){let k=m(c).split(/\r?\n/).filter(Boolean),R=Array.from(new Set([...k,...x]));v(c,R.join(`
+`)),xe(c,R[0])}else if(v(c,x[0]),xe(c,x[0]),c==="conv-p2m-input")_("info","已选好 PDF，请点击下方「导出 Markdown」开始转换")})}),document.querySelectorAll("[data-folder]").forEach((a)=>{a.addEventListener("click",async()=>{let c=a.dataset.folder||"",f=await pt("选择文件夹");if(!f)return;if(v(c,f),c==="set-plugin-dir")g={...g,plugin_dir:f},await U(g),await j(),_("ok",`已更新插件下载目录：${f}`);else if(c==="set-log-dir")g={...g,log_dir:f},await U(g),l("set-logs-dir").textContent=`当前日志目录：${f}`,l("log-viewer").textContent=await ie(120),_("ok",`已更新日志存放路径：${f}`)})});let e=document.getElementById("btn-reset-log-dir");if(e)e.addEventListener("click",async()=>{let a=M?.default_logs_dir||"<安装目录>\\logs";v("set-log-dir",a),g={...g,log_dir:""},await U(g),l("set-logs-dir").textContent=`当前日志目录：${a}`,l("log-viewer").textContent=await ie(120),_("ok",`已恢复默认日志路径：${a}`)});document.querySelectorAll("[data-save]").forEach((a)=>{a.addEventListener("click",async()=>{let c=a.dataset.save||"",f=a.dataset.ext?a.dataset.ext.split(","):[],h=a.dataset.default||"output.pdf",x=await gt("选择保存位置",h,f);if(x)v(c,x)})});let t=new Set;document.querySelectorAll("[data-run]").forEach((a)=>{a.addEventListener("click",async()=>{let c=a.dataset.run||"";if(!c||t.has(c))return;t.add(c),a.disabled=!0;try{await zt(c)}catch(f){_("err",`执行异常：${f instanceof Error?f.message:String(f)}`)}finally{t.delete(c),a.disabled=!1}})});let n=document.getElementById("btn-reset-plugin-dir");if(n)n.addEventListener("click",async()=>{let a=M?.default_plugin_dir||"%LOCALAPPDATA%\\Folio\\plugins";v("set-plugin-dir",a),g={...g,plugin_dir:""},await U(g),await j(),_("ok",`已恢复默认插件目录：${a}`)});if(window.matchMedia)window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(g.theme==="system")oe("system")});l("btn-toggle-theme").addEventListener("click",async()=>{let c=At(g.theme)==="dark"?"light":"dark";g={...g,theme:c},oe(c),await U(g)});let s=document.getElementById("btn-jump-settings-update");if(s)s.addEventListener("click",()=>{J("settings"),document.getElementById("settings-update-card")?.scrollIntoView({behavior:"smooth",block:"start"})});l("btn-check-update-now").addEventListener("click",()=>{if(l("btn-check-update-now").dataset.mode==="update"&&N?.has_update)Dt();else Ve(!1)}),document.getElementById("btn-update-modal-later")?.addEventListener("click",()=>{document.getElementById("update-modal")?.classList.remove("open")}),document.getElementById("btn-update-modal-install")?.addEventListener("click",()=>{Dt()}),l("btn-refresh-engines").addEventListener("click",()=>void Wt(!0));let r=l("onboarding-modal"),o=async()=>{r.classList.add("open");let a=l("btn-onboarding-download"),c=l("btn-onboarding-finish"),f=l("onboarding-step-plugin"),h=l("onboarding-plugin-desc");if((await re()).some((R)=>R.id==="x2t"&&R.valid))f.classList.remove("active"),f.classList.add("done"),h.textContent="ONLYOFFICE x2t 全能转换引擎已安装且校验通过，全部功能均已就绪！",a.classList.add("hidden"),c.classList.remove("hidden");else f.classList.add("active"),f.classList.remove("done"),h.textContent="用于高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片，下载一次永久离线复用",a.classList.remove("hidden"),a.disabled=!1,a.textContent="立即下载插件",c.classList.add("hidden")},p=async()=>{if(r.classList.remove("open"),!g.onboarding_completed)g={...g,onboarding_completed:!0},await U(g)};l("btn-onboarding-skip").addEventListener("click",()=>void p()),l("btn-onboarding-finish").addEventListener("click",()=>void p()),l("btn-onboarding-download").addEventListener("click",async()=>{let a=l("btn-onboarding-download"),c=l("btn-onboarding-finish"),f=l("onboarding-progress"),h=l("onboarding-progress-fill"),x=l("onboarding-progress-pct"),k=l("onboarding-progress-label");a.disabled=!0,a.textContent="正在下载…",f.classList.remove("hidden"),h.classList.remove("done","fail"),h.style.width="3%",x.textContent="3%",k.textContent="正在连接并下载 ONLYOFFICE x2t 全能转换引擎（约 47.5 MB）…";let R=null;try{R=await be((B)=>{if(B.id!=="x2t")return;let le=Math.max(0,Math.min(100,Math.round(B.percent)));if(h.style.width=`${le}%`,x.textContent=`${le}%`,B.phase==="extracting")k.textContent="正在解压并校验 ONLYOFFICE x2t 动态库…";else if(B.phase==="downloading"&&B.total_bytes>0){let ce=(B.downloaded_bytes/1048576).toFixed(1),Ee=(B.total_bytes/1048576).toFixed(1);k.textContent=`正在下载 ONLYOFFICE x2t（${ce} / ${Ee} MB）…`}});let G=await We("x2t");if(G.ok)h.style.width="100%",h.classList.add("done"),x.textContent="100%",k.textContent="ONLYOFFICE x2t 全能转换引擎下载并校验完成！",l("onboarding-step-plugin").classList.remove("active"),l("onboarding-step-plugin").classList.add("done"),l("onboarding-plugin-desc").textContent="已就绪！高保真 PDF 转 Word、OFD 转 PDF 与 PDF 转高清图片均已永久离线解锁。",a.classList.add("hidden"),c.classList.remove("hidden"),Z(Q,!0),await j();else h.style.width="100%",h.classList.add("fail"),x.textContent="失败",k.textContent="下载失败，可稍后在设置中重试",C("onboarding-result",!1,G.error??"下载失败，请检查网络或在设置中开启国内镜像加速"),a.disabled=!1,a.textContent="重试下载"}catch(G){h.style.width="100%",h.classList.add("fail"),x.textContent="失败",k.textContent="下载异常中断，请重试",C("onboarding-result",!1,G instanceof Error?G.message:String(G)),a.disabled=!1,a.textContent="重试下载"}finally{if(R)R()}}),l("btn-refresh-history").addEventListener("click",()=>void je()),l("btn-clear-history").addEventListener("click",async()=>{await ct(),await je()});let u=document.getElementById("conv-p2w-use-pp"),w=document.getElementById("conv-p2w-device-row");if(u&&w){let a=()=>{w.classList.toggle("hidden",!u.checked)};u.addEventListener("change",a),a()}let y=document.getElementById("conv-p2w-pp-device");if(y)y.addEventListener("change",()=>{let a=y.value==="gpu"?"gpu":y.value==="cpu"?"cpu":"auto";g={...g,pp_device:a},v("set-pp-device",a),U(g)});let d=async(a=!1)=>{let c=m("set-theme"),f=c==="dark"?"dark":c==="light"?"light":"system",h=m("set-close-action")||"ask",x=m("set-gitee-repo"),k=l("set-cn-mirror").checked,R=document.getElementById("set-auto-update")?.checked??!0,G=document.getElementById("set-enable-splash")?.checked??!0,B=m("set-plugin-dir"),le=B===(M?.default_plugin_dir||"")?"":B,Ze=m("set-pp-device")||"auto",Xe=Ze==="gpu"?"gpu":Ze==="cpu"?"cpu":"auto",ke=m("set-log-dir"),Ke=ke===(M?.default_logs_dir||"")||ke==="<安装目录>\\logs"?"":ke;g={...g,theme:f,close_action:h,gitee_repo:x,use_cn_mirror:k,auto_check_updates:R,enable_splash:G,plugin_dir:le,log_dir:Ke,pp_device:Xe},v("conv-p2w-pp-device",Xe),oe(f);let ue=await U(g),Rt=Ke||M?.default_logs_dir||"<安装目录>\\logs";if(l("set-logs-dir").textContent=`当前日志目录：${Rt}`,!a||!ue.ok)_(ue.ok?"ok":"err",ue.ok?"设置已保存":ue.error??"保存失败")};l("btn-save-settings").addEventListener("click",()=>void d(!1));for(let a of["set-theme","set-close-action","set-pp-device","set-enable-splash","set-auto-update","set-cn-mirror"])document.getElementById(a)?.addEventListener("change",()=>void d(!0));l("btn-refresh-plugins").addEventListener("click",async()=>{let[a,c]=await Promise.all([Be("x2t"),Be("native-ocr")]);await j();let f=a.data?.valid??!1,h=c.data?.valid??!1;_(f?"ok":"info",`校验完成：x2t ${f?"✓":"未安装"} · 原生 OCR ${h?"✓（ONNX + 离线模型）":"未安装"}`)}),l("btn-refresh-logs").addEventListener("click",async()=>{l("log-viewer").textContent=await ie(120),_("ok","运行日志已刷新")}),l("btn-open-logs-dir").addEventListener("click",()=>{let a=g.log_dir||M?.logs_dir||M?.default_logs_dir;if(a)_e(a)});let b=l("close-modal");if(l("btn-close-cancel").addEventListener("click",()=>b.classList.remove("open")),l("btn-close-tray").addEventListener("click",async()=>{let a=l("close-remember").checked;b.classList.remove("open"),await Ne("tray",a)}),l("btn-close-exit").addEventListener("click",async()=>{let a=l("close-remember").checked;b.classList.remove("open"),await Ne("exit",a)}),await ut(()=>{b.classList.add("open")}),await mt((a)=>Nt(a),(a)=>{document.querySelectorAll(".dropzone").forEach((c)=>c.classList.toggle("drag-over",a))}),Z(null,null),M=await ot(),l("sidebar-version").textContent=`v${M.version}`,l("upd-current").textContent=`v${M.version}`,g=await Oe(),oe(g.theme),g.enable_splash!==!1)qt();if(!g.onboarding_completed){let a=g.enable_splash!==!1?2050:250;window.setTimeout(()=>void o(),a)}if(E()){if(re().then((a)=>{let c=a.some((f)=>f.id==="x2t"&&f.valid);Z(Q,c)}),g.auto_check_updates)window.setTimeout(()=>void Ve(!0),2500)}});function Gt(){let e=[],t=(s)=>{for(let r of e)if(r!==s)r.classList.remove("open")};document.querySelectorAll("select").forEach((s)=>{if(s.closest(".folio-select"))return;let r=document.createElement("div");r.className="folio-select",r.style.width=s.style.width||"100%",s.parentNode?.insertBefore(r,s),r.appendChild(s);let o=document.createElement("button");o.type="button",o.className="folio-select-trigger",o.innerHTML='<span class="folio-select-label"></span><svg class="folio-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',r.appendChild(o);let p=document.createElement("div");p.className="folio-select-menu",p.setAttribute("role","listbox"),r.appendChild(p);let u=o.querySelector(".folio-select-label"),w=()=>{let d=s.options[s.selectedIndex]||s.options[0];u.textContent=d?d.textContent||"":"",p.querySelectorAll(".folio-select-option").forEach((b)=>{b.classList.toggle("selected",b.dataset.value===s.value)})};Array.from(s.options).forEach((d)=>{let b=document.createElement("button");b.type="button",b.className="folio-select-option",b.dataset.value=d.value,b.innerHTML=`<span>${d.textContent}</span><svg class="folio-select-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,b.addEventListener("click",(a)=>{if(a.stopPropagation(),s.value=d.value,s.dispatchEvent(new Event("change",{bubbles:!0})),s.id==="set-theme"){let c=d.value==="dark"?"dark":d.value==="light"?"light":"system";g={...g,theme:c},oe(c)}w(),r.classList.remove("open")}),p.appendChild(b)});let y=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value");if(y?.get&&y?.set)Object.defineProperty(s,"value",{get(){return y.get.call(this)},set(d){y.set.call(this,d),w()}});o.addEventListener("click",(d)=>{d.stopPropagation();let b=!r.classList.contains("open");t(r),r.classList.toggle("open",b)}),s.addEventListener("change",w),w(),e.push(r)}),document.addEventListener("click",()=>t(null)),document.addEventListener("keydown",(s)=>{if(s.key==="Escape")t(null)}),document.querySelectorAll(".folio-slider").forEach((s)=>{let r=()=>{let o=Number(s.min||"0"),p=Number(s.max||"100"),u=Number(s.value||"0"),w=p>o?(u-o)/(p-o)*100:0;s.style.setProperty("--slider-pct",`${w.toFixed(1)}%`);let y=s.dataset.display,d=s.dataset.format;if(y){let b=document.getElementById(y);if(b)if(d==="percent")b.textContent=`${Math.round(u*100)}%`;else if(d==="dpi")b.textContent=`${Math.round(u)} DPI`;else if(d==="pad3")b.textContent=String(Math.round(u)).padStart(3,"0");else b.textContent=String(u)}};s.addEventListener("input",r),s.addEventListener("change",r),r()});let n=document.getElementById("btn-replay-splash");if(n)n.addEventListener("click",()=>{let s=document.getElementById("first-launch-splash");if(!s)return;s.classList.remove("hidden","fade-out");let r=s.querySelector(".splash-card");if(r&&r.parentNode){let p=r.cloneNode(!0);r.parentNode.replaceChild(p,r)}let o=()=>{s.classList.add("fade-out"),window.setTimeout(()=>s.classList.add("hidden"),560)};s.addEventListener("click",o,{once:!0}),window.setTimeout(o,2100)})}
+</script>
+</body>
+</html>
