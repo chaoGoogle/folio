@@ -421,7 +421,13 @@ fn fix_overflowing_tables_xml(xml: &str, max_w_twips: i64) -> (String, usize) {
     let mut rest = xml;
     let mut fixed = 0usize;
 
-    while let Some(tbl_start) = rest.find("<w:tbl>").or_else(|| rest.find("<w:tbl ")) {
+    // 两种起始形态（裸标签 / 带属性标签）取最小位置，避免靠前的带属性表格被漏掉
+    while let Some(tbl_start) = rest
+        .find("<w:tbl>")
+        .into_iter()
+        .chain(rest.find("<w:tbl ").into_iter())
+        .min()
+    {
         out.push_str(&rest[..tbl_start]);
         let after = &rest[tbl_start..];
         // 按嵌套深度匹配外层 </w:tbl>，避免嵌套表格提前截断
@@ -504,7 +510,13 @@ fn fix_overflowing_images_xml(xml: &str, max_w_emu: i64) -> (String, usize) {
     let mut rest = xml;
     let mut fixed = 0usize;
 
-    while let Some(d_start) = rest.find("<w:drawing>") .or_else(|| rest.find("<w:drawing ")) {
+    // 两种起始形态（裸标签 / 带属性标签）取最小位置，避免靠前的带属性绘图被漏掉
+    while let Some(d_start) = rest
+        .find("<w:drawing>")
+        .into_iter()
+        .chain(rest.find("<w:drawing ").into_iter())
+        .min()
+    {
         out.push_str(&rest[..d_start]);
         let after = &rest[d_start..];
         let Some(d_end_rel) = after.find("</w:drawing>") else {

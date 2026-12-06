@@ -524,8 +524,14 @@ function switchSection(section: string, tool?: string) {
 
 /** 执行 `activateToolTab` 内部处理逻辑（所属模块：`main`）。 */
 function activateToolTab(group: string, tool: string) {
-  currentTool = tool;
   const section = $(`section-${group}`);
+  // 重复点击当前已激活标签（或再次跳转同一工具）时直接返回：
+  // 结果框为分组共享元素，无条件清空会把刚完成任务的结果与「打开位置」按钮一并抹掉。
+  const activeBtn = section.querySelector<HTMLButtonElement>(".tab-btn.active");
+  if (currentTool === tool && activeBtn?.dataset.tool === tool) {
+    return;
+  }
+  currentTool = tool;
   section.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tool === tool);
   });
@@ -538,6 +544,19 @@ function activateToolTab(group: string, tool: string) {
     resBox.className = "result-box";
     resBox.innerHTML = "";
   }
+}
+
+/** 合并文件路径列表，按 Windows 大小写不敏感规则去重并保持插入顺序（`a.pdf` 与 `A.PDF` 视为同一路径）。 */
+function mergeUniquePaths(existing: string[], added: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of [...existing, ...added]) {
+    const key = p.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
 }
 
 /** 执行 `applyDroppedPaths` 内部处理逻辑（所属模块：`main`）。 */
@@ -604,7 +623,7 @@ function applyDroppedPaths(paths: string[]) {
 
   if (target.multi) {
     const existing = val(target.id).split(/\r?\n/).filter(Boolean);
-    const merged = Array.from(new Set([...existing, ...paths]));
+    const merged = mergeUniquePaths(existing, paths);
     setVal(target.id, merged.join("\n"));
     autoFillOutputForInput(target.id, merged[0]);
   } else {
@@ -848,8 +867,10 @@ async function runCheckUpdates(silent = false) {
   try {
     const res = await checkForUpdates();
     if (!res.ok || !res.data) {
-      updateSidebarUpdateUI(null);
-      syncUpdateActionButton(null);
+      // 失败时保留已知的更新态（latestUpdateInfo），避免已知有新版却因一次网络失败
+      // 丢失「立即更新」入口与侧栏角标；首次检查失败时 latestUpdateInfo 为 null，行为不变。
+      updateSidebarUpdateUI(latestUpdateInfo);
+      syncUpdateActionButton(latestUpdateInfo);
       if (!silent) {
         showToast("err", res.error ?? "检查更新失败");
       } else {
@@ -1189,6 +1210,10 @@ async function loadSettingsUI() {
   $("log-viewer").textContent = await getRecentLogs(120);
 }
 
+/** 同一时刻仅允许一个任务订阅全局进度事件：convert/plugin 事件为全局广播且无任务标识，
+ *  跨容器并发任务会互相串台阶段文案，故只有最先开始的任务获得订阅，其余任务保持初始进度。 */
+let liveProgressOwnerActive = false;
+
 /** 订阅后端真实 OCR/插件进度事件并驱动进度条，避免假定时器卡死在 88%。 */
 async function runWithLiveProgress<T>(
   boxId: string,
@@ -1201,33 +1226,55 @@ async function runWithLiveProgress<T>(
   let finished = false;
   showTaskProgress(boxId, curLabel, curPct);
 
+  const ownsLiveProgress = !liveProgressOwnerActive;
+  liveProgressOwnerActive = true;
   let unlistenConv: (() => void) | null = null;
   let unlistenDl: (() => void) | null = null;
   try {
-    unlistenConv = await subscribeConvertProgress((ev) => {
-      if (finished) return;
-      convStarted = true;
-      curPct = Math.max(curPct, Math.min(99, ev.percent));
-      if (ev.message) curLabel = ev.message;
-      showTaskProgress(boxId, curLabel, curPct);
-    });
-    unlistenDl = await subscribePluginProgress((ev) => {
-      if (finished || convStarted || ev.id !== "native-ocr") return;
-      if (ev.phase === "done") {
-        curPct = Math.max(curPct, 12);
-        curLabel = "原生 ONNX OCR 插件已就绪，正在初始化推理引擎…";
-      } else if (ev.phase === "extracting") {
-        curPct = Math.max(curPct, Math.min(45, Math.round(ev.percent * 0.45)));
-        curLabel = `正在解压并校验原生 ONNX OCR 引擎 (${ev.percent}%)…`;
-      } else {
-        curPct = Math.max(curPct, Math.min(40, Math.round(ev.percent * 0.4)));
-        curLabel = `正在按需下载原生 ONNX OCR 引擎 (${ev.percent}%)…`;
-      }
-      showTaskProgress(boxId, curLabel, curPct);
-    });
+    if (ownsLiveProgress) {
+      unlistenConv = await subscribeConvertProgress((ev) => {
+        if (finished) return;
+        convStarted = true;
+        curPct = Math.max(curPct, Math.min(99, ev.percent));
+        if (ev.message) curLabel = ev.message;
+        showTaskProgress(boxId, curLabel, curPct);
+      });
+      unlistenDl = await subscribePluginProgress((ev) => {
+        if (finished) return;
+        // x2t 按需下载/解压发生在「第 1 步」convert-progress 之后，
+        // 需放行 x2t 事件，避免进度条在主转换文案上停滞数十秒看似假死。
+        if (ev.id === "x2t") {
+          if (ev.phase === "done") {
+            curPct = Math.max(curPct, 12);
+            curLabel = "ONLYOFFICE x2t 引擎已就绪…";
+          } else if (ev.phase === "extracting") {
+            curPct = Math.max(curPct, Math.min(11, Math.max(3, Math.round(ev.percent * 0.11))));
+            curLabel = `正在解压并校验 ONLYOFFICE x2t 引擎 (${ev.percent}%)…`;
+          } else {
+            curPct = Math.max(curPct, Math.min(11, Math.max(3, Math.round(ev.percent * 0.11))));
+            curLabel = `正在按需下载 ONLYOFFICE x2t 引擎 (${ev.percent}%)…`;
+          }
+          showTaskProgress(boxId, curLabel, curPct);
+          return;
+        }
+        if (convStarted || ev.id !== "native-ocr") return;
+        if (ev.phase === "done") {
+          curPct = Math.max(curPct, 12);
+          curLabel = "原生 ONNX OCR 插件已就绪，正在初始化推理引擎…";
+        } else if (ev.phase === "extracting") {
+          curPct = Math.max(curPct, Math.min(45, Math.round(ev.percent * 0.45)));
+          curLabel = `正在解压并校验原生 ONNX OCR 引擎 (${ev.percent}%)…`;
+        } else {
+          curPct = Math.max(curPct, Math.min(40, Math.round(ev.percent * 0.4)));
+          curLabel = `正在按需下载原生 ONNX OCR 引擎 (${ev.percent}%)…`;
+        }
+        showTaskProgress(boxId, curLabel, curPct);
+      });
+    }
     return await fn();
   } finally {
     finished = true;
+    liveProgressOwnerActive = false;
     if (unlistenConv) unlistenConv();
     if (unlistenDl) unlistenDl();
   }
@@ -1356,6 +1403,8 @@ async function runTool(action: string) {
     let sysTimer: number | null = null;
     let unlistenConv: (() => void) | null = null;
     let unlistenDl: (() => void) | null = null;
+    const ownsLiveProgress = !liveProgressOwnerActive;
+    liveProgressOwnerActive = true;
 
     const renderLiveBox = () => {
       if (finished) return;
@@ -1387,31 +1436,50 @@ async function runTool(action: string) {
     try {
       void updateSys();
       sysTimer = window.setInterval(() => void updateSys(), 1800);
-      unlistenConv = await subscribeConvertProgress((ev) => {
-        if (finished) return;
-        if (!convStarted) {
-          convStarted = true;
-          curPct = Math.max(4, Math.min(99, ev.percent));
-        } else {
-          curPct = Math.max(curPct, Math.min(99, ev.percent));
-        }
-        if (ev.message) curLabel = ev.message;
-        renderLiveBox();
-      });
-      unlistenDl = await subscribePluginProgress((ev) => {
-        if (finished || convStarted || ev.id !== "native-ocr") return;
-        if (ev.phase === "done") {
-          curPct = Math.max(curPct, 8);
-          curLabel = "原生 ONNX OCR 插件已就绪，正在初始化推理引擎…";
-        } else if (ev.phase === "extracting") {
-          curPct = Math.max(curPct, Math.min(45, Math.round(ev.percent * 0.45)));
-          curLabel = `正在解压并校验原生 ONNX OCR 引擎 (${ev.percent}%)…`;
-        } else {
-          curPct = Math.max(curPct, Math.min(40, Math.round(ev.percent * 0.4)));
-          curLabel = `正在按需下载原生 ONNX OCR 引擎 (${ev.percent}%)…`;
-        }
-        renderLiveBox();
-      });
+      if (ownsLiveProgress) {
+        unlistenConv = await subscribeConvertProgress((ev) => {
+          if (finished) return;
+          if (!convStarted) {
+            convStarted = true;
+            curPct = Math.max(4, Math.min(99, ev.percent));
+          } else {
+            curPct = Math.max(curPct, Math.min(99, ev.percent));
+          }
+          if (ev.message) curLabel = ev.message;
+          renderLiveBox();
+        });
+        unlistenDl = await subscribePluginProgress((ev) => {
+          if (finished) return;
+          // x2t 按需下载/解压发生在「第 1 步」convert-progress 之后，
+          // 需放行 x2t 事件，避免进度条在主转换文案上停滞数十秒看似假死。
+          if (ev.id === "x2t") {
+            if (ev.phase === "done") {
+              curPct = Math.max(curPct, 12);
+              curLabel = "ONLYOFFICE x2t 引擎已就绪，执行高保真主转换…";
+            } else if (ev.phase === "extracting") {
+              curPct = Math.max(curPct, Math.min(11, Math.max(3, Math.round(ev.percent * 0.11))));
+              curLabel = `正在解压并校验 ONLYOFFICE x2t 引擎 (${ev.percent}%)…`;
+            } else {
+              curPct = Math.max(curPct, Math.min(11, Math.max(3, Math.round(ev.percent * 0.11))));
+              curLabel = `正在按需下载 ONLYOFFICE x2t 引擎 (${ev.percent}%)…`;
+            }
+            renderLiveBox();
+            return;
+          }
+          if (convStarted || ev.id !== "native-ocr") return;
+          if (ev.phase === "done") {
+            curPct = Math.max(curPct, 8);
+            curLabel = "原生 ONNX OCR 插件已就绪，正在初始化推理引擎…";
+          } else if (ev.phase === "extracting") {
+            curPct = Math.max(curPct, Math.min(45, Math.round(ev.percent * 0.45)));
+            curLabel = `正在解压并校验原生 ONNX OCR 引擎 (${ev.percent}%)…`;
+          } else {
+            curPct = Math.max(curPct, Math.min(40, Math.round(ev.percent * 0.4)));
+            curLabel = `正在按需下载原生 ONNX OCR 引擎 (${ev.percent}%)…`;
+          }
+          renderLiveBox();
+        });
+      }
 
       const pp_device = (val("conv-p2w-pp-device") || currentSettings.pp_device || "auto") as "auto" | "gpu" | "cpu";
       const res = await callIpc("cmd_pdf_to_docx", { input, output, engine: selectedEngine, use_native_ocr: true, pp_device });
@@ -1426,6 +1494,7 @@ async function runTool(action: string) {
       return showResult("result-convert", false, `PDF 深度转换调用异常：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       finished = true;
+      liveProgressOwnerActive = false;
       if (sysTimer !== null) window.clearInterval(sysTimer);
       if (unlistenConv) unlistenConv();
       if (unlistenDl) unlistenDl();
@@ -1570,7 +1639,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (paths.length === 0) return;
       if (multi) {
         const existing = val(targetId).split(/\r?\n/).filter(Boolean);
-        const merged = Array.from(new Set([...existing, ...paths]));
+        const merged = mergeUniquePaths(existing, paths);
         setVal(targetId, merged.join("\n"));
         autoFillOutputForInput(targetId, merged[0]);
       } else {

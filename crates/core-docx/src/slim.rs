@@ -284,6 +284,8 @@ fn rewrite_rel_targets(
                             ("/word/", rest)
                         } else if let Some(rest) = val.strip_prefix("../") {
                             ("../", rest)
+                        } else if let Some(rest) = val.strip_prefix("./") {
+                            ("./", rest)
                         } else {
                             ("", val.as_str())
                         };
@@ -308,6 +310,8 @@ fn rewrite_rel_targets(
                             ("/word/", rest)
                         } else if let Some(rest) = val.strip_prefix("../") {
                             ("../", rest)
+                        } else if let Some(rest) = val.strip_prefix("./") {
+                            ("./", rest)
                         } else {
                             ("", val.as_str())
                         };

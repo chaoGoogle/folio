@@ -103,24 +103,47 @@ pub fn batch_process_images(
 
     std::fs::create_dir_all(&options.output_dir)?;
 
+    // 输入路径去重（Windows 文件系统大小写不敏感）：同一路径重复传入只处理一次，
+    // 避免幂等的重复选择被误判为「输出文件名冲突」直接拒绝。
+    let mut seen_inputs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut unique_inputs: Vec<&PathBuf> = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let key = {
+            let s = input.to_string_lossy();
+            if cfg!(windows) {
+                s.to_lowercase()
+            } else {
+                s.into_owned()
+            }
+        };
+        if seen_inputs.insert(key) {
+            unique_inputs.push(input);
+        }
+    }
+
     // 输出文件名只取 stem：不同目录的同名输入会映射到同一路径。
     // par_iter 并发下 File::create 会互相截断覆盖，必须提前拒绝而非静默损坏。
+    // Windows 下大小写不敏感：`Photo.png` 与 `photo.png` 在 NTFS 上是同一文件，同样冲突。
     let mut output_names = std::collections::HashSet::new();
-    for input in inputs {
+    for input in &unique_inputs {
         let fmt = resolve_output_format(input, options.format);
         let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let name = format!("{}.{}", stem, format_extension(fmt));
-        if !output_names.insert(name.clone()) {
+        let mut name = format!("{}.{}", stem, format_extension(fmt));
+        if cfg!(windows) {
+            name = name.to_lowercase();
+        }
+        if !output_names.insert(name) {
             return Err(BatchError::InvalidParameter(format!(
-                "输出文件名冲突: {}（不同目录的同名输入），请分批执行或使用不同文件名",
-                name
+                "输出文件名冲突: {}.{}（不同目录的同名/大小写同名输入），请分批执行或使用不同文件名",
+                stem,
+                format_extension(fmt)
             )));
         }
     }
 
-    let outcomes: Vec<Result<ImageProcessItemResult, ImageProcessErrorItem>> = inputs
+    let outcomes: Vec<Result<ImageProcessItemResult, ImageProcessErrorItem>> = unique_inputs
         .par_iter()
-        .map(|input| {
+        .map(|&input| {
             process_single_image(input, options).map_err(|err| ImageProcessErrorItem {
                 input_path: input.clone(),
                 error: err.to_string(),
@@ -138,7 +161,7 @@ pub fn batch_process_images(
     }
 
     Ok(BatchImageReport {
-        total: inputs.len(),
+        total: unique_inputs.len(),
         succeeded: items.len(),
         failed: errors.len(),
         items,

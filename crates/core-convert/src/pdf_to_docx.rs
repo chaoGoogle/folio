@@ -1209,7 +1209,9 @@ fn parse_content_stream(
                     tlm = tlm.multiply(&trans);
                     tm = tlm;
                 }
-                let str_op = if op.operator == "\"" {
+                // `'` 与 `"` 均为 3 操作数（aw、ac、string），文本恒在索引 2；
+                // 若 `'` 误取 operands.first()（数值 aw），整行文字会被静默丢弃。
+                let str_op = if op.operator == "\"" || op.operator == "'" {
                     op.operands.get(2)
                 } else {
                     op.operands.first()

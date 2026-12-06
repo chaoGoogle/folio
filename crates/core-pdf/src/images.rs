@@ -85,7 +85,10 @@ pub fn images_to_pdf<P: AsRef<Path> + Sync, Q: AsRef<Path>>(
             "images_to_pdf requires at least one image",
         ));
     }
-    if options.margin_pt < 0.0 || options.margin_pt * 2.0 >= A4_WIDTH_PT {
+    // margin_pt 仅在 A4 模式参与版面计算；Original 模式页面即图片尺寸，不应误拒。
+    if options.page_size == PageSizeMode::A4
+        && (options.margin_pt < 0.0 || options.margin_pt * 2.0 >= A4_WIDTH_PT)
+    {
         return Err(PdfError::InvalidParameter(
             "margin_pt must be non-negative and fit within page bounds".into(),
         ));

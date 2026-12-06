@@ -163,7 +163,9 @@ pub struct PullUpdateResult {
 }
 
 /// 解析 `semver`（支持剥离 `+build` 元数据并区分稳定版与 `-prerelease` 优先级）。
-fn parse_semver(v: &str) -> (u64, u64, u64, bool, String) {
+/// 预发布段按 semver 规则逐段比较：数字段按数值、字母段按字典序，且数字段优先级低于字母段。
+/// 返回元组可直接用 `>` 比较（rc10 > rc9 不再被字典序误判）。
+fn parse_semver(v: &str) -> (u64, u64, u64, bool, Vec<(bool, u64, String)>) {
     let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
     let no_build = clean.split('+').next().unwrap_or(clean);
     let (main, prerelease) = match no_build.split_once('-') {
@@ -171,12 +173,25 @@ fn parse_semver(v: &str) -> (u64, u64, u64, bool, String) {
         None => (no_build, String::new()),
     };
     let mut parts = main.split('.').map(|s| s.parse::<u64>().unwrap_or(0));
+    let pre_segments: Vec<(bool, u64, String)> = if prerelease.is_empty() {
+        Vec::new()
+    } else {
+        prerelease
+            .split('.')
+            .map(|seg| match seg.parse::<u64>() {
+                // (false, n, _) 数字段：按数值比较，且低于字母段
+                Ok(n) => (false, n, String::new()),
+                // (true, _, s) 字母段：按字典序比较
+                Err(_) => (true, 0, seg.to_string()),
+            })
+            .collect()
+    };
     (
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         prerelease.is_empty(),
-        prerelease,
+        pre_segments,
     )
 }
 

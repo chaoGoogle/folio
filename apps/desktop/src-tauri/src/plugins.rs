@@ -941,8 +941,11 @@ fn native_ocr_cache() -> &'static Mutex<Option<(String, core_ocr::NativeOcrEngin
 }
 
 /// 释放进程内热缓存的原生 OCR 引擎以解除模型与 DLL 文件占用。
+/// 转换进行中（互斥锁被占用）时 try_lock 失败即跳过：调用方（保存设置改插件目录 /
+/// 删除 / 重装插件）不再被长转换阻塞数分钟，正在使用的引擎随任务自然结束，
+/// 下次使用前会经 verify 重新校验，语义不变。
 pub fn release_native_ocr_engine() {
-    if let Ok(mut guard) = native_ocr_cache().lock() {
+    if let Ok(mut guard) = native_ocr_cache().try_lock() {
         guard.take();
     }
 }
